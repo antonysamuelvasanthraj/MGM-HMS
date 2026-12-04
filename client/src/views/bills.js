@@ -192,12 +192,13 @@ export async function openBill(id, after) {
       <button class="btn-secondary" data-print>Print bill</button>
       ${b.admission&&can('ipd.view')?'<button class="btn-secondary" data-ip-plan>Hourly / daily charges & package</button>':''}
       ${can('billing.create') && b.status !== 'cancelled' ? `<button class="btn-secondary" data-add-item>Add charge</button>
-        ${b.bill_type !== 'PHARM' ? '<button class="btn-secondary" data-discount>Discount</button>' : ''}${can('billing.edit') ? '<button class="btn-secondary" data-doctor>Change doctor</button>' : ''}` : ''}
+        ${b.bill_type !== 'PHARM' ? '<button class="btn-secondary" data-discount>Discount</button>' : ''}${can('billing.edit') ? '<button class="btn-secondary" data-edit-bill>Edit bill (lines)</button><button class="btn-secondary" data-doctor>Change doctor</button>' : ''}` : ''}
       ${can('billing.cancel') && b.status !== 'cancelled' ? `<button class="btn-danger" data-cancel>Cancel bill</button>` : ''}
       ${b.payer_pending > 0 ? `<span class="pill-neutral">Payer pending ${money(b.payer_pending)}</span>` : ''}
       ${(b.patient_due ?? b.balance) > 0 && b.status !== 'cancelled' && can('payment.collect') ? `<button class="btn-primary" data-pay>${b.package_usage&&b.admission?.status!=='discharged'?'Collect deposit':`Collect ${b.payer_pending > 0 ? 'patient share ' : ''}${money(b.patient_due ?? b.balance)}`}</button>` : ''}`,
     onMount(root, close) {
-      const extraActions=[root.querySelector('[data-doctor]'),root.querySelector('[data-cancel]')].filter(Boolean);
+      const extraActions=[root.querySelector('[data-edit-bill]'),root.querySelector('[data-doctor]'),root.querySelector('[data-cancel]')].filter(Boolean);
+      root.querySelector('[data-edit-bill]')?.addEventListener('click',()=>{close();editBill(id,()=>{after?.();openBill(id,after);});});
       if(extraActions.length){const menu=document.createElement('details');menu.className='bill-more-actions';menu.innerHTML='<summary class="btn-secondary">More actions</summary><div></div>';for(const button of extraActions)menu.lastElementChild.append(button);const footer=root.querySelector('aside').lastElementChild;footer.insertBefore(menu,root.querySelector('[data-pay]'));}
       root.querySelector('[data-print]').onclick = () => printBill(id);
       root.querySelector('[data-ip-plan]')?.addEventListener('click',async()=>{const {openAdmission}=await import('./admissions.js');close();await openAdmission(b.admission.id,after);});
@@ -311,6 +312,100 @@ function addCharge(billId, after) {
           });
           close(); toast('Charge added', 'success'); after();
         } catch (e) { apiError(e); busy(actionButton, false); }
+      };
+    },
+  });
+}
+
+/**
+ * Edit a mistaken bill line by line (billing.edit — admin by default): quantity, rate and discount (₹ or %) of every
+ * line, remove lines, add new ones, with one reason for the whole correction. Money already received must be
+ * cancelled first; medicine, daily charge-plan and performed-service lines stay locked.
+ */
+export async function editBill(id, after) {
+  let b;
+  try { b = await api.get(`/bills/${id}`); } catch (e) { apiError(e, 'Could not open the bill'); return; }
+  const paid = Number(b.paid) > 0.005 || Number(b.covered_amount) > 0.005;
+  const isMed = (i) => b.bill_type === 'PHARM' || !!i.batch_id || ['pharmacy', 'medicine', 'drug'].includes(String(i.category || '').toLowerCase());
+  const lockReason = (i) => i.waiver_of || Number(i.amount) < 0 ? 'Waiver line' : i.admission_charge_id ? 'Daily charge plan — change it from the admission' : isMed(i) ? 'Medicine — use a sales return' : '';
+  const svcs = (state.meta.services || []).filter((x) => x.active !== 0);
+  const row = (i) => { const lock = lockReason(i); return `<tr data-line-id="${i.id}" data-locked="${lock ? 1 : 0}">
+      <td class="text-body-md">${esc(i.description)}${lock ? `<div class="text-label-sm text-on-surface-variant">${esc(lock)}</div>` : ''}</td>
+      <td><input class="field field-sm text-center" type="number" min="0.01" step="0.01" data-eq value="${i.qty}" ${lock ? 'disabled' : ''}></td>
+      <td><input class="field field-sm" type="number" min="0" step="0.01" data-er value="${i.rate}" ${lock ? 'disabled' : ''}></td>
+      <td><input class="field field-sm" type="number" min="0" step="0.01" data-ed value="${i.discount || 0}" ${lock || isMed(i) ? 'disabled' : ''}></td>
+      <td class="num font-semibold" data-ea>${money(i.amount, 2)}</td>
+      <td class="text-center">${lock ? '' : '<input type="checkbox" data-erm title="Remove this line">'}</td></tr>`; };
+  modal({
+    title: `Edit bill ${esc(b.bill_no)}`, subtitle: `${esc(b.patient_name || '')} · ${esc(b.uhid || '')} · billed ${fmtDateTime(b.created_at)}`, size: 'xl',
+    body: `${paid ? `<div class="rounded-lg bg-danger-bg text-danger px-3 py-2 mb-3 text-body-md font-medium">Money is already received on this bill (${money(b.paid, 2)}). Cancel the receipt first (Receipts → Cancel in the bill), then edit.</div>` : ''}
+      <div class="border border-outline-variant rounded-lg overflow-auto"><table class="tbl"><thead><tr><th>Service</th><th style="width:90px">Qty</th><th style="width:110px">Rate (₹)</th>
+        <th style="width:130px"><span data-ed-head>Discount (₹)</span> <label class="inline-flex items-center gap-1 normal-case cursor-pointer"><input type="checkbox" data-ed-pct> %</label></th>
+        <th style="width:110px" class="text-right">Amount</th><th style="width:70px" class="text-center">Remove</th></tr></thead>
+        <tbody data-erows>${b.items.map(row).join('')}</tbody></table></div>
+      <div class="flex flex-wrap items-end gap-2 mt-3" data-add-row>
+        <div class="flex-1 min-w-[240px]"><label class="field-label">Add a line</label><input class="field field-sm" list="edit-bill-svcs" data-add-svc placeholder="Search a service…" ${paid ? 'disabled' : ''}>
+          <datalist id="edit-bill-svcs">${svcs.map((x) => `<option value="${esc(x.name)} — ${money(x.price)}">`).join('')}</datalist></div>
+        <div style="width:80px"><label class="field-label">Qty</label><input class="field field-sm text-center" type="number" min="1" value="1" data-add-qty ${paid ? 'disabled' : ''}></div>
+        <button type="button" class="btn-secondary btn-sm" data-add-go ${paid ? 'disabled' : ''}>Add line</button></div>
+      <div class="grid md:grid-cols-2 gap-3 mt-3">
+        <div><label class="field-label">Reason for this correction *</label><input class="field" data-ereason placeholder="e.g. wrong quantity / wrong service entered"></div>
+        <div class="flex items-end justify-end gap-6 text-body-lg"><span>Was <b class="font-data-mono">${money(b.total, 2)}</b></span><span>New total <b class="font-data-mono text-primary" data-enew>${money(b.total, 2)}</b></span></div></div>
+      <p class="text-body-sm text-on-surface-variant mt-2">Every change is recorded in the audit trail with the old and new values and your reason. The overall bill discount is changed with the Discount button.</p>`,
+    footer: `<button class="btn-secondary" data-close>Close</button><button class="btn-primary" data-esave ${paid ? 'disabled' : ''}>Save changes</button>`,
+    onMount(root, close) {
+      const q = (x) => root.querySelector(x), rows = () => [...root.querySelectorAll('[data-erows] tr')];
+      const r2 = (n) => Math.round(n * 100) / 100, pct = () => q('[data-ed-pct]').checked;
+      const discOf = (tr) => { const qty = +tr.querySelector('[data-eq]').value || 0, rate = +tr.querySelector('[data-er]').value || 0, v = Math.max(0, +tr.querySelector('[data-ed]').value || 0); return pct() ? r2(qty * rate * Math.min(100, v) / 100) : v; };
+      const recalc = () => {
+        let t = 0;
+        for (const tr of rows()) {
+          const removed = tr.querySelector('[data-erm]')?.checked; tr.style.opacity = removed ? .45 : 1;
+          if (tr.dataset.locked === '1') { const it = b.items.find((i) => i.id === +tr.dataset.lineId); t += Number(it?.amount || 0); continue; }
+          const amt = r2((+tr.querySelector('[data-eq]').value || 0) * (+tr.querySelector('[data-er]').value || 0) - discOf(tr));
+          tr.querySelector('[data-ea]').textContent = money(amt, 2); if (!removed) t += amt;
+        }
+        q('[data-enew]').textContent = money(Math.max(0, r2(t - Number(b.discount || 0))), 2);
+      };
+      root.addEventListener('input', recalc); root.addEventListener('change', recalc);
+      q('[data-ed-pct]').onchange = () => {
+        for (const tr of rows()) { const d = tr.querySelector('[data-ed]'); if (d.disabled) continue; const gross = (+tr.querySelector('[data-eq]').value || 0) * (+tr.querySelector('[data-er]').value || 0), v = +d.value || 0;
+          d.value = v ? (pct() ? (gross ? r2(v / gross * 100) : 0) : r2(gross * v / 100)) : 0; }
+        q('[data-ed-head]').textContent = pct() ? 'Discount (%)' : 'Discount (₹)'; recalc();
+      };
+      q('[data-add-go]').onclick = () => {
+        const text = q('[data-add-svc]').value.trim(), sv = svcs.find((x) => `${x.name} — ${money(x.price)}` === text) || svcs.find((x) => x.name.toLowerCase() === text.toLowerCase());
+        if (!sv) { toast('Pick the service from the list', 'warning'); return; }
+        const tr = document.createElement('tbody'); tr.innerHTML = row({ id: `new-${sv.id}-${Date.now()}`, description: sv.name, qty: Math.max(1, +q('[data-add-qty]').value || 1), rate: sv.price || 0, discount: 0, amount: sv.price || 0, category: sv.category });
+        const line = tr.firstElementChild; line.dataset.newService = sv.id; line.querySelector('td').insertAdjacentHTML('beforeend', '<div class="text-label-sm text-success">New line</div>');
+        q('[data-erows]').append(line); q('[data-add-svc]').value = ''; recalc();
+      };
+      recalc();
+      q('[data-esave]').onclick = async (ev) => {
+        const reason = q('[data-ereason]').value.trim();
+        if (!reason) { toast('Enter the reason for this correction', 'warning'); q('[data-ereason]').focus(); return; }
+        const jobs = [];
+        for (const tr of rows()) {
+          if (tr.dataset.locked === '1') continue;
+          const qty = +tr.querySelector('[data-eq]').value || 0, rate = +tr.querySelector('[data-er]').value || 0, discount = discOf(tr), removed = tr.querySelector('[data-erm]')?.checked;
+          if (tr.dataset.newService) { if (!removed) jobs.push(['add', tr, { service_id: +tr.dataset.newService, qty, rate, discount, discount_reason: reason }]); continue; }
+          const it = b.items.find((i) => i.id === +tr.dataset.lineId);
+          if (removed) jobs.push(['del', tr, it]);
+          else if (qty !== Number(it.qty) || rate !== Number(it.rate) || Math.abs(discount - Number(it.discount || 0)) > 0.005) jobs.push(['edit', tr, { id: it.id, qty, rate, discount }]);
+        }
+        if (!jobs.length) { toast('Nothing changed', 'info'); return; }
+        busy(ev.currentTarget, true, 'Saving');
+        let done = 0;
+        try {
+          // additions first, removals last, so the bill never drops below its overall discount part-way through
+          for (const [kind, , x] of [...jobs.filter((j) => j[0] === 'add'), ...jobs.filter((j) => j[0] === 'edit'), ...jobs.filter((j) => j[0] === 'del')]) {
+            if (kind === 'add') await api.post(`/bills/${id}/items`, x);
+            else if (kind === 'edit') await api.patch(`/bills/${id}/items/${x.id}`, { qty: x.qty, rate: x.rate, discount: x.discount, reason });
+            else await api.del(`/bills/${id}/items/${x.id}?reason=${encodeURIComponent(reason)}`);
+            done++;
+          }
+          close(); toast(`Bill ${b.bill_no} corrected — ${done} change${done > 1 ? 's' : ''} saved`, 'success'); after?.();
+        } catch (e) { apiError(e, done ? `${done} change(s) saved, then one failed` : 'Changes not saved'); busy(ev.currentTarget, false); if (done) { close(); after?.(); } }
       };
     },
   });

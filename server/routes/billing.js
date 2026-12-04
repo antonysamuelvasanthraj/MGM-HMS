@@ -512,14 +512,17 @@ billing.patch('/bills/:id/items/:itemId', requirePerm('billing.edit'), h((req) =
   if (item.order_id && get("SELECT 1 FROM orders WHERE id=? AND status IN ('collected','in_progress','reported','verified')", item.order_id)) fail(409, 'service_already_performed');
   const qty = num(req.body?.qty, item.qty), rate = money(num(req.body?.rate, item.rate));
   if (!Number.isFinite(qty) || qty <= 0 || !Number.isFinite(rate) || rate < 0) fail(400, 'item_price_invalid');
-  const discount = money(Math.min(Number(item.discount || 0), qty * rate));
+  // the line discount may be changed in the same edit (rupees); otherwise the old one is kept, never above the new value
+  const asked = req.body?.discount !== undefined && req.body?.discount !== null && req.body?.discount !== '' ? money(num(req.body.discount, 0)) : null;
+  const discount = asked === null ? money(Math.min(Number(item.discount || 0), qty * rate))
+    : asked > 0 && asked !== money(item.discount || 0) ? approveDiscount(req, asked, reason, qty * rate, false) : money(Math.min(asked, qty * rate));
   update('bill_items', item.id, { qty, rate, discount, amount: money(qty * rate - discount) });
   recalcBill(bid);
   const after = billView(bid);
   if (after.discount > eligibleDiscount(all('SELECT * FROM bill_items WHERE bill_id=?', bid), after) + 0.005) fail(409, 'reduce_discount_before_removing_charge');
   emit(req, { topics: TOPICS, event: 'bill.updated', data: after, action: 'bill.item.edit', entity: 'bills', entityId: bid,
-    detail: { before: { ...pickBill(before), item: { id: item.id, description: item.description, qty: item.qty, rate: item.rate, amount: item.amount } },
-      after: { ...pickBill(after), item: { id: item.id, qty, rate, amount: money(qty * rate - discount) } }, reason, ...lock } });
+    detail: { before: { ...pickBill(before), item: { id: item.id, description: item.description, qty: item.qty, rate: item.rate, discount: item.discount, amount: item.amount } },
+      after: { ...pickBill(after), item: { id: item.id, qty, rate, discount, amount: money(qty * rate - discount) } }, reason, ...lock } });
   return after;
 })));
 

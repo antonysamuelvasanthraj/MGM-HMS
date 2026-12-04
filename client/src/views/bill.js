@@ -1,7 +1,7 @@
 /** One bill on its own page — every line visible, with totals, receipts and print. Route: /bill/<id> */
 import { mergeLines, mergedNote, mergedDate } from '../patient-print.js';
 import { page, eyebrow, liveChip, card, live, mountPage, api, can, esc, bind, money, fmtDate, fmtDateTime, billStatus, emptyState, apiError, navigate, $ } from './_kit.js';
-import { printBill, openBill } from './bills.js';
+import { printBill, openBill, editBill } from './bills.js';
 import { rupeesInWords } from '../pharmacy-invoice.js';
 import { collectBill } from '../collect.js';
 import { printReceipt } from './op-registration.js';
@@ -21,6 +21,7 @@ export async function mount(ctx) {
   }
   bind(root, 'click', '[data-print]', () => printBill(id));
   bind(root, 'click', '[data-manage]', () => openBill(id, load));
+  bind(root, 'click', '[data-edit-bill]', () => editBill(id, load));
   bind(root, 'click', '[data-collect]', () => collectBill(id, load));
   bind(root, 'click', '[data-rec]', async (e, el) => printReceipt(await api.get(`/payments/${el.dataset.rec}/receipt`)));
   bind(root, 'click', '[data-back]', () => history.length > 1 ? history.back() : navigate(`/patient/${b.patient_id}`));
@@ -36,7 +37,7 @@ function view(b) {
     subtitle: `${esc(b.patient_name)} · ${esc(b.uhid)} · billed ${fmtDateTime(b.created_at || b.bill_date)}`,
     actions: `<button class="btn-secondary" data-back>Back</button><a class="btn-secondary" href="/patient/${b.patient_id}">Patient record</a>
       ${can('payment.collect') && due > 0.005 && b.status !== 'cancelled' ? `<button class="btn-primary" data-collect>Collect ${money(due, 2)}</button>` : ''}
-      <button class="btn-secondary" data-manage title="Add charge, discount, change doctor, cancel">More actions</button><button class="btn-primary" data-print>Print</button>`,
+      ${can('billing.edit') && b.status !== 'cancelled' ? '<button class="btn-secondary" data-edit-bill title="Correct quantity, rate or discount line by line, remove or add lines (admin)">Edit bill</button>' : ''}<button class="btn-secondary" data-manage title="Add charge, discount, change doctor, cancel">More actions</button><button class="btn-primary" data-print>Print</button>`,
     body: `${card({ body: `<div class="grid grid-cols-2 md:grid-cols-4 gap-x-6 gap-y-2 text-body-md">
         ${cell('Invoice no.', esc(b.bill_no))}${cell('Doctor', esc(b.doctor_name || '—'))}${b.referral_name ? cell('Referred by', esc(b.referral_name)) : ''}${cell('Bill type', esc(b.bill_type))}${cell('Status', billStatus(b))}
         ${cell('Patient', esc(b.patient_name))}${cell('Patient ID', esc(b.uhid))}${cell('Gender / age', `${esc(b.gender || '—')} / ${b.age_years ?? '—'}`)}${cell('Mobile', esc(b.mobile || '—'))}
