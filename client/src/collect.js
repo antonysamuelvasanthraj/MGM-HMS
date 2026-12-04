@@ -74,7 +74,9 @@ function extraFor(mode, patient) {
 }
 
 /** Open the payment dialog for a bill. `after(result)` runs once it is saved. */
-export async function collectBill(billId, after, { mode: preferMode = null, reference: preferRef = '' } = {}) {
+/** `current` (optional): the charges just added — { title, lines:[{description, qty, amount}], total }.
+ *  The window then collects those first; the rest of this bill and other bills with dues are offered below. */
+export async function collectBill(billId, after, { mode: preferMode = null, reference: preferRef = '', current = null } = {}) {
   let bill;
   try { bill = await api.get(`/bills/${billId}`); } catch (err) { apiError(err, 'Could not open the bill'); return; }
   if (bill.status === 'cancelled') { toast('This bill is cancelled', 'warning'); return; }
@@ -85,7 +87,11 @@ export async function collectBill(billId, after, { mode: preferMode = null, refe
   // An inpatient bill takes deposits: money may exceed what has accrued so far.
   const ip = bill.bill_type === 'IP';
   if (bill.balance <= 0.005 && !ip) { paidWindow(bill, null, after); return; }
-  const due0 = ip&&bill.package_usage?0:Math.max(0, bill.payer_pending > 0 ? bill.patient_due : bill.balance);
+  const fullDue = ip&&bill.package_usage?0:Math.max(0, bill.payer_pending > 0 ? bill.patient_due : bill.balance);
+  const currentDue = current ? r2(Math.min(fullDue, Math.max(0, Number(current.total) || 0))) : fullDue;
+  const earlierHere = r2(fullDue - currentDue);           // what this bill already owed before the new charges
+  let due0 = currentDue;                                  // what the payment lines must cover on this bill
+  let others = [];                                        // other bills ticked for collection now: [{ id, bill_no, amount }]
   // Optional direct-to-doctor: offered on an OP visit still waiting for vitals, when Settings allows it.
   // Unticked (the default) keeps the usual registration → vitals → doctor flow.
   const directOffer = setting('op_direct_doctor_option', '1') !== '0' && setting('vitals_strict', '1') !== '1' && vitalsStation() && bill.encounter_id && bill.encounter_kind === 'OP'
@@ -97,6 +103,13 @@ export async function collectBill(billId, after, { mode: preferMode = null, refe
   // This desk collects the confirmed patient share; assigning it to a payer is an explicit decision.
   const defaultMode = MODES[preferMode]?.group === 'money' ? preferMode : 'cash';
 
+  // the charges just added (when opened from a charge entry); every other line of the bill folds away
+  const currentHTML = current ? `<div class="mb-3 rounded-lg border-2 border-primary/40 overflow-hidden">
+        <div class="px-3 py-2 bg-primary-fixed flex justify-between items-center"><span class="font-label-lg">${esc(current.title || 'Charges just added')}</span><span class="font-data-mono font-semibold text-primary">${money(currentDue, 2)}</span></div>
+        <table class="tbl"><thead><tr><th>Item</th><th class="num">Qty</th><th class="num">Amount</th></tr></thead><tbody>
+        ${(current.lines || []).map((l) => `<tr><td class="text-body-md">${esc(l.description)}</td><td class="num">${esc(l.qty)}</td><td class="num font-semibold">${money(l.amount, 2)}</td></tr>`).join('')}</tbody></table></div>` : '';
+  // inpatient bills are long: the payment lines come first and the full list of charges folds away below them
+  const allItemsHTML = current || ip ? `<details class="mt-3 mb-3"><summary class="text-body-md text-on-surface-variant cursor-pointer">All charges on ${esc(bill.bill_no)} so far (${(bill.items || []).length} lines · ${money(bill.total, 2)})</summary><div class="mt-2">${itemsBlock(bill)}</div></details>` : itemsBlock(bill);
   modal({
     title: bill.payer_pending > 0 ? 'Collect patient co-pay / exclusions' : ip ? 'IP bill — payment received or due' : 'Collect payment',
     subtitle: `${esc(bill.bill_no)} · ${esc(bill.patient_name || '')} · ${esc(bill.uhid || '')}`,
@@ -116,7 +129,7 @@ export async function collectBill(billId, after, { mode: preferMode = null, refe
             <div class="font-label-sm text-label-sm uppercase tracking-wider text-on-surface-variant">${l}</div>
             <div class="font-data-mono text-title-md ${i === 3 ? 'text-primary' : ''}">${money(v, 2)}</div></div>`).join('')}
       </div>
-      ${itemsBlock(bill)}
+      ${currentHTML}${ip ? '' : allItemsHTML}
       ${packageOffer(bill) ? `<div class="mb-3 flex flex-wrap items-end gap-2 rounded-lg border border-outline-variant p-3"><div class="flex-1 min-w-[220px]"><label class="field-label">Apply a package (self-pay)</label>
         <select class="field" data-pkg><option value="">— no package —</option></select></div><button type="button" class="btn-secondary btn-sm" data-pkg-apply>Apply package</button>
         <p class="w-full text-body-sm text-on-surface-variant">The package price is added and the services it covers are adjusted off this bill.</p></div>` : ''}
@@ -125,6 +138,8 @@ export async function collectBill(billId, after, { mode: preferMode = null, refe
       <div data-patient-billing-summary class="mb-3"></div>
       <div class="mb-3">
         <div class="flex items-end gap-2 flex-wrap">
+          ${current && currentDue > 0.005 && currentDue < fullDue - 0.005 ? `<button type="button" class="btn-secondary btn-sm" data-quick="cash" data-amt="${currentDue}">New charges ${money(currentDue, 2)} in cash</button>
+          <button type="button" class="btn-secondary btn-sm" data-quick="upi" data-amt="${currentDue}">New charges by UPI</button>` : ''}
           <button type="button" class="btn-secondary btn-sm" data-quick="cash">Full balance in cash</button>
           <button type="button" class="btn-secondary btn-sm" data-quick="upi">Full balance by UPI</button>
         </div>
@@ -141,8 +156,8 @@ export async function collectBill(billId, after, { mode: preferMode = null, refe
         <label class="field-label !mb-0">Payment lines</label>
         <span class="text-body-sm text-on-surface-variant">Alt+A adds a line · Ctrl+Enter saves</span>
       </div>
-      ${ip ? `<p class="text-body-md mb-2 rounded-lg bg-info-bg px-3 py-2">Inpatient running bill — daily bed and ward charges keep adding every 24 hours. You can take an advance deposit larger than today's charges; any unused amount is returned at discharge.</p>` : ''}
-      <div class="space-y-2" data-lines>${lineHTML(defaultMode, due0 || '')}</div>
+      ${ip ? '<p class="text-body-md mb-2 rounded-lg bg-info-bg px-3 py-2">Choose the mode (cash, UPI, card…) and type the amount received now — nothing is saved until you do. To keep it as due, press <b>Leave as due</b>. A deposit above the charges so far is allowed; unused money is returned at discharge.</p>' : ''}
+      <div class="space-y-2" data-lines>${lineHTML(defaultMode, ip ? '' : due0 || '')}</div>
       <button type="button" class="btn-ghost btn-sm mt-2" data-add><span class="material-symbols-outlined text-[16px]">add</span>Add another mode</button>
       <div class="mt-3 rounded-lg border border-outline-variant p-3 grid grid-cols-3 gap-2 text-center" aria-live="polite">
         <div><div class="font-label-sm text-label-sm uppercase text-on-surface-variant">Money received</div><div class="font-data-mono text-title-md" data-sum-money>—</div></div>
@@ -156,16 +171,39 @@ export async function collectBill(billId, after, { mode: preferMode = null, refe
         <input type="checkbox" data-direct class="mt-0.5">
         <span><strong>Send directly to the doctor</strong> — skip the vitals queue for this visit.
         <span class="block text-body-sm text-on-surface-variant">Leave unticked for the normal flow: vitals station first, then the doctor.</span></span></label>` : ''}
+      ${ip ? allItemsHTML : ''}
       <p class="text-body-sm text-on-surface-variant mt-2">Only money creates a receipt. Insurance, Aarogyasri, corporate and trust lines move the amount to that payer's receivable. Credit patients pay later: their bill is already an approved due, so take money when they pay. Free treatment is recorded at full value but is never counted as income collected. A due line must clear the whole remaining balance.</p>`,
     footer: `<button class="btn-secondary" data-close>${ip ? 'Leave as due — collect later' : 'Cancel'}</button><button class="btn-primary" data-save>${ip ? 'Save payment received' : 'Save payment'}</button>`,
     onMount(root, close) {
       // only what matters at this counter: does the patient owe anything on other bills?
-      api.get(`/bills?patient_id=${bill.patient_id}`).then((d) => {
-        const other = (d.rows || d).filter((b) => b.id !== bill.id && b.status !== 'cancelled' && b.balance > 0.5 && b.bill_type !== 'IP' && ['unpaid', 'partial'].includes(b.status));
+      // earlier dues: the rest of this bill (when only the new charges are being collected) and the patient's other bills.
+      // Ticked ones are collected now — other bills are paid from the money lines, in full, with the same mode.
+      api.get(`/bills?patient_id=${bill.patient_id}`).catch(() => ({ rows: [] })).then((d) => {
+        const owed = (b) => r2(b.patient_due ?? b.balance);
+        const other = (d.rows || d).filter((b) => b.id !== bill.id && b.status !== 'cancelled' && owed(b) > 0.5 && ['unpaid', 'partial'].includes(b.status)
+          && (b.bill_type !== 'PHARM' || can('pharmacy.dispense')));
         const host = root.querySelector('[data-patient-billing-summary]');
-        if (host && other.length) host.innerHTML = `<div class="rounded-lg bg-warning-bg px-3 py-2 text-body-md">This patient also owes <b>${money(other.reduce((t, b) => t + b.balance, 0), 2)}</b> on ${other.length} earlier bill${other.length > 1 ? 's' : ''}
-          (${other.slice(0, 3).map((b) => `<a class="underline" href="/bills?bill=${b.id}">${esc(b.bill_no)}</a>`).join(', ')}) — collect it on that bill, not here.</div>`;
-      }).catch(() => {});
+        if (!host || (!other.length && earlierHere <= 0.005)) return;
+        const total = r2(earlierHere + other.reduce((t, b) => t + owed(b), 0));
+        host.innerHTML = `<div class="rounded-lg border border-warning/40 bg-warning-bg px-3 py-2">
+          <label class="flex items-center gap-2 font-medium cursor-pointer"><input type="checkbox" data-earlier-all> Also collect earlier dues — ${money(total, 2)} pending</label>
+          <div class="hidden mt-2 space-y-1.5" data-earlier-list>
+            ${earlierHere > 0.005 ? `<label class="flex items-center justify-between gap-2 text-body-md cursor-pointer"><span class="flex items-center gap-2"><input type="checkbox" data-earlier-here checked> Earlier balance on this bill · <span class="font-data-mono">${esc(bill.bill_no)}</span></span><span class="font-data-mono">${money(earlierHere, 2)}</span></label>` : ''}
+            ${other.map((b) => `<label class="flex items-center justify-between gap-2 text-body-md cursor-pointer"><span class="flex items-center gap-2"><input type="checkbox" data-earlier-bill="${b.id}" data-amt="${owed(b)}" data-no="${esc(b.bill_no)}" ${b.bill_type === 'IP' ? '' : 'checked'}>
+              <span class="font-data-mono">${esc(b.bill_no)}</span> · ${esc(b.bill_type)} · ${esc(String(b.created_at || b.bill_date || '').slice(0, 16))}</span><span class="font-data-mono text-danger">${money(owed(b), 2)}</span></label>`).join('')}
+            <p class="text-body-sm text-on-surface-variant" data-earlier-note></p>
+          </div></div>`;
+        const all = host.querySelector('[data-earlier-all]');
+        const sync = () => {
+          host.querySelector('[data-earlier-list]').classList.toggle('hidden', !all.checked);
+          due0 = r2(currentDue + (all.checked && host.querySelector('[data-earlier-here]')?.checked ? earlierHere : 0));
+          others = all.checked ? [...host.querySelectorAll('[data-earlier-bill]:checked')].map((c) => ({ id: +c.dataset.earlierBill, bill_no: c.dataset.no, amount: +c.dataset.amt })) : [];
+          const extra = r2(others.reduce((t, o) => t + o.amount, 0));
+          host.querySelector('[data-earlier-note]').innerHTML = all.checked ? `Total to collect now: <b>${money(r2(due0 + extra), 2)}</b> — enter it in the payment line below with the mode.${others.length ? ` ${money(extra, 2)} of it is saved on ${esc(others.map((o) => o.bill_no).join(', '))}.` : ''}` : '';
+          validate();
+        };
+        host.addEventListener('change', sync);
+      });
       // who pays: a payer needs a case (and approval) — open Change payer; the rest apply to this payment
       const cat = root.querySelector('[data-category]');
       cat?.addEventListener('change', async () => {
@@ -224,13 +262,15 @@ export async function collectBill(billId, after, { mode: preferMode = null, refe
         const lines = read();
         const sumMoney = r2(lines.filter((l) => MODES[l.mode].group === 'money').reduce((s, l) => s + l.amount, 0));
         const sumOther = r2(lines.filter((l) => MODES[l.mode].group !== 'money').reduce((s, l) => s + l.amount, 0));
-        const left = r2(due0 - sumMoney - sumOther);
+        const extra = r2(others.reduce((t, o) => t + o.amount, 0));
+        const left = r2(due0 + extra - sumMoney - sumOther);
         q('[data-sum-money]').textContent = money(sumMoney, 2);
         q('[data-sum-other]').textContent = money(sumOther, 2);
         q('[data-sum-left]').textContent = ip && left < -0.005 ? `Advance ${money(-left, 2)}` : money(left, 2);
         q('[data-sum-left]').className = `font-data-mono text-title-md ${left < -0.005 ? (ip ? 'text-info' : 'text-danger') : left > 0.005 ? 'text-warning' : 'text-success'}`;
         let err = '';
         if (lines.some((l) => !(l.amount > 0))) err = 'Every line needs an amount above zero.';
+        else if (extra > 0 && sumMoney < extra - 0.005) err = `The earlier bills ticked need ${money(extra, 2)} in cash / UPI / card lines.`;
         else if (setting('require_digital_reference', '0') === '1' && lines.some((l) => MODES[l.mode]?.group === 'money' && l.mode !== 'cash' && !l.reference)) err = 'Enter the transaction ID / approval code / cheque number for every UPI, card, bank or cheque line.';
         else if (left < -0.005 && !(ip && sumOther <= due0 + 0.005)) err = `Lines exceed the outstanding balance by ${money(-left, 2)}.`;
         else if (lines.some((l) => l.mode === 'due') && Math.abs(left) > 0.005) err = 'A due line must clear the whole remaining balance.';
@@ -248,7 +288,7 @@ export async function collectBill(billId, after, { mode: preferMode = null, refe
         validate();
       };
       q('[data-add]').onclick = () => {
-        const left = r2(due0 - read().reduce((s, l) => s + l.amount, 0));
+        const left = r2(due0 + others.reduce((t, o) => t + o.amount, 0) - read().reduce((s, l) => s + l.amount, 0));
         add('cash', left > 0 ? left : '');
       };
       host.addEventListener('change', (e) => { if (e.target.matches('[data-mode]')) setExtra(e.target.closest('[data-line]')); validate(); });
@@ -257,7 +297,13 @@ export async function collectBill(billId, after, { mode: preferMode = null, refe
         if (e.target.closest('[data-remove]') && host.children.length > 1) { e.target.closest('[data-line]').remove(); validate(); }
       });
       root.querySelectorAll('[data-quick]').forEach((b) => (b.onclick = () => {
-        host.innerHTML = lineHTML(b.dataset.quick, due0 || '');
+        if (!b.dataset.amt) {   // full balance of this bill: include what it owed before the new charges; other bills stay as ticked
+          const all = root.querySelector('[data-earlier-all]'), here = root.querySelector('[data-earlier-here]');
+          if (all && here) { if (!all.checked) root.querySelectorAll('[data-earlier-bill]').forEach((c) => { c.checked = false; }); all.checked = true; here.checked = true; all.dispatchEvent(new Event('change', { bubbles: true })); }
+          else due0 = fullDue;
+        }
+        const amountNow = b.dataset.amt ? +b.dataset.amt : r2(due0 + others.reduce((t, o) => t + o.amount, 0));
+        host.innerHTML = lineHTML(b.dataset.quick, amountNow || '');
         setExtra(host.firstElementChild);
         validate();
       }));
@@ -279,14 +325,35 @@ export async function collectBill(billId, after, { mode: preferMode = null, refe
         try {
           // Without approval rights a free line becomes a request; the rest is recorded now.
           const all = read();
-          const freeAsk = can('payment.approve_free') ? [] : all.filter((l) => l.mode === 'free');
-          const lines = all.filter((l) => !freeAsk.includes(l));
+          // other bills ticked: carve their amounts out of the money lines, keeping each line's mode and reference
+          const carved = others.map((o) => ({ ...o, lines: [] }));
+          for (const o of carved) {
+            let need = o.amount;
+            for (const l of all) {
+              if (need <= 0.005) break;
+              if (MODES[l.mode]?.group !== 'money' || !(l.amount > 0)) continue;
+              const take = r2(Math.min(need, l.amount));
+              o.lines.push({ ...l, amount: take }); l.amount = r2(l.amount - take); need = r2(need - take);
+            }
+          }
+          const rest = all.filter((l) => l.amount > 0.005);
+          const freeAsk = can('payment.approve_free') ? [] : rest.filter((l) => l.mode === 'free');
+          const lines = rest.filter((l) => !freeAsk.includes(l));
           let r = { bill, received: 0, receipts: [], settlements: [] };
           if (lines.length) {
             r = await api.post(`/bills/${bill.id}/settle`, {
               request_key: key, lines, category: q('[data-category]').value, notes: q('[data-notes]').value.trim() || undefined,
             });
           }
+          let alsoPaid = 0; const alsoBills = [];
+          for (const o of carved) {
+            if (!o.lines.length) continue;
+            try {
+              await api.post(`/bills/${o.id}/settle`, { request_key: `${key}-b${o.id}`, lines: o.lines, notes: `Collected together with ${bill.bill_no}` });
+              alsoPaid = r2(alsoPaid + o.lines.reduce((t, l) => t + l.amount, 0)); alsoBills.push(o.bill_no);
+            } catch (err2) { apiError(err2, `Payment for ${o.bill_no} not saved — collect it on that bill`); }
+          }
+          if (alsoPaid > 0) toast(`${money(alsoPaid, 2)} also collected on ${alsoBills.join(', ')}`, 'success');
           if (freeAsk.length) {
             await api.post('/approvals/request', { bill_id: bill.id, reason: freeAsk.map((l) => l.reason).join('; ') });
             close();

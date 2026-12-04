@@ -862,7 +862,11 @@ export async function newBill(after, opd = false, {patientId=null,encounterId=nu
           toast(`${b.bill_no} ${form.bill_type.value==='IP'?'updated':'created'} · ${money(b.total)}`, 'success');
           after();
           // IP charges are mostly settled later: show the payment window so the desk records money received now or leaves it due
-          if(form.bill_type.value==='IP'&&(['self','credit'].includes(b.payer_type||'self')||b.patient_due>0))collectBill(b.id,after);
+          if(form.bill_type.value==='IP'&&(['self','credit'].includes(b.payer_type||'self')||b.patient_due>0)){
+            const added=lines.map(l=>({description:l.description,qty:l.qty,amount:Math.round((l.qty*l.rate-(l.discount||0))*100)/100}));
+            const addedTotal=Math.max(0,Math.round((added.reduce((t,l)=>t+l.amount,0)-Number(form.overall_discount.value||0))*100)/100);
+            collectBill(b.id,after,{current:{title:'Charges just added',lines:added,total:addedTotal}});
+          }
         } catch (e) { apiError(e, 'Could not create the bill'); busy(actionButton, false); }
       };
     },

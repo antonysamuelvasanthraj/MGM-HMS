@@ -442,7 +442,7 @@ function wireCounter(root, reload) {
         title: 'Sale complete',
         action: { label: 'Print bill', run: () => printBill(r.bill.id) },   // the GST tax invoice is the pharmacy document; no separate receipt
       });
-      if (ipMode) { toast(`Charged to IP bill ${r.bill.bill_no}`, 'info'); if (can('payment.collect') && (['self','credit'].includes(r.bill.payer_type || 'self') || r.bill.patient_due > 0)) collectBill(r.bill.id, reload); }   // received now, or left due on the IP bill
+      if (ipMode) { toast(`Charged to IP bill ${r.bill.bill_no}`, 'info'); if (can('payment.collect') && (['self','credit'].includes(r.bill.payer_type || 'self') || r.bill.patient_due > 0)) collectBill(r.bill.id, reload, { current: { title: 'Medicines just issued', lines: cart.map((i) => ({ description: i.name, qty: i.qty, amount: Math.round(i.qty * i.rate * 100) / 100 })), total: cart.reduce((t, i) => t + i.qty * i.rate, 0) } }); }   // received now, or left due on the IP bill
       else if (r.bill.payer_type === 'self' && r.bill.balance > 0) collectBill(r.bill.id, reload, { mode: mode === 'card' ? 'debit_card' : mode }); // keep the counter's chosen mode
       else if (r.bill.deferred_collection) toast('Recorded against the patient and payer case / approved due. Collect only the patient share; payer settlement is recorded when received.', 'info');
       ipMode = null;
