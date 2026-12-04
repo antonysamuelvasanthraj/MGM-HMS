@@ -17,7 +17,6 @@ import {
  modeLabel, headCount,
 } from './_kit.js';
 import { openCollect, printReceipt } from './op-registration.js';
-import { collectBill } from '../collect.js';
 import { showBillingContext } from '../billing-context.js';
 
 let f = { date: '', type: 'all', status: 'all', q: '' };
@@ -552,7 +551,7 @@ export async function newBill(after, opd = false, {patientId=null,encounterId=nu
         const choices = packages.filter(p => !!p.payer_id === payer);
         form.package_id.innerHTML = '<option value="">'+(choices.length ? 'Choose package…' : 'No active packages in this category')+'</option>' + choices.map(p => `<option value="${p.id}">${esc(p.name)} · ${esc(p.payer_name || 'Hospital')} · ${money(p.price)}</option>`).join('');
         packageDetail();
-        if(form.bill_type.value==='IP'){form.collect.checked=false;form.collect.disabled=true;root.querySelector('[data-pay]').classList.add('hidden');}
+        if(form.bill_type.value==='IP'){const payer=picked?.payer_type&&!['self','credit'].includes(picked.payer_type);form.collect.disabled=false;form.collect.checked=!payer;root.querySelector('[data-pay]').classList.toggle('hidden',payer);}
       };
 
       root.querySelector('[data-package-kind]').onchange = packageChoices;
@@ -571,7 +570,7 @@ export async function newBill(after, opd = false, {patientId=null,encounterId=nu
         root.querySelector('[data-packages]').classList.toggle('hidden', !pkg);
         root.querySelector('[data-services]').classList.toggle('hidden', pkg);
         form.collect.disabled = pkg && root.querySelector('[data-package-kind]').value === 'payer';
-        if(form.bill_type.value==='IP'){form.collect.checked=false;form.collect.disabled=true;root.querySelector('[data-pay]').classList.add('hidden');}
+        if(form.bill_type.value==='IP'){const payer=picked?.payer_type&&!['self','credit'].includes(picked.payer_type);form.collect.disabled=false;form.collect.checked=!payer;root.querySelector('[data-pay]').classList.toggle('hidden',payer);}
         form.encounter_id.disabled=form.bill_type.value==='IP';
         if(activeAdmission&&form.bill_type.value==='OP'&&String(form.encounter_id.value)===String(activeAdmission.encounter_id)){
           const outpatient=visits.find(visit=>visit.kind==='OP'&&!['closed','cancelled'].includes(visit.stage)) || visits.find(visit=>visit.kind==='OP');
@@ -583,9 +582,9 @@ export async function newBill(after, opd = false, {patientId=null,encounterId=nu
         root.querySelector('[data-total-label]').textContent=form.bill_type.value==='IP'?'New charges':'Total';
         if(activeAdmission&&form.bill_type.value==='IP'){form.encounter_id.value=activeAdmission.encounter_id;showBillingContext(root.querySelector('[data-billing-context]'),picked.id,activeAdmission.encounter_id,billingContextOptions);}
         root.querySelector('[data-save]').textContent=form.bill_type.value==='IP'?'Add charges to IP bill':'Create bill';
-        root.querySelector('[data-pay-note]').textContent=form.bill_type.value==='IP'?'After the charges are added, the payment window opens: record the money received now, or leave it as due on the IP bill.':'Enter payment received now. Any unpaid balance is recorded as credit.';
+        root.querySelector('[data-pay-note]').textContent=form.bill_type.value==='IP'?'Enter the payment received now for these charges, or choose Approved Due / Credit to leave them due on the running IP bill.':'Enter payment received now. Any unpaid balance is recorded as credit.';
         packageDetail();
-        if(form.bill_type.value==='IP'){form.collect.checked=false;form.collect.disabled=true;root.querySelector('[data-pay]').classList.add('hidden');}
+        if(form.bill_type.value==='IP'){const payer=picked?.payer_type&&!['self','credit'].includes(picked.payer_type);form.collect.disabled=false;form.collect.checked=!payer;root.querySelector('[data-pay]').classList.toggle('hidden',payer);}
         body.replaceChildren(); if (!pkg) total();
       };
       packageChoices();
@@ -819,7 +818,9 @@ export async function newBill(after, opd = false, {patientId=null,encounterId=nu
             discount_reason: root.querySelector('[data-new-discount-reason]')?.value || '',
           };
 
-          if (form.collect.checked) {
+          const ipCharge = form.bill_type.value === 'IP';
+          if (ipCharge) payload.collect = false;   // IP: the charges go on the running bill first, then the payment below is settled on it
+          if (form.collect.checked && !ipCharge) {
             const payType = form.querySelector('input[name="pay_type"]:checked')?.value || 'single';
             if (payType === 'due') {
               payload.lines = [{
@@ -858,15 +859,26 @@ export async function newBill(after, opd = false, {patientId=null,encounterId=nu
           }
 
           const b = await api.post('/bills', payload);
-          close();
-          toast(`${b.bill_no} ${form.bill_type.value==='IP'?'updated':'created'} · ${money(b.total)}`, 'success');
-          after();
-          // IP charges are mostly settled later: show the payment window so the desk records money received now or leaves it due
-          if(form.bill_type.value==='IP'&&(['self','credit'].includes(b.payer_type||'self')||b.patient_due>0)){
-            const added=lines.map(l=>({description:l.description,qty:l.qty,amount:Math.round((l.qty*l.rate-(l.discount||0))*100)/100}));
-            const addedTotal=Math.max(0,Math.round((added.reduce((t,l)=>t+l.amount,0)-Number(form.overall_discount.value||0))*100)/100);
-            collectBill(b.id,after,{current:{title:'Charges just added',lines:added,total:addedTotal}});
+          let received = 0;
+          if (ipCharge && form.collect.checked) {
+            // the money received now, from the same payment block as an OP bill; whatever is not paid stays due on the IP bill
+            const payType = form.querySelector('input[name="pay_type"]:checked')?.value || 'single';
+            const payLines = payType === 'single'
+              ? [{ mode: form.single_mode.value, amount: Math.max(0, +form.single_amount.value || 0), reference: form.single_ref.value.trim() || undefined }]
+              : payType === 'split' ? [...splitLinesHost.querySelectorAll('[data-split-row]')].map(r => ({
+                  mode: r.querySelector('[data-split-mode]').value, amount: Math.max(0, +r.querySelector('[data-split-amt]').value || 0),
+                  reference: r.querySelector('[data-split-ref]').value.trim() || undefined })).filter(r => r.mode !== 'due') : [];
+            const money2 = payLines.filter(l => l.amount > 0).map(l => ({ ...l, amount: Math.round(l.amount * 100) / 100, transaction_id: l.reference }));
+            if (money2.length) {
+              try {
+                const r = await api.post(`/bills/${b.id}/settle`, { request_key: `${ipRequestKey}-pay`, lines: money2, category: b.payer_type || 'self', notes: 'Paid with IP charges' });
+                received = r.received || money2.reduce((t, l) => t + l.amount, 0);
+              } catch (err) { close(); after(); apiError(err, `Charges added to ${b.bill_no}, but the payment was not saved — collect it from the bill`); return; }
+            }
           }
+          close();
+          toast(ipCharge ? `${b.bill_no} updated · ${money(currentBillTotal, 2)} added${received ? ` · ${money(received, 2)} received` : ' · left as due'}` : `${b.bill_no} created · ${money(b.total)}`, 'success');
+          after();
         } catch (e) { apiError(e, 'Could not create the bill'); busy(actionButton, false); }
       };
     },
