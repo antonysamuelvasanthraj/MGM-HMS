@@ -4,7 +4,7 @@ import { LAB_TEST_INFO } from './lab-test-info.js';
  * Creates only the administrator login and editable operational masters.
  * No sample staff, patients, suppliers, medicines, stock or transactions.
  */
-import { insert, one, tx, get } from './db.js';
+import { insert, one, tx, get, run } from './db.js';
 import { hashPassword } from './auth.js';
 import { ensureChart } from './accounting.js';
 
@@ -76,7 +76,8 @@ function settings() {
     token_reset: 'daily',
     financial_year: '2026-27',
   };
-  for (const [key, value] of Object.entries(s)) insert('settings', { key, value });
+  // registry defaults may already be stored by the migration; the first-run values win
+  for (const [key, value] of Object.entries(s)) run('INSERT INTO settings (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', key, value);
 }
 
 function departments() {

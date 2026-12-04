@@ -1,6 +1,7 @@
 import { all, get, run, insert, update, one, tx, nextNo, today, nowIso, localStamp } from './db.js';
 import { publish } from './realtime.js';
 import { audit } from './auth.js';
+import { SETTING_BY_KEY, fillTemplate } from './settings-schema.js';
 import { requestContext } from './context.js';
 import { syncBillAccounting, syncAdvance, itemMoney, revenueHead } from './accounting.js';
 import { linkBillCase, isApprovedStage } from './payer-cases.js';
@@ -48,8 +49,15 @@ export function notifyResultPublished(order, what = 'report') {
   });
   if (p) insert('patient_messages', {
     patient_id: p.id, channel: 'sms', mobile: p.mobile, ref_type: 'order', ref_id: order.id,
-    body: `Dear ${p.name}, your ${order.label} report (${order.order_no}) is ready. Please collect it or consult your doctor.`,
+    body: messageText('msg_tpl_report', { patient: p.name, test: order.label, order_no: order.order_no }),
   });
+}
+
+/** A patient message from its Settings → Messages template (standard wording when the template is empty). */
+export function messageText(key, values) {
+  const def = SETTING_BY_KEY.get(key);
+  const phone = setting('phone', '') || '';
+  return fillTemplate(setting(key, ''), def?.sample || '', { hospital: setting('hospital_name', 'the hospital'), phone, call: phone ? ` or call ${phone}` : '', ...values });
 }
 
 export const num = (v, d = 0) => (v === '' || v === null || v === undefined || isNaN(+v) ? d : +v);
@@ -225,11 +233,17 @@ export function callGate(enc) {
 
 const settingsCache = new Map();
 export function setting(key, fallback = null) {
-  if (settingsCache.has(key)) return settingsCache.get(key);
-  const v = one('SELECT value FROM settings WHERE key=?', key) ?? fallback;
-  settingsCache.set(key, v);
-  return v;
+  // cache only what is stored: a caller's fallback must never become the value another caller sees
+  if (!settingsCache.has(key)) settingsCache.set(key, one('SELECT value FROM settings WHERE key=?', key) ?? null);
+  return settingsCache.get(key) ?? fallback;
 }
+/** A whole-number setting, clamped to the range the settings registry allows. */
+export function settingInt(key, def, min = -Infinity, max = Infinity) {
+  const n = parseInt(setting(key, ''), 10);
+  return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : def;
+}
+/** Forget cached values (used when a value was written outside setSetting). */
+export function clearSettingCache(key) { if (key) settingsCache.delete(key); else settingsCache.clear(); }
 /** Settings that hold credentials: only an administrator with write rights ever sees their value. */
 /**
  * Who asked for an order — the person to call about it. Needs aliases o (orders), u (ordered_by

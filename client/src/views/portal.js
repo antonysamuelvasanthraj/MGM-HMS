@@ -59,7 +59,7 @@ function portal(d) {
     <header class="bg-brand-dark text-white">
       <div class="max-w-4xl mx-auto px-6 py-5 flex items-center justify-between gap-4">
         <div class="flex items-center gap-3">
-          <img src="/assets/logo.svg" class="h-10 w-10" alt="">
+          <img src="/branding/logo" class="h-10 w-10 object-contain bg-white rounded" alt="">
           <div><div class="font-headline-md text-headline-md">${esc(state.meta.settings.hospital_name)}</div>
             <div class="font-label-sm text-label-sm uppercase tracking-widest text-white/50">Patient portal</div></div>
         </div>

@@ -201,14 +201,32 @@ export function login(username, password, meta = {}) {
   return { token, user: publicUser(u) };
 }
 
+/** Settings → Security → "Sign staff out after inactivity". Read at most every few seconds; 0 = never. */
+let idleMemo = { at: 0, minutes: 720 };
+export function resetAuthSettings() { idleMemo.at = 0; }
+function idleMinutes() {
+  if (Date.now() - idleMemo.at > 5000) {
+    const n = parseInt(get("SELECT value FROM settings WHERE key='session_idle_minutes'")?.value, 10);
+    idleMemo = { at: Date.now(), minutes: Number.isFinite(n) ? Math.min(10080, Math.max(0, n)) : 720 };
+  }
+  return idleMemo.minutes;
+}
+
 export function sessionForToken(token) {
   if (!token) return null;
   const row = get(
-    `SELECT s.token, s.user_id, s.counter_id, u.name, u.role, u.staff_code, u.designation,
+    `SELECT s.token, s.user_id, s.counter_id, s.last_seen, u.name, u.role, u.staff_code, u.designation,
             u.department_id, u.op_fee, u.avatar, u.qualification, u.reg_no
        FROM sessions s JOIN users u ON u.id = s.user_id
       WHERE s.token = ? AND u.active = 1`, token);
-  if (row) run(`UPDATE sessions SET last_seen = datetime('now','localtime') WHERE token=?`, token);
+  if (!row) return null;
+  const idle = idleMinutes();
+  if (idle > 0 && get(`SELECT 1 ok WHERE ? < datetime('now','localtime',?)`, row.last_seen, `-${idle} minutes`)) {
+    run('DELETE FROM sessions WHERE token=?', token);      // idle too long: sign in again
+    return null;
+  }
+  delete row.last_seen;
+  run(`UPDATE sessions SET last_seen = datetime('now','localtime') WHERE token=?`, token);
   return row;
 }
 

@@ -589,14 +589,16 @@ export function donut(segments, { size = 132, thickness = 16 } = {}) {
 }
 
 /** The hospital's letterhead banner on every printed document (old square logo headers are replaced by it). */
-export const PRINT_BANNER = '/assets/mgm-estimation-logo.jpeg';
+/** Uploaded logo / banner (Settings → Hospital & branding); the version busts the browser cache after an upload. */
+export const brandUrl = (kind) => `/branding/${kind}?v=${encodeURIComponent(setting(`brand_${kind}_v`, '0') || '0')}`;
 export function printLetterhead(title='',reference='') {
-  return `<header data-print-letterhead style="display:flex;align-items:center;gap:14px;border-bottom:1px solid #222;padding:8px 0;color:#111"><div style="flex:1;text-align:center"><h1 style="font-size:19px;font-weight:800;margin:0">${esc(setting('hospital_name','MGM Superspeciality Hospitals'))}</h1><p style="font-size:10px;margin:3px 0">${esc(setting('address',''))}</p><p style="font-size:10px;margin:3px 0">${esc(setting('phone',''))}${setting('gstin')?' · GSTIN: '+esc(setting('gstin')):''}${setting('drug_license')?' · DL No: '+esc(setting('drug_license')):''}</p>${title?`<b style="font-size:12px">${esc(title)}</b>`:''}${reference?`<div style="font-size:10px">${esc(reference)}</div>`:''}</div><img src="/assets/mgm-hospital-logo.png" alt="MGM Hospitals" style="width:95px;height:72px;object-fit:contain"></header>`;
+  if (setting('print_header','letterhead')==='banner') return `<header data-print-letterhead style="color:#111;border-bottom:1px solid #222;padding-bottom:6px;text-align:center"><img src="${brandUrl('banner')}" alt="${esc(setting('hospital_name',''))}" style="width:100%;max-width:760px;height:auto">${title?`<div><b style="font-size:12px">${esc(title)}</b></div>`:''}${reference?`<div style="font-size:10px">${esc(reference)}</div>`:''}</header>`;
+  return `<header data-print-letterhead style="display:flex;align-items:center;gap:14px;border-bottom:1px solid #222;padding:8px 0;color:#111"><div style="flex:1;text-align:center"><h1 style="font-size:19px;font-weight:800;margin:0">${esc(setting('hospital_name','MGM Superspeciality Hospitals'))}</h1><p style="font-size:10px;margin:3px 0">${esc(setting('address',''))}</p><p style="font-size:10px;margin:3px 0">${esc(setting('phone',''))}${setting('gstin')?' · GSTIN: '+esc(setting('gstin')):''}${setting('drug_license')?' · DL No: '+esc(setting('drug_license')):''}</p>${title?`<b style="font-size:12px">${esc(title)}</b>`:''}${reference?`<div style="font-size:10px">${esc(reference)}</div>`:''}</div><img src="${brandUrl('logo')}" alt="" style="width:95px;height:72px;object-fit:contain"></header>`;
 }
 
 /** Open a clean print window for a receipt / report / certificate. */
 export function printDocument(title, innerHTML, { width = 800, paper = 'A4' } = {}) {
-  innerHTML=innerHTML.replace(/<img[^>]*mgm-estimation-logo\.jpeg[^>]*>/g,'');
+  innerHTML=innerHTML.replace(/<img[^>]*(mgm-estimation-logo\.jpeg|\/branding\/banner)[^>]*>/g,'');
   const html=`<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(title)}</title>
     <link rel="stylesheet" href="/app.css">
     <style>body{background:#fff;padding:24px;font-size:13px}th,td{padding:5px;text-align:left;border-bottom:1px solid #ddd}@page{margin:12mm}</style><style id="paper-size"></style>

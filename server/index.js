@@ -57,6 +57,7 @@ useVisitingLedger(doctorLedger);
 import { sendQueued } from './messages.js';
 import { runDailyReminders } from './reminders.js';
 import { dailyBackup } from './backup.js';
+import { adminSettings, serveBrand } from './routes/admin-settings.js';
 import { accrueAll } from './ipd-charges.js';
 import { ensureChart } from './accounting.js';
 
@@ -195,6 +196,7 @@ app.use('/api', priceAlerts);
 app.use('/api', portal);
 app.use('/api', reportShare);
 app.use('/api', counselling);
+app.use('/api', adminSettings);
 resumeTranscriptions();
 
 app.use('/api', (req, res) => res.status(404).json({ error: 'unknown_endpoint', path: req.originalUrl }));
@@ -207,6 +209,8 @@ app.use((err, req, res, next) => {
   return res.status(err.status || 500).json({ error: 'server_error' });
 });
 
+// uploaded hospital logo / letterhead banner (Settings → Hospital & branding), built-in images otherwise
+app.get('/branding/:kind', serveBrand);
 // static client
 const NO_CACHE = process.env.NODE_ENV !== 'production';
 app.use(express.static(CLIENT, {

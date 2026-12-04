@@ -3,6 +3,7 @@
  * Called at the end of migrate(). Only adds tables, columns, triggers and settings;
  * every backfill runs once (guarded by a settings flag) and never deletes a record.
  */
+import { SETTINGS } from './settings-schema.js';
 const columns = (db, table) => db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
 const flag = (db, key) => !!db.prepare('SELECT 1 FROM settings WHERE key=?').get(key);
 const setFlag = (db, key) => db.prepare('INSERT OR IGNORE INTO settings (key,value) VALUES (?,?)').run(key, '1');
@@ -28,6 +29,11 @@ export function migrateUpgrade(db) {
     db.prepare('INSERT INTO settings (key,value) VALUES (?,?)').run('hospital_mode', mode);
   }
   defaultSetting(db, 'dept_entry_enabled', '1');
+  // the patient UHID and bill number series exist from the first start, so Settings → numbering can edit them
+  db.prepare("INSERT OR IGNORE INTO sequences (name,prefix,next_val,width,period) VALUES ('uhid_short','P',1,6,NULL)").run();
+  db.prepare("INSERT OR IGNORE INTO sequences (name,prefix,next_val,width,period) VALUES ('bill_short','B',1,6,NULL)").run();
+  // every registered setting has a stored value, so the settings screen shows what is really in force
+  for (const st of SETTINGS) if (!st.mode) defaultSetting(db, st.key, st.def ?? '');
   // a line discount keeps its own reason and who gave it (the overall bill discount already has bills.discount_reason)
   add('bill_items', 'discount_reason', 'TEXT');
   add('bill_items', 'discount_by', 'INTEGER REFERENCES users(id)');        // lab / radiology may record a paper request themselves

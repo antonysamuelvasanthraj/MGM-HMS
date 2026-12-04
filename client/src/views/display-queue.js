@@ -52,7 +52,7 @@ function paint(root, d) {
     <div class="min-h-screen flex flex-col">
       <header class="flex items-center justify-between px-8 py-5 border-b border-white/10">
         <div class="flex items-center gap-4">
-          <img src="/assets/logo.svg" class="h-12 w-12" alt="">
+          <img src="/branding/logo" class="h-12 w-12 object-contain bg-white rounded" alt="">
           <div>
             <div class="text-[26px] font-bold leading-tight">${esc(d.hospital || 'Hospital')}</div>
             <div class="text-white/50 text-[13px] uppercase tracking-widest">${esc(d.campus || '')}</div>

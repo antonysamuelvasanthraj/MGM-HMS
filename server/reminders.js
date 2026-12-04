@@ -7,6 +7,7 @@
  */
 import { all, get, run, today } from './db.js';
 import { queueMessage, sendQueued } from './messages.js';
+import { messageText } from './lib.js';
 
 const setting = (k, d = '') => get('SELECT value FROM settings WHERE key=?', k)?.value ?? d;
 const saveSetting = (k, v) => run('INSERT INTO settings (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', k, String(v));
@@ -26,7 +27,7 @@ export function runDailyReminders({ force = false } = {}) {
       FROM appointments a JOIN patients p ON p.id=a.patient_id LEFT JOIN users u ON u.id=a.doctor_id
       WHERE date(a.slot_start)=date(?, '+1 day') AND a.status IN ('booked','confirmed')
         AND NOT EXISTS (SELECT 1 FROM patient_messages m WHERE m.ref_type='appt_reminder' AND m.ref_id=a.id)`, day)) {
-    const body = `Dear ${a.name}, a reminder of your appointment${a.doctor ? ` with ${a.doctor}` : ''} tomorrow at ${fmtTime(a.slot_start)}, ${hosp}.${phone ? ` To change it, call ${phone}.` : ''}`;
+    const body = messageText('msg_tpl_appt_reminder', { patient: a.name, doctor: a.doctor || 'your doctor', time: fmtTime(a.slot_start) });
     if (queueMessage({ patient_id: a.patient_id, body, ref_type: 'appt_reminder', ref_id: a.id })) appts++;
   }
 
@@ -36,7 +37,7 @@ export function runDailyReminders({ force = false } = {}) {
         AND coalesce(p.mobile,'')<>'' AND NOT EXISTS (SELECT 1 FROM admissions ad WHERE ad.patient_id=p.id AND ad.status<>'discharged')
         AND NOT EXISTS (SELECT 1 FROM patient_messages m WHERE m.patient_id=p.id AND m.ref_type IN ('bill_due','due_reminder') AND m.created_at >= datetime('now','localtime','-7 days'))
       GROUP BY p.id`)) {
-    const body = `Dear ${d.name}, an amount of Rs ${Number(d.due).toFixed(2)} is due at ${hosp}${d.bills > 1 ? ` on ${d.bills} bills` : ''}. Please pay at the reception counter${phone ? ` or call ${phone}` : ''}. Thank you.`;
+    const body = messageText('msg_tpl_due_reminder', { patient: d.name, amount: Number(d.due).toFixed(2), bills: d.bills });
     if (queueMessage({ patient_id: d.patient_id, body, ref_type: 'due_reminder', ref_id: null })) dues++;
   }
   sendQueued().catch(() => {});

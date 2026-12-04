@@ -13,11 +13,15 @@
 import { Router } from 'express';
 import crypto from 'node:crypto';
 import { requireAuth, can, hashPassword, verifyPassword, audit } from '../auth.js';
-import { h, fail, all, get, insert, update, run, nowIso, emit, localStamp, setting } from '../lib.js';
+import { h, fail, all, get, insert, update, run, nowIso, emit, localStamp, setting, settingInt } from '../lib.js';
 import { queueMessage, gatewayConfigured, sendQueued } from '../messages.js';
 
 export const portal = Router();
-const SESSION_HOURS = 12, LOCK_MIN = 15, MAX_FAILS = 5, OTP_MIN = 10;
+// Settings → Security → Patient portal
+const SESSION_HOURS = () => settingInt('portal_session_hours', 12, 1, 168);
+const LOCK_MIN = () => settingInt('portal_lock_minutes', 15, 1, 1440);
+const MAX_FAILS = () => settingInt('portal_max_fails', 5, 3, 20);
+const OTP_MIN = () => settingInt('portal_otp_minutes', 10, 2, 60);
 const stamp = (ms) => localStamp(new Date(ms));
 const ipHits = new Map();   // ip → [timestamps of failures]
 function ipGuard(req) {
@@ -40,17 +44,17 @@ function candidates(identifier) {
 }
 function startSession(req, p, method) {
   const token = crypto.randomBytes(24).toString('hex');
-  insert('patient_sessions', { token, patient_id: p.id, created_at: nowIso(), expires_at: stamp(Date.now() + SESSION_HOURS * 3600e3), ip: req.ip || '', method });
+  insert('patient_sessions', { token, patient_id: p.id, created_at: nowIso(), expires_at: stamp(Date.now() + SESSION_HOURS() * 3600e3), ip: req.ip || '', method });
   update('patient_portal', get('SELECT id FROM patient_portal WHERE patient_id=?', p.id).id, { failed_count: 0, locked_until: null, last_login_at: nowIso() });
   audit(actor(req, p), 'portal.login', 'patients', p.id, { after: { method }, reason: 'Patient portal sign-in' });
-  return { token, expires_at: stamp(Date.now() + SESSION_HOURS * 3600e3), patient: { name: p.name, uhid: p.uhid } };
+  return { token, expires_at: stamp(Date.now() + SESSION_HOURS() * 3600e3), patient: { name: p.name, uhid: p.uhid } };
 }
 function failFor(req, access, p) {
   ipFail(req);
   if (!access) return;
   const fails = access.failed_count + 1;
-  update('patient_portal', access.id, { failed_count: fails, ...(fails >= MAX_FAILS ? { locked_until: stamp(Date.now() + LOCK_MIN * 60e3), failed_count: 0 } : {}) });
-  if (fails >= MAX_FAILS) audit(actor(req, p), 'portal.locked', 'patients', p.id, { after: { locked_minutes: LOCK_MIN }, reason: 'Too many wrong portal sign-in attempts' });
+  update('patient_portal', access.id, { failed_count: fails, ...(fails >= MAX_FAILS() ? { locked_until: stamp(Date.now() + LOCK_MIN() * 60e3), failed_count: 0 } : {}) });
+  if (fails >= MAX_FAILS()) audit(actor(req, p), 'portal.locked', 'patients', p.id, { after: { locked_minutes: LOCK_MIN() }, reason: 'Too many wrong portal sign-in attempts' });
 }
 const locked = (a) => a?.locked_until && a.locked_until > nowIso();
 
@@ -101,7 +105,7 @@ portal.post('/portal/login', h((req) => {
   const pin = String(req.body?.pin || '').trim();
   if (!/^\d{6}$/.test(pin)) { ipFail(req); fail(400, 'pin_invalid'); }
   const list = candidates(req.body?.identifier).map((p) => ({ p, a: get('SELECT * FROM patient_portal WHERE patient_id=? AND active=1', p.id) })).filter((x) => x.a);
-  if (list.some((x) => locked(x.a)) && list.every((x) => locked(x.a))) fail(423, 'account_locked', { minutes: LOCK_MIN });
+  if (list.some((x) => locked(x.a)) && list.every((x) => locked(x.a))) fail(423, 'account_locked', { minutes: LOCK_MIN() });
   const hit = list.filter((x) => !locked(x.a)).find((x) => verifyPassword(pin, x.a.pin_hash));
   if (!hit) {
     for (const x of list) failFor(req, x.a, x.p);
@@ -125,13 +129,13 @@ portal.post('/portal/otp', h((req) => {
     if (recent < 3) {
       const code = String(crypto.randomInt(0, 1e6)).padStart(6, '0');
       run('UPDATE portal_otps SET used_at=? WHERE patient_id=? AND used_at IS NULL', nowIso(), p.id);
-      insert('portal_otps', { patient_id: p.id, code_hash: hashPassword(code), expires_at: stamp(Date.now() + OTP_MIN * 60e3), attempts: 0, created_at: nowIso() });
-      audit(actor(req, p), 'portal.otp_requested', 'patients', p.id, { after: { expires_minutes: OTP_MIN }, reason: 'Portal sign-in code sent to the registered mobile' });
-      queueMessage({ patient_id: p.id, body: `${setting('hospital_name', 'MGM HMS')}: ${code} is your patient portal sign-in code. It expires in ${OTP_MIN} minutes. Do not share it.`, ref_type: 'portal_otp', ref_id: p.id });
+      insert('portal_otps', { patient_id: p.id, code_hash: hashPassword(code), expires_at: stamp(Date.now() + OTP_MIN() * 60e3), attempts: 0, created_at: nowIso() });
+      audit(actor(req, p), 'portal.otp_requested', 'patients', p.id, { after: { expires_minutes: OTP_MIN() }, reason: 'Portal sign-in code sent to the registered mobile' });
+      queueMessage({ patient_id: p.id, body: `${setting('hospital_name', 'MGM HMS')}: ${code} is your patient portal sign-in code. It expires in ${OTP_MIN()} minutes. Do not share it.`, ref_type: 'portal_otp', ref_id: p.id });
       sendQueued().catch(() => {});
     }
   } else ipFail(req);
-  return { sent: true, minutes: OTP_MIN };
+  return { sent: true, minutes: OTP_MIN() };
 }));
 
 portal.post('/portal/otp/verify', h((req) => {
@@ -141,7 +145,7 @@ portal.post('/portal/otp/verify', h((req) => {
   for (const p of list) {
     const access = get('SELECT * FROM patient_portal WHERE patient_id=? AND active=1', p.id);
     if (!access) continue;
-    if (locked(access)) fail(423, 'account_locked', { minutes: LOCK_MIN });
+    if (locked(access)) fail(423, 'account_locked', { minutes: LOCK_MIN() });
     const otp = get('SELECT * FROM portal_otps WHERE patient_id=? AND used_at IS NULL AND expires_at > ? ORDER BY id DESC LIMIT 1', p.id, nowIso());
     if (!otp) continue;
     if (/^\d{6}$/.test(code) && verifyPassword(code, otp.code_hash)) { update('portal_otps', otp.id, { used_at: nowIso() }); return startSession(req, p, 'otp'); }

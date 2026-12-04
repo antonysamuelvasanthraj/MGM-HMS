@@ -17,21 +17,23 @@ import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { requireAuth, can, audit } from '../auth.js';
-import { h, fail, all, get, insert, update, num, nowIso, emit, nextNo, publish } from '../lib.js';
+import { h, fail, all, get, insert, update, num, nowIso, emit, nextNo, publish, setting } from '../lib.js';
 import { DATA_DIR } from '../db.js';
 
 export const counselling = Router();
 const ROOT = path.join(DATA_DIR, 'counselling');
-const WHISPER = process.env.WHISPER_DIR || path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'whisper');
-const CLI = path.join(WHISPER, 'bin', 'Release', process.platform === 'win32' ? 'whisper-cli.exe' : 'whisper-cli');
-const MODEL = path.join(WHISPER, 'models', 'ggml-small.bin');
+// Settings → Messages & integrations: the whisper.cpp folder and model (the WHISPER_DIR variable still works as a fallback)
+const WHISPER = () => String(setting('whisper_dir', '') || '').trim() || process.env.WHISPER_DIR || path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'whisper');
+const CLI = () => path.join(WHISPER(), 'bin', 'Release', process.platform === 'win32' ? 'whisper-cli.exe' : 'whisper-cli');
+const MODEL = () => path.join(WHISPER(), 'models', /^[\w.-]+\.bin$/.test(String(setting('whisper_model', '') || '')) ? setting('whisper_model') : 'ggml-small.bin');
+export const transcriptionStatus = () => ({ folder: WHISPER(), program: CLI(), model: MODEL(), program_found: fs.existsSync(CLI()), model_found: fs.existsSync(MODEL()) });
 const TYPES = { 'audio/wav': 'wav', 'audio/x-wav': 'wav', 'audio/wave': 'wav', 'audio/mpeg': 'mp3', 'audio/mp3': 'mp3', 'audio/ogg': 'ogg', 'audio/flac': 'flac', 'audio/x-flac': 'flac' };
 export const TOPICS = { surgery: 'Surgery / procedure consent', diagnosis: 'Diagnosis & treatment plan', high_risk: 'High-risk / critical condition', discharge: 'Discharge & home care', financial: 'Cost estimate & payment', medication: 'Medication', other: 'Other' };
 export const LANGUAGES = { auto: 'Detect automatically', en: 'English', te: 'Telugu', hi: 'Hindi', ta: 'Tamil', kn: 'Kannada', ml: 'Malayalam', mr: 'Marathi', ur: 'Urdu', bn: 'Bengali' };
 const canView = (u) => can(u, 'counsel.view') || can(u, 'counsel.write') || can(u, 'counsel.review');
 const canWrite = (u) => can(u, 'counsel.write') || can(u, 'counsel.review');
 const canReview = (u) => can(u, 'counsel.review');
-export const engineReady = () => fs.existsSync(CLI) && fs.existsSync(MODEL);
+export const engineReady = () => fs.existsSync(CLI()) && fs.existsSync(MODEL());
 const view = (id) => get(`SELECT c.*, p.name patient_name, p.uhid, d.name doctor_name, u.name counsellor_name, r.name reviewed_by_name
   FROM counselling_sessions c JOIN patients p ON p.id=c.patient_id LEFT JOIN users d ON d.id=c.doctor_id LEFT JOIN users u ON u.id=c.counsellor_id
   LEFT JOIN users r ON r.id=c.reviewed_by WHERE c.id=?`, id);
@@ -51,9 +53,9 @@ function pump() {
   update('counselling_sessions', id, { status: 'transcribing', transcribe_error: null, transcribe_started_at: nowIso() });
   publish(['counselling'], 'counselling.updated', { id });
   const out = path.join(os.tmpdir(), `counsel-${id}-${Date.now()}`);
-  const args = ['-m', MODEL, '-f', path.join(ROOT, s.recording_path), '-l', s.language || 'auto', '-t', String(Math.max(2, Math.min(8, os.cpus().length - 2))), '-np', '-oj', '-of', out];
+  const args = ['-m', MODEL(), '-f', path.join(ROOT, s.recording_path), '-l', s.language || 'auto', '-t', String(Math.max(2, Math.min(8, os.cpus().length - 2))), '-np', '-oj', '-of', out];
   if (s.translate) args.push('-tr');
-  const child = spawn(CLI, args, { windowsHide: true });
+  const child = spawn(CLI(), args, { windowsHide: true });
   let err = '';
   child.stderr.on('data', (d) => { err = (err + d).slice(-2000); });
   child.stdout.on('data', () => {});

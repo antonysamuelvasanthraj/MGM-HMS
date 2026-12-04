@@ -30,6 +30,23 @@ export function queueMessage({ patient_id, body, ref_type = null, ref_id = null,
 
 export const gatewayConfigured = () => !!s('sms_gateway_url').trim();
 
+/** Send one message straight away (Settings → "Send a test message"). Returns the gateway's reply status. */
+export async function sendTest(mobileRaw, body) {
+  const url = s('sms_gateway_url').trim();
+  if (!url) return { ok: false, error: 'No gateway URL is set' };
+  const mobile = normaliseMobile(mobileRaw);
+  if (mobile.length < 10) return { ok: false, error: 'Enter a 10-digit mobile number' };
+  const method = (s('sms_gateway_method') || 'GET').toUpperCase(), hdr = s('sms_gateway_header'), headers = {};
+  if (hdr.includes(':')) headers[hdr.slice(0, hdr.indexOf(':')).trim()] = hdr.slice(hdr.indexOf(':') + 1).trim();
+  try {
+    const target = url.replace(/\{mobile\}/g, encodeURIComponent(mobile)).replace(/\{message\}/g, encodeURIComponent(body));
+    const res = await fetch(target, method === 'POST'
+      ? { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify({ mobile, message: body }), signal: AbortSignal.timeout(15000) }
+      : { headers, signal: AbortSignal.timeout(15000) });
+    return { ok: res.ok, status: res.status, error: res.ok ? null : `Gateway replied ${res.status}` };
+  } catch (e) { return { ok: false, error: String(e.message || e).slice(0, 200) }; }
+}
+
 let sending = false;
 /** Send up to 20 queued messages through the configured gateway. */
 export async function sendQueued() {
@@ -40,9 +57,10 @@ export async function sendQueued() {
     const url = s('sms_gateway_url').trim(), method = (s('sms_gateway_method') || 'GET').toUpperCase(), hdr = s('sms_gateway_header');
     const headers = {};
     if (hdr.includes(':')) headers[hdr.slice(0, hdr.indexOf(':')).trim()] = hdr.slice(hdr.indexOf(':') + 1).trim();
-    for (const m of all("SELECT * FROM patient_messages WHERE status='queued' AND coalesce(attempts,0) < 3 ORDER BY id LIMIT 20")) {
+    const tries = Math.min(10, Math.max(1, parseInt(s('sms_max_attempts'), 10) || 3));   // Settings → Messages
+    for (const m of all("SELECT * FROM patient_messages WHERE status='queued' AND coalesce(attempts,0) < ? ORDER BY id LIMIT 20", tries)) {
       const mobile = normaliseMobile(m.mobile);
-      if (mobile.length < 10) { update('patient_messages', m.id, { status: 'failed', error: 'No valid mobile number', attempts: 3 }); continue; }
+      if (mobile.length < 10) { update('patient_messages', m.id, { status: 'failed', error: 'No valid mobile number', attempts: tries }); continue; }
       try {
         const target = url.replace(/\{mobile\}/g, encodeURIComponent(mobile)).replace(/\{message\}/g, encodeURIComponent(m.body));
         const res = await fetch(target, method === 'POST'
@@ -54,7 +72,7 @@ export async function sendQueued() {
         sent++;
       } catch (e) {
         const attempts = (m.attempts || 0) + 1;
-        update('patient_messages', m.id, { attempts, error: String(e.message || e).slice(0, 200), status: attempts >= 3 ? 'failed' : 'queued' });
+        update('patient_messages', m.id, { attempts, error: String(e.message || e).slice(0, 200), status: attempts >= tries ? 'failed' : 'queued' });
       }
     }
   } finally { sending = false; }

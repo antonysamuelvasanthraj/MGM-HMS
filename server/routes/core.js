@@ -1,8 +1,11 @@
 import { roleSummary, roleDashboard, defaultView, VIEWS, VIEW_PERM } from '../dashboards.js';
 import { Router } from 'express';
 import {
-  h, fail, all, get, one, insert, update, run, today, setting, setSetting, emit, where, nowIso, visibleSettings, SECRET_SETTING, SECRET_MASK,
+  h, fail, all, get, one, insert, update, run, today, setting, setSetting, emit, where, nowIso, visibleSettings, SECRET_SETTING, SECRET_MASK, settingInt,
 } from '../lib.js';
+import { validateSetting, settingsSchema } from '../settings-schema.js';
+import { folderWritable } from '../backup.js';
+import { resetAuthSettings } from '../auth.js';
 import { login, logout, publicUser, requireAuth, requirePerm, can, ROLE_PERMS } from '../auth.js';
 import { demoBlocked } from './demo.js';
 import { unreadTotal } from './staff-work.js';
@@ -17,14 +20,17 @@ export const core = Router();
 
 /* Wrong-password throttle: the server may be reachable from the internet (demo tunnel). */
 const FAILS = new Map();            // key -> [timestamps]
-const WINDOW = 10 * 60 * 1000, LIMIT = 8;
-const recent = (k) => (FAILS.get(k) || []).filter((t) => Date.now() - t < WINDOW);
+// Settings → Security: how many wrong passwords, and for how long sign-in then pauses
+const LIMIT = () => settingInt('login_max_attempts', 8, 3, 50);
+const LOCK_MINUTES = () => settingInt('login_lock_minutes', 10, 1, 1440);
+const WINDOW = 24 * 60 * 60 * 1000;                     // cleanup horizon; the live window is LOCK_MINUTES
+const recent = (k) => (FAILS.get(k) || []).filter((t) => Date.now() - t < LOCK_MINUTES() * 60e3);
 setInterval(() => { for (const [k] of FAILS) if (!recent(k).length) FAILS.delete(k); }, WINDOW).unref();
 
 core.post('/auth/login', h((req, res) => {
   const { username, password, counter_id } = req.body || {};
   const keys = [`ip:${req.ip}`, `user:${String(username || '').toLowerCase()}`];
-  if (keys.some((k) => recent(k).length >= LIMIT)) return res.status(429).json({ error: 'too_many_attempts', retry_after_minutes: 10 });
+  if (keys.some((k) => recent(k).length >= LIMIT())) return res.status(429).json({ error: 'too_many_attempts', retry_after_minutes: LOCK_MINUTES() });
   const failed = () => { for (const k of keys) FAILS.set(k, [...recent(k), Date.now()]); return res.status(401).json({ error: 'invalid_credentials' }); };
   if (demoBlocked(username)) return failed();   // demo accounts only work in demo mode
   const r = login(username || '', password || '', {
@@ -86,8 +92,17 @@ core.get('/settings', requireAuth, h((req) => {
 }));
 
 const hideSecrets = (o) => Object.fromEntries(Object.entries(o || {}).map(([k, v]) => [k, SECRET_SETTING(k) && v ? SECRET_MASK : v]));
+core.get('/settings/schema', requireAuth, h(() => settingsSchema()));
+
 core.patch('/settings', requirePerm('admin.write'), h((req) => {
-  if(req.body?.token_reset!==undefined&&!['daily','never'].includes(req.body.token_reset))fail(400,'invalid_token_reset');
+  // every key must be a known setting with a value it can take; nothing half-saves
+  const problems = [];
+  for (const [k, v] of Object.entries(req.body || {})) {
+    if (SECRET_SETTING(k) && v === SECRET_MASK) continue;
+    try { req.body[k] = validateSetting(k, v); } catch (e) { problems.push({ key: k, reason: e.reason || 'invalid' }); }
+  }
+  if (req.body?.backup_dir && !folderWritable(req.body.backup_dir)) problems.push({ key: 'backup_dir', reason: 'folder_not_writable' });
+  if (problems.length) fail(400, 'invalid_setting', { problems });
   // the hospital operating mode and the department switches it drives belong to the Hospital Admin only
   const modeKeys = Object.keys(req.body || {}).filter((k) => k === 'hospital_mode' || WORKFLOW_KEYS.includes(k) || k === 'dept_entry_enabled' || k === 'duplicate_order_guard');
   if (modeKeys.length && !can(req.user, 'hospital_mode.manage')) fail(403, 'hospital_mode_admin_only', { keys: modeKeys });
@@ -96,14 +111,18 @@ core.patch('/settings', requirePerm('admin.write'), h((req) => {
   // a masked secret coming back from the form is "unchanged"; only an administrator with write rights may set one
   for (const k of Object.keys(req.body || {})) if (SECRET_SETTING(k) && (req.body[k] === SECRET_MASK || !can(req.user, 'admin.write'))) { delete req.body[k]; delete before[k]; }
   for (const [k, v] of Object.entries(req.body || {})) setSetting(k, v);
+  resetAuthSettings();
   let released = 0;
   if (req.body?.release_op_rule === 'immediate' && before.release_op_rule !== 'immediate') {
     released = all("SELECT id FROM orders WHERE status='awaiting_payment' AND category IN ('lab','imaging')").length;
     run("UPDATE orders SET status='ordered' WHERE status='awaiting_payment' AND category IN ('lab','imaging')");
   }
   if (modeKeys.some((k) => WORKFLOW_KEYS.includes(k))) setSetting('hospital_mode', deriveMode(Object.fromEntries(WORKFLOW_KEYS.map((k) => [k, setting(k)]))));
+  // the audit row keeps only what actually changed (the form sends every field)
+  const changed = Object.keys(req.body || {}).filter((k) => String(before[k] ?? '') !== String(req.body[k] ?? ''));
+  const pick = (o) => Object.fromEntries(changed.map((k) => [k, o[k] ?? null]));
   emit(req, { topics: ['system'], event: 'settings.changed', data: hideSecrets(req.body),
-    action: 'settings.update', entity: 'settings', detail: { before: hideSecrets(before), after: hideSecrets(req.body), released_orders: released } });
+    action: 'settings.update', entity: 'settings', detail: { before: hideSecrets(pick(before)), after: hideSecrets(pick(req.body)), changed: changed.length, released_orders: released } });
   return { ok: true };
 }));
 

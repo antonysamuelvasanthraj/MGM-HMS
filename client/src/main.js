@@ -62,7 +62,7 @@ async function showSignIn() {
         <div class="relative">
           <div class="flex items-center gap-3">
             <div class="rounded-xl flex items-center justify-center" style="background:rgb(var(--c-accent) / 0.15); border:1px solid rgb(var(--c-accent) / 0.3);">
-              <img src="/assets/mgm-hospital-logo.png" style="width:190px;height:auto;background:white;border-radius:8px;padding:4px" alt="MGM Superspeciality Hospitals">
+              <img src="/branding/logo" style="width:190px;height:auto;background:white;border-radius:8px;padding:4px" alt="MGM Superspeciality Hospitals">
             </div>
             <div>
               <div class="font-headline-lg text-headline-lg text-white tracking-tight">MGM HMS</div>
@@ -101,7 +101,7 @@ async function showSignIn() {
         <div class="w-full max-w-[380px]">
           <div class="lg:hidden flex items-center gap-2.5 mb-8">
             <div class="w-9 h-9 rounded-xl flex items-center justify-center" style="background:rgb(var(--c-primary) / 0.1);border:1px solid rgb(var(--c-primary) / 0.2)">
-              <img src="/assets/mgm-hospital-logo.png" style="width:36px;height:26px;object-fit:contain;background:white" alt="MGM Hospitals">
+              <img src="/branding/logo" style="width:36px;height:26px;object-fit:contain;background:white" alt="MGM Hospitals">
             </div>
             <div>
               <div class="font-headline-md text-primary leading-none">MGM HMS</div>

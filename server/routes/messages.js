@@ -1,6 +1,6 @@
 /** Patient messages desk: list, queue reminders, mark sent after WhatsApp, retry. Also backup status. */
 import { Router } from 'express';
-import { h, fail, all, get, update, emit, nowIso, money } from '../lib.js';
+import { h, fail, all, get, update, emit, nowIso, money, messageText } from '../lib.js';
 import { requireAuth, requirePerm, can } from '../auth.js';
 import { queueMessage, normaliseMobile, gatewayConfigured, sendQueued } from '../messages.js';
 import { backupStatus, manualBackup } from '../backup.js';
@@ -41,7 +41,7 @@ messages.post('/bills/:id/remind', requireAuth, need((u) => can(u, 'payment.coll
   if (!b.mobile) fail(409, 'patient_has_no_mobile');
   const hosp = get("SELECT value FROM settings WHERE key='hospital_name'")?.value || 'the hospital';
   const phone = get("SELECT value FROM settings WHERE key='phone'")?.value;
-  const body = `Dear ${b.name}, an amount of Rs ${money(b.balance).toFixed(2)} is due on bill ${b.bill_no} at ${hosp}. Please pay at the ${b.bill_type === 'PHARM' ? 'pharmacy' : 'reception'} counter${phone ? ` or call ${phone}` : ''}. Thank you.`;
+  const body = messageText('msg_tpl_bill_due', { patient: b.name, amount: money(b.balance).toFixed(2), bill_no: b.bill_no, counter: b.bill_type === 'PHARM' ? 'pharmacy' : 'reception', hospital: hosp });
   const id = queueMessage({ patient_id: b.patient_id, body, ref_type: 'bill_due', ref_id: b.id });
   emit(req, { topics: ['messages'], event: 'message.queued', data: { id }, action: 'message.due_reminder', entity: 'bills', entityId: b.id, detail: { after: { balance: b.balance } } });
   sendQueued();

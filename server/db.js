@@ -93,17 +93,21 @@ const DEFAULT_SEQUENCES = {
 
 export function nextNo(name) {
   if (name === 'uhid' || name === 'bill_short') {
+    // patient UHIDs and bill numbers: short series (P000001 / B000001 by default), editable in Settings → numbering
     const patient = name === 'uhid';
     const table = patient ? 'patients' : 'bills';
     const column = patient ? 'uhid' : 'bill_no';
-    const prefix = patient ? 'P' : 'B';
     const seqName = patient ? 'uhid_short' : 'bill_short';
-    run('INSERT OR IGNORE INTO sequences(name,prefix,next_val,width,period) VALUES (?,?,1,6,NULL)',seqName,prefix);
-    let next = get('SELECT next_val FROM sequences WHERE name=?',seqName).next_val;
+    run('INSERT OR IGNORE INTO sequences(name,prefix,next_val,width,period) VALUES (?,?,1,6,NULL)', seqName, patient ? 'P' : 'B');
+    const short = get('SELECT * FROM sequences WHERE name=?', seqName);
+    const now = new Date();
+    const scope = short.period === 'day' ? fmt(now, 'yyMMdd') : short.period === 'year' ? finYear(now) : '';
+    const prefix = String(short.prefix).replace('{P}', scope);
+    let next = short.next_val;
     let number;
-    do { number = prefix + String(next++).padStart(6,'0'); }
-    while(get(`SELECT 1 FROM ${table} WHERE ${column}=?`,number));
-    run('UPDATE sequences SET next_val=? WHERE name=?',next,seqName);
+    do { number = prefix + String(next++).padStart(short.width || 6, '0'); }
+    while (get(`SELECT 1 FROM ${table} WHERE ${column}=?`, number));
+    run('UPDATE sequences SET next_val=? WHERE name=?', next, seqName);
     return number;
   }
   let seq = get('SELECT * FROM sequences WHERE name=?', name);

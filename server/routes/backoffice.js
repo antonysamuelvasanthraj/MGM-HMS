@@ -5,11 +5,19 @@ import {requireSchemeAdmission} from '../scheme-scope.js';
 import {
   h, fail, all, get, one, insert, update, run, nextNo, today, where, emit, num, money,
   setting, nowIso, dateAgo, tx, recalcBill,
+  settingInt,
 } from '../lib.js';
 import { syncClaimToBills, releaseApprovedOrders, isApprovedStage } from '../payer-cases.js';
 import { billCaseToPayer, reversePayerBilling } from '../payer-billing.js';
 import { ROLE_DEPARTMENTS, STAFF_TEAMS, requireAuth, requirePerm, hashPassword, publicUser, ROLE_PERMS, can, DEFAULT_ROLE_PERMS, ROLE_LABELS, PERMISSION_CATALOG, loadRolePermissions } from '../auth.js';
 import { postExpenseAccrual, postExpensePayment, reverseSource } from '../accounting.js';
+
+/** Settings → Security: a password is required for a new login and must meet the minimum length. */
+function checkPassword(pw, required = false) {
+  const min = settingInt('password_min_length', 6, 4, 64);
+  if (!pw) { if (required) fail(400, 'password_required', { min }); return; }
+  if (String(pw).length < min) fail(400, 'password_too_short', { min });
+}
 
 export const backoffice = Router();
 
@@ -455,9 +463,10 @@ backoffice.post('/admin/users', requireAuth, h((req) => {
   if (get('SELECT 1 FROM users WHERE lower(username)=lower(?)', b.username)) fail(409, 'username_taken');
   if (b.role && !ROLE_PERMS[b.role]) fail(400, 'role_unknown');
   if (b.role === 'admin' && req.user.role !== 'admin') fail(403, 'only_admin_can_create_admin');
+  checkPassword(b.password, true);
   const id = insert('users', {
     staff_code: b.staff_code || `STF${Date.now().toString().slice(-5)}`,
-    username: b.username, password_hash: hashPassword(b.password || 'surely'),
+    username: b.username, password_hash: hashPassword(b.password),
     name: b.name, role: b.role || 'reception', designation: b.designation,
     qualification: b.qualification, department_id: b.department_id || null, reg_no: b.reg_no,
     op_fee: money(num(b.op_fee, 0)), followup_fee: money(num(b.followup_fee, 0)),
@@ -479,7 +488,7 @@ backoffice.patch('/admin/users/:id', requireAuth, h((req) => {
   for (const k of ['name', 'role', 'designation', 'qualification', 'department_id', 'reg_no',
     'op_fee', 'followup_fee', 'followup_days', 'mobile', 'email', 'active']) if (k in req.body) patch[k] = req.body[k];
   validateStaffFees(patch);
-  if (req.body.password) patch.password_hash = hashPassword(req.body.password);
+  if (req.body.password) { checkPassword(req.body.password); patch.password_hash = hashPassword(req.body.password); }
   if (patch.role && !ROLE_PERMS[patch.role]) fail(400, 'role_unknown');
   if (patch.role === 'admin' && req.user.role !== 'admin') fail(403, 'only_admin_can_create_admin');
   if (id === req.user.id && ('role' in patch || patch.active === 0 || patch.active === false)) fail(409, 'cannot_change_own_role_or_disable_self');

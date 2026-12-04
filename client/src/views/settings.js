@@ -13,169 +13,150 @@ import { loadMeta } from '../store.js';
 
 export async function mount(ctx) {
   const root = mountPage(ctx, `<div class="p-6"></div>`);
-  let s = {};
-
+  let s = {}, schema = null, tab = new URLSearchParams(location.search).get('tab') || 'hospital';
   let dirty = false;
-  let renderedSettings='';
-  root.addEventListener('input', () => { dirty = true; });
-  root.addEventListener('change', () => { dirty = true; });
+  let renderedSettings = '';
+  root.addEventListener('input', (e) => { if (e.target.closest('[data-sf]')) dirty = true; });
+  root.addEventListener('change', (e) => { if (e.target.closest('[data-sf]')) dirty = true; });
   async function load(context = {}) {
     if (context.live && dirty) return;
-    s = await api.get('/settings');
-    const signature=JSON.stringify(s);
-    if(context.live&&signature===renderedSettings)return;
-    renderedSettings=signature;
+    [s, schema] = await Promise.all([api.get('/settings'), schema || api.get('/settings/schema')]);
+    const signature = JSON.stringify(s);
+    if (context.live && signature === renderedSettings) return;
+    renderedSettings = signature;
     dirty = false;
-    root.innerHTML = view(s);
-    wire(root, load);
+    tab = root.querySelector('[data-tab-btn][aria-selected="true"]')?.dataset.tabBtn || tab;
+    root.innerHTML = view(s, schema, tab);
+    wire(root, load, schema);
   }
   return live({ topics: ['system', 'admin'], events: ['settings.changed', 'user.saved'], load });
 }
 
-function view(s) {
-  const text = (name, label, hint = '', type = 'text') => `
-    <div><label class="field-label">${label}</label>
-      <input class="field" type="${type}" name="${name}" value="${esc(s[name] ?? '')}">
-      ${hint ? `<p class="text-body-sm text-on-surface-variant mt-1">${hint}</p>` : ''}</div>`;
-  const toggle = (name, label, hint) => `
-    <label class="flex items-start gap-3 p-3 rounded-lg border border-outline-variant cursor-pointer hover:bg-surface-container-low">
-      <input type="checkbox" name="${name}" ${s[name] === '1' ? 'checked' : ''} class="mt-0.5">
-      <span><span class="block font-label-lg text-label-lg">${label}</span>
-        <span class="block text-body-md text-on-surface-variant mt-0.5">${hint}</span></span></label>`;
+/** One field drawn from the settings registry. */
+function field(f, s) {
+  const v = s[f.key] ?? f.def ?? '';
+  const hint = `${f.hint ? `<p class="text-body-sm text-on-surface-variant mt-1">${esc(f.hint)}</p>` : ''}${f.placeholders ? `<p class="text-body-sm mt-1">Placeholders: ${f.placeholders.map((p) => `<code class="font-data-mono">${esc(p)}</code>`).join(' ')}</p>` : ''}<p class="text-body-sm text-danger mt-1 hidden" data-err="${f.key}" role="alert"></p>`;
+  const wide = f.wide || f.type === 'textarea' ? 'md:col-span-2' : '';
+  const ro = can('admin.write') ? '' : 'disabled';
+  if (f.type === 'bool') return `<label class="flex items-start gap-3 p-3 rounded-lg border border-outline-variant cursor-pointer hover:bg-surface-container-low ${wide}" data-field="${f.key}">
+      <input type="checkbox" name="${f.key}" ${v === '1' ? 'checked' : ''} class="mt-0.5" ${ro}>
+      <span><span class="block font-label-lg text-label-lg">${esc(f.label)}</span><span class="block text-body-md text-on-surface-variant mt-0.5">${esc(f.hint || '')}</span>
+      <span class="block text-body-sm text-danger mt-1 hidden" data-err="${f.key}" role="alert"></span></span></label>`;
+  const label = `<label class="field-label" for="set-${f.key}">${esc(f.label)}${f.required ? ' *' : ''}</label>`;
+  if (f.type === 'enum') return `<div class="${wide}" data-field="${f.key}">${label}<select class="field" id="set-${f.key}" name="${f.key}" ${ro}>${f.options.map(([o, l]) => `<option value="${esc(o)}" ${String(v) === o ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>${hint}</div>`;
+  if (f.type === 'textarea') return `<div class="${wide}" data-field="${f.key}">${label}<textarea class="field" rows="3" id="set-${f.key}" name="${f.key}" maxlength="${f.max || 2000}" placeholder="${esc(f.sample || '')}" ${ro}>${esc(v)}</textarea>${hint}</div>`;
+  if (f.type === 'int') return `<div class="${wide}" data-field="${f.key}">${label}<input class="field" type="number" id="set-${f.key}" name="${f.key}" value="${esc(v)}" min="${f.min}" max="${f.max}" step="1" ${ro}>${hint}</div>`;
+  const type = f.type === 'secret' ? 'password' : f.type === 'url' ? 'url' : 'text';
+  return `<div class="${wide}" data-field="${f.key}">${label}<input class="field" type="${type}" id="set-${f.key}" name="${f.key}" value="${esc(v)}" ${f.max ? `maxlength="${f.max}"` : ''} ${f.required ? 'required' : ''} ${f.type === 'secret' ? 'autocomplete="new-password"' : ''} ${ro}>${hint}</div>`;
+}
 
+function view(s, schema, tab) {
+  const fields = (g) => schema.settings.filter((f) => f.group === g && (!f.admin || can('admin.view')));
+  const grid = (g, title, subtitle = '') => card({ title, subtitle, body: `<div class="grid grid-cols-1 md:grid-cols-2 gap-3">${fields(g).map((f) => field(f, s)).join('')}</div>` });
+  const extra = {
+    hospital: `${card({ title: 'Logo & letterhead', subtitle: 'Upload your own images — no code change. PNG, JPEG or WEBP, up to 2 MB.', body: '<div data-branding class="grid grid-cols-1 md:grid-cols-2 gap-4"></div>' })}
+      ${can('admin.write') ? card({ title: 'Masters', subtitle: 'Everything else the hospital configures lives in these screens.', body: `<div class="flex flex-wrap gap-2">${[['users', 'Users & roles'], ['tariff', 'Services, prices & lab templates'], ['wards', 'Wards & beds'], ['medicines', 'Medicines & units'], ['suppliers', 'Suppliers'], ['packages', 'Packages'], ['payers', 'Payers & TPAs'], ['visiting-doctors', 'Visiting doctors'], ['accounts', 'Accounts'], ['templates', 'Clinical templates']].map(([route, label]) => `<a class="btn-secondary" href="/${route}">${label}</a>`).join('')}</div>` }) : ''}
+      ${card({ title: 'Fixed for this installation', body: `<div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+        <div><label class="field-label">Financial year</label><p class="field">${esc(s.server_financial_year || '')} (April–March)</p></div>
+        <div><label class="field-label">Currency</label><p class="field">Indian rupee (₹)</p></div>
+        <div><label class="field-label">Server timezone</label><p class="field">${esc(s.server_timezone || '')}</p><p class="text-body-sm mt-1">Set the server computer to Asia/Kolkata.</p></div></div>` })}`,
+    op: `${card({ title: 'Hospital operating mode', subtitle: 'Paper, paperless or both — one choice for the whole hospital. Only the Hospital Admin can change it.', body: '<div data-opmode class="text-body-md text-on-surface-variant">Loading…</div>' })}
+      ${card({ title: 'Doctor clinic hours', subtitle: 'Recurring sessions shown on the appointment board', actions: can('admin.write') ? '<button type="button" class="btn-secondary" data-new-clinic disabled aria-busy="true">Add clinic session</button>' : '', body: '<div data-clinics class="overflow-auto">Loading clinic sessions…</div>' })}`,
+    messages: card({ title: 'Integrations status', subtitle: 'Live check of every connection the HMS uses.', actions: '<button type="button" class="btn-ghost btn-sm" data-int-refresh><span class="material-symbols-outlined text-[16px]">refresh</span> Check again</button>', body: '<div data-integrations class="text-body-md text-on-surface-variant">Checking…</div>' }),
+    security: card({ title: 'Demo logins', subtitle: 'One demo account for every department — for demonstrations and staff training', body: '<div data-demo class="text-body-md text-on-surface-variant">Loading…</div>' }),
+    system: `${card({ title: 'Backups', subtitle: 'A full copy (database, uploads, counselling audio) is made automatically once a day', body: '<div data-backups class="text-body-md text-on-surface-variant">Loading…</div>' })}
+      ${card({ title: 'Document numbering', subtitle: 'Prefix, digits and reset period of every number series. {P} becomes the date (daily series) or the financial year (yearly series). A number already issued is never issued again.', pad: false, body: '<div data-sequences class="overflow-auto text-body-md text-on-surface-variant p-4">Loading…</div>' })}`,
+  };
+  const titles = Object.fromEntries(schema.groups);
   return page({
     eyebrow: eyebrow('Administration', 'settings'),
     title: 'Hospital Settings',
-    subtitle: 'Hospital details, desk policies and department workflow.',
-    actions: can('admin.write') ? `<button class="btn-primary" data-save>
-      <span class="material-symbols-outlined text-[18px]">save</span> Save settings</button>` : '',
-    body: `${can('admin.view') ? '<div data-golive></div>' : ''}<form data-sf class="space-y-5">
-      ${can('admin.write') ? card({title:'Product configuration',subtitle:'Open the existing master screens to configure the hospital.',body:`<div class="flex flex-wrap gap-2">${[['users','Users & roles'],['tariff','Services, prices & lab templates'],['wards','Wards & beds'],['medicines','Medicines & units'],['suppliers','Suppliers'],['packages','Packages'],['payers','Payers & TPAs'],['accounts','Accounts'],['templates','Clinical templates']].map(([route,label])=>`<a class="btn-secondary" href="/${route}">${label}</a>`).join('')}</div>`}) : ''}
-      ${card({ title: 'Hospital identity', body: `<div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-        ${text('hospital_name', 'Hospital name')}${text('hospital_short', 'Short name / product label')}
-        ${text('campus', 'Hospital location')}${text('phone', 'Telephone')}
-        ${text('hospital_city', 'Hospital city', 'Default city when registering a patient.')}${text('hospital_state', 'Hospital state', 'Default state for new patient and supplier forms; used to select same-state or other-state GST on a GRN.')}
-        <div class="md:col-span-2">${text('address', 'Address')}</div>
-        ${text('gstin', 'GSTIN')}${text('nabh_no', 'NABH accreditation number')}${text('drug_license','Pharmacy drug licence number','Printed on bills and reports when provided.')}
-        <div><label class="field-label">Financial year (April–March)</label><p class="field">${esc(s.server_financial_year || 'Current financial year')}</p><p class="text-body-sm mt-1">Calculated from the server date. Historical bills keep their original dates.</p></div><div><label class="field-label">Currency</label><p class="field">Indian rupee (INR / ₹)</p><p class="text-body-sm mt-1">This installation uses INR for billing, stock valuation and accounts.</p></div>
-      </div>` })}
-
-      ${card({
-        title: 'Outpatient policy',
-        subtitle: 'These switches govern ordinary OP flow only — emergency care is never gated',
-        body: `<div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-          ${toggle('op_auto_bill', 'Raise the consultation bill at registration',
-            'Reception opens the visit and the OP bill together. Turning this off means the charge must be raised by hand, which is how visits quietly become free.')}
-          ${toggle('free_visit_requires_approval', 'A free visit needs administrator approval',
-            'Replaces the old "skip billing" checkbox with an explicit, reasoned, approved decision that is recorded against the visit.')}
-          ${toggle('gate_doctor_on_payment', 'Hold the doctor queue until the fee is settled',
-            'A patient is not callable until the consultation fee is paid, waived or approved free.')}
-          ${toggle('gate_doctor_on_vitals', 'Hold the doctor queue until vitals are recorded',
-            'A patient is not callable until the nursing station has recorded observations.')}
-          ${toggle('vitals_strict', 'Strict vitals: no doctor call without vitals (all modes)',
-            'On (default): every OP patient is observed before the doctor, in paper, paperless and hybrid. The “Send directly to doctor” option is then not offered. Off: the desk may skip vitals.')}
-          ${toggle('payer_change_requires_approval', 'Payer changes need Insurance desk approval (optional — off lets reception change the payer directly when the TPA desk is not available)',
-            'Reception and billing send a request; the Insurance desk or an administrator approves it, then the bills move. Off: reception changes the payer directly (money received is still guarded).')}
-          ${toggle('scheme_checklist_required', 'Aarogyasri cases need the full checklist before approval',
-            'Scheme card no., verified eligibility proof, package and scheme pre-auth no. must be recorded before an Aarogyasri case can be approved.')}
-          ${toggle('require_digital_reference', 'Require the transaction ID for UPI, card, bank transfer and cheque',
-            'The cashier must enter the UPI transaction ID, card approval code, UTR or cheque number. Makes day-end matching with the bank and UPI statements possible.')}
-          ${toggle('op_direct_doctor_option', 'Offer “Send directly to doctor” at OP fee collection',
-            'Shows an optional checkbox in the fee dialog. Ticked, the visit skips the vitals queue and goes straight to the doctor; unticked, the normal vitals → doctor flow is kept.')}
-        </div>
-        <div class="mt-3 flex items-start gap-2 p-3 rounded-lg bg-info-bg text-info text-body-md">
-          <span class="material-symbols-outlined text-[17px]">info</span>
-          Emergency encounters bypass both gates. Triage and treatment never wait for money.</div>` })}
-
-      ${card({ title: 'Laboratory sample labels', subtitle: 'Small container labels with the patient, tests and a tick box per test. Available in paper, paperless and hybrid.',
-        body: `<div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-          ${toggle('lab_label_auto', 'Print the sample label automatically when a sample is collected',
-            'Off (default): staff press Label on a collected sample when they want one. On: the label dialog opens at collection. The Label button is always available.')}
-        </div>` })}
-
-      ${card({ title: 'Pharmacy & stock', subtitle: 'How stock may be corrected and moved between stores.',
-        body: `<div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-          ${toggle('manual_stock_adjust', 'Allow single-batch stock adjustment',
-            'The Adjust stock action on a batch (damage, expiry, loss, count correction). Off: one-off corrections are blocked; the Excel bulk stock count still works and is always recorded with its reason.')}
-          ${toggle('pharmacy_due_approval', 'Pharmacy due bills need approval (optional)',
-            'Off (default): the pharmacy desk can leave part or all of a pharmacy bill as due, with a reason. On: only a manager or someone with approval rights can record the due.')}
-          ${toggle('transfer_self_approve', 'The requester may approve their own stock transfer',
-            'For a pharmacy run by one in-charge: the same person can request, approve, issue and receive. Every step stays in the audit trail. Off: another in-charge, the manager or the owner approves.')}
-          ${toggle('schedule_h_requires_rx', 'Schedule H / H1 / X need a prescription at the counter',
-            'The pharmacist must choose the prescribing doctor or write the paper prescription reference before a restricted medicine is sold.')}
-        </div>` })}
-
-      ${card({ title: 'Appearance', subtitle: 'The look every desk sees. Changing it does not touch any data.',
-        body: `<div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-          ${[['calm', 'Calm blue', 'Navy and teal, white side menu, airy pages'], ['maroon', 'MGM maroon', 'The MGM brand colours, dark side menu']].map(([v, l, d]) => `
-            <label class="flex items-start gap-3 p-3 rounded-lg border border-outline-variant cursor-pointer hover:bg-surface-container-low">
-              <input type="radio" name="ui_theme" value="${v}" class="mt-1" ${(s.ui_theme || 'calm') === v ? 'checked' : ''}>
-              <span class="flex-1"><span class="block font-label-lg text-label-lg">${l}</span><span class="block text-body-md text-on-surface-variant mt-0.5">${d}</span></span>
-              <span class="flex gap-1 mt-1" aria-hidden="true">${(v === 'calm' ? ['#062F5C', '#0B4C84', '#17A2B8', '#EEF3F8'] : ['#39171D', '#881D2C', '#C3A256', '#F5F7FA']).map((c) => `<span style="width:16px;height:16px;border-radius:4px;background:${c};border:1px solid #D8DFE8"></span>`).join('')}</span></label>`).join('')}
-        </div>` })}
-
-      ${card({ title: 'Reminder texts', subtitle: 'Sent once a day through the SMS / WhatsApp gateway set below.',
-        body: `<div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-          ${toggle('reminders_enabled', 'Send daily reminders', 'Appointments booked for tomorrow, and patients with an open balance (at most once a week each).')}
-          <div><label class="field-label">Send at (hour, 24-hour clock)</label><input class="field" type="number" min="7" max="21" name="reminder_hour" value="${esc(s.reminder_hour || '18')}"></div>
-        </div>` })}
-
-      ${card({
-        title: 'Hospital operating mode',
-        subtitle: 'Paper, paperless or both — one choice for the whole hospital. Only the Hospital Admin can change it.',
-        body: '<div data-opmode class="text-body-md text-on-surface-variant">Loading…</div>' })}
-
-      ${card({ title: 'Investigation release', subtitle: 'When an outpatient lab or imaging test may start',
-        body: `<div class="grid grid-cols-1 md:grid-cols-2 gap-3">${[['payment', 'After payment or approval', 'Paid, part-paid by approval, an approved due / credit, or payer approval. The usual OPD rule.'],
-            ['immediate', 'Straight away', 'The test starts as soon as it is ordered; reception bills and collects afterwards.']].map(([v, l, t]) => `<label class="flex items-start gap-2 rounded-lg border border-outline-variant p-3 cursor-pointer">
-            <input type="radio" name="release_op_rule" value="${v}" class="mt-1" ${(s.release_op_rule || 'payment') === v ? 'checked' : ''}><span><b>${l}</b><span class="block text-body-sm text-on-surface-variant">${t}</span></span></label>`).join('')}</div>
-          <p class="mt-3 text-body-sm text-on-surface-variant">Inpatient and ICU tests always go on the running IP bill. Emergency tests always start at once and are billed later — this cannot be switched off.</p>` })}
-
-      ${card({ title: 'Payer cases', subtitle: 'Insurance, Aarogyasri, corporate, credit and trust',
-        body: `<div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-          ${toggle('aarogyasri_ipd_only','Aarogyasri only for inpatient admissions','Register and bill OP as self-pay. Admit first, then convert the admission after scheme approval.')}
-          ${text('payer_auto_approve', 'Payer types approved automatically', 'Comma-separated. Their cases open approved: lab and imaging go ahead and the bill moves to the payer at once. Default: corporate,trust. Insurance and Aarogyasri wait for pre-authorisation. Credit is not a payer: it is the patient paying later, approved as a due automatically.')}
-          <div class="p-3 rounded-lg bg-info-bg text-info text-body-md">When a case is approved, its lab / imaging work is released and open bills move to the payer as a receivable (capped at the approved amount). A running IP bill moves at discharge.</div>
-        </div>` })}
-
-      ${card({ title: 'Patient messages (SMS / WhatsApp)', subtitle: 'Report-ready notices and due reminders',
-        body: `<div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-          <div class="md:col-span-2">${text('sms_gateway_url', 'Gateway URL', 'From your SMS / WhatsApp provider, with {mobile} and {message} where the number and text go, e.g. https://provider.example/send?to={mobile}&text={message}. Leave empty to send by WhatsApp by hand from Patient Messages.')}</div>
-          <div><label class="field-label">Method</label><select class="field" name="sms_gateway_method">${['GET', 'POST'].map((m) => `<option ${String(s.sms_gateway_method || 'GET') === m ? 'selected' : ''}>${m}</option>`).join('')}</select>
-            <p class="text-body-sm text-on-surface-variant mt-1">POST sends JSON {mobile, message}.</p></div>
-          ${text('sms_gateway_header', 'Extra header (optional)', 'e.g. Authorization: Bearer your-api-key. Visible to administrators only.')}
-        </div>` })}
-
-      ${card({ title: 'Demo logins', subtitle: 'One demo account for every department and in-charge — for demonstrations and staff training',
-        body: `<div data-demo class="text-body-md text-on-surface-variant">Loading…</div>` })}
-
-      ${card({ title: 'Backups', subtitle: 'A copy of the database is made automatically once a day and the last 30 are kept',
-        body: `<div data-backups class="text-body-md text-on-surface-variant">Loading…</div>` })}
-
-      ${card({ title: 'Doctor clinic hours', subtitle: 'Recurring sessions shown on the appointment board',
-        actions: can('admin.write') ? '<button type="button" class="btn-secondary" data-new-clinic disabled aria-busy="true">Add clinic session</button>' : '',
-        body: '<div data-clinics class="overflow-auto">Loading clinic sessions…</div>' })}
-
-      ${card({ title: 'Lab reports — QR & cloud', subtitle: 'Every printed lab report carries a QR. These settings decide where it points and how long it works.',
-        body: `<div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-          ${toggle('report_qr_download', 'Patients may open and download released reports through the QR',
-            'Off: the QR still prints but only says the report must be collected from the laboratory. Only verified (released) results are ever shown.')}
-          ${text('report_qr_retention_days', 'Keep the link working for (days)', 'Counted from the day the report is released. Default 90 days (3 months); after that the link shows "expired".')}
-          ${toggle('cloud_enabled', 'Connect a cloud (optional)',
-            'Off: the QR points at this server and works on the hospital network. On: it points at the cloud address below, so patients can open it from anywhere. Only reports and summary analysis are sent, never the whole HMS.')}
-          ${text('cloud_base_url', 'Cloud address', 'For example https://reports.yourhospital.in — needed only when the cloud connection is on.')}
-        </div>` })}
-
-      ${card({ title: 'Local server & sync', body: `<div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-        ${toggle('sync_queue_enabled', 'Queue changes for cloud sync',
-          'Off (default): changes are not queued for any cloud. On: each change is queued in the sync queue for the cloud receiver. No receiver is set up here yet, so queued items wait.')}
-        ${text('lan_ip', 'LAN address of this server', 'What other desks connect to.')}
-        ${text('cloud_endpoint', 'Cloud receiver reference', 'Reference address only. This installation has no cloud delivery receiver; records remain queued. See Local Setup & Sync for queue export.')}
-        <div><label class="field-label">Server timezone</label><p class="field">${esc(s.server_timezone || 'Server local time')}</p><p class="text-body-sm mt-1">Times follow the server’s local timezone. Configure the hospital server to Asia/Kolkata; changing a saved label does not change historical times.</p></div>
-        <div><label class="field-label">Token numbering reset</label><select class="field" name="token_reset"><option value="daily" ${s.token_reset!=='never'?'selected':''}>Daily, for each doctor</option><option value="never" ${s.token_reset==='never'?'selected':''}>Continue numbering for each doctor</option></select></div>
-      </div>` })}
-    </form>`,
+    subtitle: 'Every setting of the HMS in one place. Changes apply on every desk at once — no code change, every change audited.',
+    actions: can('admin.write') ? `<button class="btn-primary" data-save><span class="material-symbols-outlined text-[18px]">save</span> Save settings</button>` : '',
+    body: `${can('admin.view') ? '<div data-golive></div>' : ''}
+      <div class="flex flex-wrap gap-1 border-b border-outline-variant mb-4" role="tablist">${schema.groups.map(([g, l]) => `<button type="button" role="tab" class="px-3 py-2 text-body-md font-medium border-b-2 ${g === tab ? 'border-primary text-primary' : 'border-transparent text-on-surface-variant hover:text-on-surface'}" data-tab-btn="${g}" aria-selected="${g === tab}">${esc(l)}<span class="hidden ml-1 inline-block w-2 h-2 rounded-full bg-danger" data-tab-err="${g}"></span></button>`).join('')}</div>
+      <form data-sf class="space-y-5" novalidate>${schema.groups.map(([g]) => `<section data-tab="${g}" class="space-y-5 ${g === tab ? '' : 'hidden'}" role="tabpanel">${fields(g).length ? grid(g, titles[g]) : ''}${extra[g] || ''}</section>`).join('')}</form>`,
   });
+}
+
+async function paintBranding(root) {
+  const host = root.querySelector('[data-branding]');
+  if (!host) return;
+  const s = state.meta?.settings || {};
+  const item = (kind, title, hint) => `<div class="rounded-lg border border-outline-variant p-3">
+      <div class="font-label-lg">${title}</div><p class="text-body-sm text-on-surface-variant">${hint}</p>
+      <div class="my-2 h-24 flex items-center justify-center bg-surface-container-low rounded"><img src="/branding/${kind}?v=${Date.now()}" alt="${title}" class="max-h-24 max-w-full object-contain" data-brand-img="${kind}"></div>
+      ${can('admin.write') ? `<div class="flex flex-wrap gap-2"><label class="btn-secondary btn-sm cursor-pointer"><span class="material-symbols-outlined text-[16px]">upload</span> Upload<input type="file" accept="image/png,image/jpeg,image/webp" class="hidden" data-brand-file="${kind}"></label>
+        <button type="button" class="btn-ghost btn-sm" data-brand-reset="${kind}">Use the built-in image</button></div>` : ''}</div>`;
+  host.innerHTML = item('logo', 'Hospital logo', 'Sign-in page, side menu, patient portal, token display and the letterhead.') + item('banner', 'Letterhead banner', 'Across the top of printed documents when “Uploaded banner image” is chosen above, and on admission forms.');
+  host.querySelectorAll('[data-brand-file]').forEach((input) => input.addEventListener('change', async () => {
+    const file = input.files[0]; if (!file) return;
+    if (file.size > 2 * 1024 * 1024) { toast('The image must be 2 MB or smaller', 'warning'); return; }
+    const data = await new Promise((ok, bad) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = bad; r.readAsDataURL(file); });
+    try { await api.post(`/admin/branding/${input.dataset.brandFile}`, { data }); await loadMeta(true); toast('Image uploaded — every screen and print uses it now', 'success'); paintBranding(root); }
+    catch (e) { apiError(e, 'Image not uploaded'); }
+  }));
+  host.querySelectorAll('[data-brand-reset]').forEach((b) => b.addEventListener('click', async () => {
+    try { await api.del(`/admin/branding/${b.dataset.brandReset}`); await loadMeta(true); toast('Back to the built-in image', 'success'); paintBranding(root); } catch (e) { apiError(e); }
+  }));
+}
+
+async function paintIntegrations(root) {
+  const host = root.querySelector('[data-integrations]');
+  if (!host) return;
+  let d;
+  try { d = await api.get('/admin/integrations'); } catch { host.textContent = 'Integration status is visible to administrators.'; return; }
+  if (!root.isConnected) return;
+  const ok = (good, text) => `<span class="${good ? 'pill-success' : 'pill-warning'} pill-dot">${esc(text)}</span>`;
+  const row = (title, state, detail, action = '') => `<tr><td class="font-label-lg whitespace-nowrap">${title}</td><td>${state}</td><td class="text-body-sm">${detail}</td><td class="text-right">${action}</td></tr>`;
+  host.innerHTML = `<table class="tbl"><tbody>
+    ${row('SMS / WhatsApp', ok(d.sms.configured, d.sms.configured ? 'Gateway set' : 'Manual sending'), `${d.sms.queued} waiting · ${d.sms.failed} failed${d.sms.last_sent ? ` · last sent ${esc(d.sms.last_sent)}` : ''}${d.sms.last_error ? `<br><span class="text-danger">Last error: ${esc(d.sms.last_error)}</span>` : ''} · daily reminders ${d.sms.reminders ? 'on' : 'off'}`,
+      d.sms.configured && can('admin.write') ? '<div class="flex gap-1 justify-end"><input class="field field-sm !w-36" placeholder="Mobile no." data-sms-test-no inputmode="numeric"><button type="button" class="btn-secondary btn-sm" data-sms-test>Send test</button></div>' : '<a class="btn-ghost btn-sm" href="/messages">Patient messages</a>')}
+    ${row('Counselling transcription', ok(d.transcription.ready, d.transcription.ready ? 'Ready' : 'Not found'), `Program ${d.transcription.program_found ? 'found' : '<b>missing</b>'}: <span class="font-data-mono">${esc(d.transcription.program)}</span><br>Model ${d.transcription.model_found ? 'found' : '<b>missing</b>'}: <span class="font-data-mono">${esc(d.transcription.model)}</span>`)}
+    ${row('Backups', ok(d.backups.writable && d.backups.count > 0, d.backups.writable ? `${d.backups.count} kept` : 'Folder not writable'), `<span class="font-data-mono">${esc(d.backups.folder)}</span>${d.backups.latest ? ` · latest ${esc(d.backups.latest.at)}` : ' · none yet'} · keeps ${d.backups.keep}`)}
+    ${row('Report QR / cloud', ok(d.cloud.ok, d.cloud.enabled ? 'Cloud on' : 'This server'), d.cloud.enabled ? esc(d.cloud.url || 'No cloud address — set one below') : 'QR links open on the hospital network')}
+    ${row('Cloud sync queue', ok(true, d.sync.enabled ? 'On' : 'Off'), `${d.sync.queued} change(s) waiting`)}
+    ${row('Logo & banner', ok(true, `Logo ${d.branding.logo}`), `Banner ${esc(d.branding.banner)}`)}
+  </tbody></table><p class="text-body-sm mt-2">Checked ${esc(d.checked_at)}.</p>`;
+  host.querySelector('[data-sms-test]')?.addEventListener('click', async (e) => {
+    const b = e.currentTarget; busy(b, true, 'Sending');
+    try { const r = await api.post('/admin/integrations/sms-test', { mobile: host.querySelector('[data-sms-test-no]').value }); toast(r.ok ? `Gateway accepted the test message (${r.status})` : `Not sent: ${r.error}`, r.ok ? 'success' : 'warning'); paintIntegrations(root); }
+    catch (err) { apiError(err); } finally { busy(b, false); }
+  });
+}
+
+async function paintSequences(root) {
+  const host = root.querySelector('[data-sequences]');
+  if (!host) return;
+  let rows;
+  try { rows = await api.get('/admin/sequences'); } catch { host.textContent = 'Visible to administrators.'; return; }
+  if (!root.isConnected) return;
+  const per = { day: 'Every day', year: 'Every financial year', '': 'Never' };
+  host.classList.remove('p-4');
+  host.innerHTML = `<table class="tbl"><thead><tr><th>Series</th><th>Prefix</th><th>Digits</th><th>Date part {P}</th><th>Next number</th><th>Next issued</th><th></th></tr></thead><tbody>
+    ${rows.map((r) => `<tr><td class="font-label-lg">${esc(r.label)}</td><td class="font-data-mono">${esc(r.prefix)}</td><td>${r.width}</td><td>${per[r.period || '']}</td><td>${r.next_val}</td><td class="font-data-mono">${esc(r.example)}</td>
+      <td class="text-right">${can('admin.write') ? `<button type="button" class="btn-ghost btn-xs" data-seq="${esc(r.name)}">Edit</button>` : ''}</td></tr>`).join('')}</tbody></table>`;
+  host.querySelectorAll('[data-seq]').forEach((b) => b.addEventListener('click', () => {
+    const r = rows.find((x) => x.name === b.dataset.seq);
+    modal({ title: `Numbering — ${esc(r.label)}`, size: 'md', stack: true,
+      body: `<div class="grid grid-cols-2 gap-3">
+        <div class="col-span-2"><label class="field-label">Prefix</label><input class="field font-data-mono" data-q-prefix value="${esc(r.prefix)}" maxlength="24"><p class="text-body-sm text-on-surface-variant mt-1">{P} is replaced by the date (daily) or financial year (yearly), e.g. BL-{P}-.</p></div>
+        <div><label class="field-label">Digits</label><input class="field" type="number" min="3" max="8" data-q-width value="${r.width}"></div>
+        <div><label class="field-label">Date part</label><select class="field" data-q-period>${Object.entries(per).map(([k, l]) => `<option value="${k}" ${(r.period || '') === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+        <div><label class="field-label">Next number</label><input class="field" type="number" min="${r.next_val}" data-q-next value="${r.next_val}"><p class="text-body-sm text-on-surface-variant mt-1">Can only go up.</p></div>
+        <div><label class="field-label">Next issued</label><p class="field font-data-mono" data-q-example>${esc(r.example)}</p></div>
+        <div class="col-span-2"><label class="field-label">Reason *</label><input class="field" data-q-reason placeholder="e.g. new financial year format"></div></div>`,
+      footer: '<button class="btn-secondary" data-close>Cancel</button><button class="btn-primary" data-q-save>Save numbering</button>',
+      onMount(m, close) {
+        const q = (x) => m.querySelector(x);
+        q('[data-q-save]').onclick = async (ev) => {
+          busy(ev.currentTarget, true);
+          try { await api.patch(`/admin/sequences/${encodeURIComponent(r.name)}`, { prefix: q('[data-q-prefix]').value, width: q('[data-q-width]').value, period: q('[data-q-period]').value, next_val: q('[data-q-next]').value, reason: q('[data-q-reason]').value });
+            close(); toast('Numbering saved — the next document uses it', 'success'); paintSequences(root); }
+          catch (e) { apiError(e, 'Numbering not saved'); busy(ev.currentTarget, false); }
+        };
+      } });
+  }));
 }
 
 async function paintBackups(root) {
@@ -275,25 +256,50 @@ async function paintDemo(root) {
   });
 }
 
-function wire(root, reload) {
+function wire(root, reload, schema) {
+  root.querySelectorAll('[data-tab-btn]').forEach((b) => b.addEventListener('click', () => {
+    for (const x of root.querySelectorAll('[data-tab-btn]')) { const on = x === b; x.setAttribute('aria-selected', on); x.classList.toggle('border-primary', on); x.classList.toggle('text-primary', on); x.classList.toggle('border-transparent', !on); x.classList.toggle('text-on-surface-variant', !on); }
+    for (const p of root.querySelectorAll('[data-tab]')) p.classList.toggle('hidden', p.dataset.tab !== b.dataset.tabBtn);
+    history.replaceState(history.state, '', `${location.pathname}?tab=${b.dataset.tabBtn}`);
+  }));
   paintOpMode(root);
   paintGoLive(root);
   paintBackups(root);
   paintDemo(root);
   paintClinics(root);
+  paintBranding(root);
+  paintIntegrations(root);
+  paintSequences(root);
+  root.querySelector('[data-int-refresh]')?.addEventListener('click', () => paintIntegrations(root));
   root.querySelector('[data-save]')?.addEventListener('click', async (ev) => {
     const actionButton = ev.currentTarget;
+    const form = root.querySelector('[data-sf]');
+    root.querySelectorAll('[data-err]').forEach((x) => { x.textContent = ''; x.classList.add('hidden'); });
+    root.querySelectorAll('[data-tab-err]').forEach((x) => x.classList.add('hidden'));
+    // only registry settings are sent — the panels (clinic hours, numbering, branding) save on their own
+    const keys = new Set(schema.settings.map((f) => f.key));
+    const body = {};
+    for (const el of form.querySelectorAll('[name]')) if (keys.has(el.name) && !el.disabled) body[el.name] = el.type === 'checkbox' ? (el.checked ? '1' : '0') : el.value;
     busy(actionButton, true, 'Saving');
     try {
-      const form = root.querySelector('[data-sf]');
-      if (!form.reportValidity()) { busy(actionButton, false); return; }
-      const body = Object.fromEntries(new FormData(form));
-      for (const checkbox of form.querySelectorAll('input[type=checkbox][name]')) body[checkbox.name] = checkbox.checked ? '1' : '0';
       await api.patch('/settings', body);
       await loadMeta(true);
       toast('Settings saved — every desk picks these up immediately', 'success');
       await reload();
-    } catch (e) { apiError(e, 'Could not save the settings'); busy(actionButton, false); }
+    } catch (e) {
+      const problems = e.payload?.problems || [];
+      if (problems.length) {
+        for (const p of problems) {
+          const err = root.querySelector(`[data-err="${p.key}"]`), f = schema.settings.find((x) => x.key === p.key);
+          if (err) { err.textContent = String(p.reason).replace(/_/g, ' '); err.classList.remove('hidden'); }
+          if (f) root.querySelector(`[data-tab-err="${f.group}"]`)?.classList.remove('hidden');
+        }
+        const first = schema.settings.find((x) => x.key === problems[0].key);
+        if (first) root.querySelector(`[data-tab-btn="${first.group}"]`)?.click();
+        toast(`${problems.length} setting${problems.length > 1 ? 's need' : ' needs'} correcting — marked in red`, 'warning');
+      } else apiError(e, 'Could not save the settings');
+      busy(actionButton, false);
+    }
   });
 }
 

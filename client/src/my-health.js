@@ -23,7 +23,7 @@ async function call(path, body, method = body === undefined ? 'GET' : 'POST') {
 }
 
 const shell = (inner) => `<div class="max-w-2xl mx-auto px-4 py-6">
-  <header class="flex items-center gap-3 mb-5"><img src="/assets/logo.svg" alt="" class="h-9 w-9 rounded-lg p-1.5" style="background:#39171D">
+  <header class="flex items-center gap-3 mb-5"><img src="/branding/logo" alt="" class="h-9 w-9 rounded-lg p-1 object-contain" style="background:#fff">
     <div><div class="text-title-md font-semibold text-on-surface" data-hosp>My Health</div><div class="text-body-sm text-on-surface-variant">Patient portal</div></div></header>${inner}</div>`;
 
 async function signIn() {
