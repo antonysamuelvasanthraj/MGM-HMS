@@ -121,7 +121,7 @@ function rowHTML(b) {
     <td class="font-data-mono text-body-sm">${esc(b.encounter_no || '—')}</td>
     <td class="font-data-mono text-body-sm">${esc(b.bill_no)}</td>
     <td>${fmtDate(b.bill_date)}</td>
-    <td class="num">${b.discount > 0 ? money(b.discount, 2) : '0.00'}</td>
+    <td class="num">${Number(b.discount || 0) + Number(b.line_discount || 0) > 0 ? money(Number(b.discount || 0) + Number(b.line_discount || 0), 2) : '0.00'}</td>
     <td class="num font-semibold">${money(b.total, 2)}</td>
     <td class="num ${due > 0.005 ? 'text-danger font-semibold' : 'text-on-surface-variant'}">${due > 0.005 ? money(due, 2) : '—'}</td>
     <td class="text-body-sm capitalize">${esc(String(b.categories || '').replaceAll(',', ', '))}</td>
@@ -272,96 +272,177 @@ export async function openBill(id, after) {
   });
 }
 
+/** Add charges to an existing bill — same layout as the billing screen: search + qty + Add line, a lines table, % discounts. */
 function addCharge(billId, after) {
-  const svc = state.meta.services;
+  const r2 = (n) => Math.round(n * 100) / 100;
   modal({
-    title: 'Add a charge', size: 'md',
-    body: `<div class="space-y-3">
-      <div><label class="field-label">Service</label>
-        <select class="field" data-svc><option value="">Free-text charge…</option>
-          ${svc.map((s) => `<option value="${s.id}" data-p="${s.price}">${esc(s.name)} — ${money(s.price)}</option>`).join('')}</select></div>
-      <div class="grid grid-cols-3 gap-3">
-        <div class="col-span-3"><label class="field-label">Description</label><input class="field" data-desc></div>
-        <div><label class="field-label">Quantity</label><input class="field" type="number" data-qty value="1"></div>
-        <div><label class="field-label">Rate</label><input class="field" type="number" step="0.01" data-rate value="0"></div>
-        <div><label class="field-label" data-disc-label>Discount (₹)</label><div class="flex items-center gap-2"><input class="field" type="number" min="0" step="0.01" data-disc value="0"><label class="flex items-center gap-1 text-body-md whitespace-nowrap cursor-pointer"><input type="checkbox" data-disc-pct> %</label></div></div>
-        <div class="col-span-3"><label class="field-label">Discount reason (required for a discount)</label><input class="field" data-discount-reason></div>
-      </div>
-    </div>`,
-    footer: `<button class="btn-secondary" data-close>Cancel</button><button class="btn-primary" data-ok>Add charge</button>`,
+    title: 'Add charges', size: 'xl',
+    body: `<div data-entry-host></div>
+      <div class="flex justify-end mt-1"><button type="button" class="btn-ghost btn-xs" data-free-line>+ Free-text charge</button></div>
+      <div class="border border-outline-variant rounded-lg overflow-auto mt-2"><table class="tbl"><thead><tr><th>Service</th><th style="width:90px">Qty</th><th style="width:110px">Rate (₹)</th>
+        <th style="width:150px"><span data-ac-head>Discount (₹)</span> <label class="inline-flex items-center gap-1 normal-case cursor-pointer"><input type="checkbox" data-ac-pct> %</label></th>
+        <th style="width:110px" class="text-right">Amount</th><th style="width:50px"></th></tr></thead>
+        <tbody data-ac-rows><tr data-empty><td colspan="6" class="text-center text-on-surface-variant py-4">Search a service above and press Add line.</td></tr></tbody></table></div>
+      <div class="grid md:grid-cols-2 gap-3 mt-3">
+        <div><label class="field-label">Discount reason (required for a discount)</label><input class="field" data-discount-reason placeholder="e.g. senior citizen, staff family"></div>
+        <div class="flex items-end justify-end gap-6 text-body-lg"><span>Lines <b data-ac-n>0</b></span><span>Discount <b class="font-data-mono" data-ac-disc>${money(0, 2)}</b></span><span>Total <b class="font-data-mono text-primary" data-ac-total>${money(0, 2)}</b></span></div></div>`,
+    footer: `<button class="btn-secondary" data-close>Cancel</button>${can('payment.collect') ? '<button class="btn-secondary" data-ok data-then-pay>Add & collect payment</button>' : ''}<button class="btn-primary" data-ok>Add charges</button>`,
     onMount(root, close) {
-      const sel = root.querySelector('[data-svc]');
-      root.querySelector('[data-disc-pct]').onchange = (e) => { root.querySelector('[data-disc-label]').textContent = e.target.checked ? 'Discount (%)' : 'Discount (₹)'; };
-      sel.onchange = () => {
-        const o = sel.selectedOptions[0];
-        if (!o.value) return;
-        root.querySelector('[data-desc]').value = o.textContent.split(' — ')[0];
-        root.querySelector('[data-rate]').value = o.dataset.p;
+      const q = (x) => root.querySelector(x), body = q('[data-ac-rows]'), rows = () => [...body.querySelectorAll('tr[data-line]')];
+      const pct = () => q('[data-ac-pct]').checked;
+      const discOf = (tr) => { const qty = +tr.querySelector('[data-q]').value || 0, rate = +tr.querySelector('[data-r]').value || 0, v = Math.max(0, +tr.querySelector('[data-d]').value || 0); return pct() ? r2(qty * rate * Math.min(100, v) / 100) : Math.min(v, qty * rate); };
+      const recalc = () => {
+        let t = 0, d = 0;
+        for (const tr of rows()) { const g = (+tr.querySelector('[data-q]').value || 0) * (+tr.querySelector('[data-r]').value || 0), dd = discOf(tr); tr.querySelector('[data-a]').textContent = money(g - dd, 2); t += g - dd; d += dd; }
+        q('[data-ac-n]').textContent = rows().length; q('[data-ac-disc]').textContent = money(d, 2); q('[data-ac-total]').textContent = money(t, 2);
+        q('[data-empty]')?.classList.toggle('hidden', rows().length > 0);
       };
-      root.querySelector('[data-ok]').onclick = async (ev) => {
-        const actionButton = ev.currentTarget;
-        busy(actionButton, true);
+      const addRow = (sv, qty) => {
+        const tr = document.createElement('tr'); tr.dataset.line = '1'; if (sv) tr.dataset.svc = sv.id;
+        tr.innerHTML = `<td>${sv ? esc(sv.name) : '<input class="field field-sm" data-desc placeholder="Describe the charge">'}</td>
+          <td><input class="field field-sm text-center" type="number" min="0.01" step="0.01" data-q value="${qty}"></td>
+          <td><input class="field field-sm" type="number" min="0" step="0.01" data-r value="${sv ? sv.price || 0 : 0}"></td>
+          <td><input class="field field-sm" type="number" min="0" step="0.01" data-d value="0"></td>
+          <td class="num font-semibold" data-a></td>
+          <td><button type="button" class="btn-ghost btn-xs text-danger" data-rm title="Remove line"><span class="material-symbols-outlined text-[16px]">delete</span></button></td>`;
+        if (sv) tr.dataset.name = sv.name;
+        body.append(tr); recalc();
+      };
+      serviceEntry(q('[data-entry-host]'), addRow);
+      q('[data-free-line]').onclick = () => { addRow(null, 1); rows().at(-1).querySelector('[data-desc]').focus(); };
+      body.addEventListener('click', (e) => { const b = e.target.closest('[data-rm]'); if (b) { b.closest('tr').remove(); recalc(); } });
+      root.addEventListener('input', recalc);
+      q('[data-ac-pct]').onchange = () => {
+        for (const tr of rows()) { const d = tr.querySelector('[data-d]'), g = (+tr.querySelector('[data-q]').value || 0) * (+tr.querySelector('[data-r]').value || 0), v = +d.value || 0;
+          d.value = v ? (pct() ? (g ? r2(v / g * 100) : 0) : r2(g * v / 100)) : 0; }
+        q('[data-ac-head]').textContent = pct() ? 'Discount (%)' : 'Discount (₹)'; recalc();
+      };
+      root.querySelectorAll('[data-ok]').forEach((btn) => (btn.onclick = async (ev) => {
+        const lines = rows().map((tr) => ({ tr, service_id: tr.dataset.svc ? +tr.dataset.svc : null, description: tr.dataset.name || tr.querySelector('[data-desc]')?.value.trim() || '',
+          qty: +tr.querySelector('[data-q]').value || 0, rate: +tr.querySelector('[data-r]').value || 0, discount: discOf(tr) }));
+        if (!lines.length) { toast('Add at least one line', 'warning'); return; }
+        if (lines.some((l) => !l.description || l.qty <= 0)) { toast('Every line needs a description and a quantity', 'warning'); return; }
+        const why = q('[data-discount-reason]').value.trim();
+        if (lines.some((l) => l.discount > 0) && !why) { toast('Enter the discount reason', 'warning'); q('[data-discount-reason]').focus(); return; }
+        const thenPay = btn.hasAttribute('data-then-pay');
+        busy(ev.currentTarget, true, 'Saving');
+        let done = 0;
         try {
-          await api.post(`/bills/${billId}/items`, {
-            service_id: sel.value || null,
-            description: root.querySelector('[data-desc]').value,
-            qty: +root.querySelector('[data-qty]').value,
-            rate: +root.querySelector('[data-rate]').value,
-            discount: (() => { const v = Math.max(0, +root.querySelector('[data-disc]').value || 0); const gross = (+root.querySelector('[data-qty]').value || 0) * (+root.querySelector('[data-rate]').value || 0); return root.querySelector('[data-disc-pct]').checked ? Math.round(gross * Math.min(100, v)) / 100 : v; })(),
-            discount_reason: (() => { const why = root.querySelector('[data-discount-reason]').value.trim(); return why && root.querySelector('[data-disc-pct]').checked && +root.querySelector('[data-disc]').value > 0 ? `${why} (${+root.querySelector('[data-disc]').value}%)` : why; })(),
-          });
-          close(); toast('Charge added', 'success'); after();
-        } catch (e) { apiError(e); busy(actionButton, false); }
-      };
+          for (const l of lines) {
+            await api.post(`/bills/${billId}/items`, { service_id: l.service_id, description: l.description, qty: l.qty, rate: l.rate, discount: l.discount,
+              discount_reason: l.discount > 0 ? (pct() ? `${why} (entered in %)` : why) : '' });
+            done++; l.tr.remove();
+          }
+          close(); toast(`${done} charge${done > 1 ? 's' : ''} added`, 'success'); after?.();
+          if (thenPay) {
+            const { collectBill } = await import('../collect.js');
+            const total = r2(lines.reduce((t, l) => t + l.qty * l.rate - l.discount, 0));
+            collectBill(billId, after, { current: { title: 'Charges just added', lines: lines.map((l) => ({ description: l.description, qty: l.qty, amount: r2(l.qty * l.rate - l.discount) })), total } });
+          }
+        } catch (e) { apiError(e, done ? `${done} line(s) added, then one failed` : 'Charges not added'); busy(ev.currentTarget, false); recalc(); if (done) after?.(); }
+      }));
+      recalc();
     },
   });
 }
 
+/** Shared billing-screen style service picker: search box + qty + "Add line", calling onAdd(service, qty). */
+function serviceEntry(host, onAdd, { disabled = false } = {}) {
+  const svcs = (state.meta.services || []).filter((x) => x.active !== 0);
+  host.innerHTML = `<div class="flex flex-wrap gap-2 items-end">
+      <div class="flex-1 min-w-[240px] relative"><label class="field-label">Service</label><input class="field field-sm" type="search" data-se-q placeholder="Search and select a service…" autocomplete="off" ${disabled ? 'disabled' : ''}>
+        <div class="hidden absolute z-20 left-0 right-0 border border-outline-variant rounded-lg bg-white shadow-lg max-h-56 overflow-y-auto" data-se-list></div></div>
+      <div style="width:80px"><label class="field-label">Qty</label><input class="field field-sm text-center" type="number" min="1" value="1" data-se-qty ${disabled ? 'disabled' : ''}></div>
+      <button type="button" class="btn-primary btn-sm" data-se-add ${disabled ? 'disabled' : ''}><span class="material-symbols-outlined text-[15px]">add</span> Add line</button>
+      <div class="w-full text-body-md text-on-surface-variant" data-se-preview>Unit price and line total show here.</div></div>`;
+  const q = host.querySelector('[data-se-q]'), list = host.querySelector('[data-se-list]'), qty = host.querySelector('[data-se-qty]'), preview = host.querySelector('[data-se-preview]');
+  let chosen = null;
+  const show = () => { preview.innerHTML = chosen ? `Unit price <b>${money(chosen.price, 2)}</b> · Qty <b>${Math.max(1, +qty.value || 1)}</b> · Line total <b>${money((chosen.price || 0) * Math.max(1, +qty.value || 1), 2)}</b>` : 'Unit price and line total show here.'; };
+  q.addEventListener('input', () => {
+    chosen = null; show();
+    const t = q.value.trim().toLowerCase(); if (!t) { list.classList.add('hidden'); return; }
+    const hits = svcs.filter((x) => `${x.name} ${x.code || ''}`.toLowerCase().includes(t)).slice(0, 30);
+    list.innerHTML = hits.map((x) => `<button type="button" class="block w-full text-left px-3 py-1.5 text-body-md hover:bg-surface-container-low" data-se-pick="${x.id}">${esc(x.name)} — ${money(x.price, 2)}</button>`).join('') || '<div class="px-3 py-2 text-body-sm text-on-surface-variant">No matching service</div>';
+    list.classList.remove('hidden');
+  });
+  list.addEventListener('click', (e) => { const b = e.target.closest('[data-se-pick]'); if (!b) return; chosen = svcs.find((x) => x.id === +b.dataset.sePick); q.value = chosen.name; list.classList.add('hidden'); show(); qty.focus(); });
+  qty.addEventListener('input', show);
+  const add = () => { if (!chosen) { toast('Pick the service from the list', 'warning'); q.focus(); return; } onAdd(chosen, Math.max(1, +qty.value || 1)); chosen = null; q.value = ''; qty.value = 1; show(); q.focus(); };
+  host.querySelector('[data-se-add]').onclick = add;
+  qty.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } });
+}
+
 /**
  * Edit a mistaken bill line by line (billing.edit — admin by default): quantity, rate and discount (₹ or %) of every
- * line, remove lines, add new ones, with one reason for the whole correction. Money already received must be
- * cancelled first; medicine, daily charge-plan and performed-service lines stay locked.
+ * line, remove lines (daily charge-plan lines are waived), add new ones, one reason for the whole correction —
+ * and the payment status: cancel a receipt or a due / free / payer entry, or record a payment or approved due.
  */
 export async function editBill(id, after) {
   let b;
   try { b = await api.get(`/bills/${id}`); } catch (e) { apiError(e, 'Could not open the bill'); return; }
   const paid = Number(b.paid) > 0.005 || Number(b.covered_amount) > 0.005;
   const isMed = (i) => b.bill_type === 'PHARM' || !!i.batch_id || ['pharmacy', 'medicine', 'drug'].includes(String(i.category || '').toLowerCase());
-  const lockReason = (i) => i.waiver_of || Number(i.amount) < 0 ? 'Waiver line' : i.admission_charge_id ? 'Daily charge plan — change it from the admission' : isMed(i) ? 'Medicine — use a sales return' : '';
-  const svcs = (state.meta.services || []).filter((x) => x.active !== 0);
-  const row = (i) => { const lock = lockReason(i); return `<tr data-line-id="${i.id}" data-locked="${lock ? 1 : 0}">
+  const waivedIds = new Set(b.items.filter((i) => i.waiver_of).map((i) => i.waiver_of));
+  // daily charge-plan lines: one row per charge and rate, removable as a whole (waived), never edited
+  const plans = new Map();
+  for (const i of b.items) if (i.admission_charge_id && Number(i.amount) > 0 && !i.waiver_of && !waivedIds.has(i.id)) {
+    const k = `${i.admission_charge_id}:${i.rate}`; if (!plans.has(k)) plans.set(k, { name: i.description.replace(/\s+—\s+day\s+\d+.*$/i, ''), rate: i.rate, ids: [], qty: 0, amount: 0, from: '', to: '' });
+    const g = plans.get(k); g.ids.push(i.id); g.qty += Number(i.qty); g.amount += Number(i.amount);
+    const d = (i.description.match(/\((\d{4}-\d{2}-\d{2})\)/) || [])[1] || String(i.created_at || '').slice(0, 10); if (!g.from || d < g.from) g.from = d; if (!g.to || d > g.to) g.to = d;
+  }
+  const normal = b.items.filter((i) => !i.admission_charge_id && Number(i.amount) > 0 && !i.waiver_of && !waivedIds.has(i.id));
+  const lockOf = (i) => isMed(i) ? 'Medicine — use a sales return' : paid ? 'Money received — tick Remove to waive it, or cancel the receipt below to change qty / rate' : '';
+  const waivable = (i) => paid && !isMed(i);
+  const dmy = (d) => String(d || '').split('-').reverse().join('-');
+  const lineRow = (i) => { const lock = lockOf(i); return `<tr data-line-id="${i.id}" data-locked="${lock ? 1 : 0}"${waivable(i) ? ' data-waive="1"' : ''}>
       <td class="text-body-md">${esc(i.description)}${lock ? `<div class="text-label-sm text-on-surface-variant">${esc(lock)}</div>` : ''}</td>
       <td><input class="field field-sm text-center" type="number" min="0.01" step="0.01" data-eq value="${i.qty}" ${lock ? 'disabled' : ''}></td>
       <td><input class="field field-sm" type="number" min="0" step="0.01" data-er value="${i.rate}" ${lock ? 'disabled' : ''}></td>
       <td><input class="field field-sm" type="number" min="0" step="0.01" data-ed value="${i.discount || 0}" ${lock || isMed(i) ? 'disabled' : ''}></td>
       <td class="num font-semibold" data-ea>${money(i.amount, 2)}</td>
-      <td class="text-center">${lock ? '' : '<input type="checkbox" data-erm title="Remove this line">'}</td></tr>`; };
+      <td class="text-center">${lock && !waivable(i) ? '' : `<input type="checkbox" data-erm title="${waivable(i) ? 'Remove (waive) this charge' : 'Remove this line'}">`}</td></tr>`; };
+  const planRow = ([k, g]) => `<tr data-plan="${k}" data-locked="1">
+      <td class="text-body-md">${esc(g.name)} <span class="text-on-surface-variant">× ${g.ids.length} day${g.ids.length > 1 ? 's' : ''}</span><div class="text-label-sm text-on-surface-variant">${dmy(g.from)}${g.to !== g.from ? ` – ${dmy(g.to)}` : ''} · daily charge plan (stop it on the admission)</div></td>
+      <td class="num">${Math.round(g.qty * 100) / 100}</td><td class="num">${money(g.rate, 2)}</td><td class="num text-on-surface-variant">—</td>
+      <td class="num font-semibold" data-ea>${money(g.amount, 2)}</td>
+      <td class="text-center"><input type="checkbox" data-erm title="Remove (waive) these daily charges"></td></tr>`;
+  const settle = (b.settlements || []).filter((x) => x.status !== 'cancelled');
+  const receipts = (b.payments || []).filter((x) => !x.cancelled && Number(x.amount) > 0);
   modal({
-    title: `Edit bill ${esc(b.bill_no)}`, subtitle: `${esc(b.patient_name || '')} · ${esc(b.uhid || '')} · billed ${fmtDateTime(b.created_at)}`, size: 'xl',
-    body: `${paid ? `<div class="rounded-lg bg-danger-bg text-danger px-3 py-2 mb-3 text-body-md font-medium">Money is already received on this bill (${money(b.paid, 2)}). Cancel the receipt first (Receipts → Cancel in the bill), then edit.</div>` : ''}
+    title: `Edit bill ${esc(b.bill_no)}`, subtitle: `${esc(b.patient_name || '')} · ${esc(b.uhid || '')} · billed ${fmtDateTime(b.created_at)} · ${esc(b.bill_type)}`, size: 'xl',
+    body: `<div data-entry-host class="mb-3"></div>
       <div class="border border-outline-variant rounded-lg overflow-auto"><table class="tbl"><thead><tr><th>Service</th><th style="width:90px">Qty</th><th style="width:110px">Rate (₹)</th>
-        <th style="width:130px"><span data-ed-head>Discount (₹)</span> <label class="inline-flex items-center gap-1 normal-case cursor-pointer"><input type="checkbox" data-ed-pct> %</label></th>
+        <th style="width:140px"><span data-ed-head>Discount (₹)</span> <label class="inline-flex items-center gap-1 normal-case cursor-pointer"><input type="checkbox" data-ed-pct> %</label></th>
         <th style="width:110px" class="text-right">Amount</th><th style="width:70px" class="text-center">Remove</th></tr></thead>
-        <tbody data-erows>${b.items.map(row).join('')}</tbody></table></div>
-      <div class="flex flex-wrap items-end gap-2 mt-3" data-add-row>
-        <div class="flex-1 min-w-[240px]"><label class="field-label">Add a line</label><input class="field field-sm" list="edit-bill-svcs" data-add-svc placeholder="Search a service…" ${paid ? 'disabled' : ''}>
-          <datalist id="edit-bill-svcs">${svcs.map((x) => `<option value="${esc(x.name)} — ${money(x.price)}">`).join('')}</datalist></div>
-        <div style="width:80px"><label class="field-label">Qty</label><input class="field field-sm text-center" type="number" min="1" value="1" data-add-qty ${paid ? 'disabled' : ''}></div>
-        <button type="button" class="btn-secondary btn-sm" data-add-go ${paid ? 'disabled' : ''}>Add line</button></div>
+        <tbody data-erows>${[...plans.entries()].map(planRow).join('')}${normal.map(lineRow).join('')}</tbody></table></div>
       <div class="grid md:grid-cols-2 gap-3 mt-3">
         <div><label class="field-label">Reason for this correction *</label><input class="field" data-ereason placeholder="e.g. wrong quantity / wrong service entered"></div>
         <div class="flex items-end justify-end gap-6 text-body-lg"><span>Was <b class="font-data-mono">${money(b.total, 2)}</b></span><span>New total <b class="font-data-mono text-primary" data-enew>${money(b.total, 2)}</b></span></div></div>
-      <p class="text-body-sm text-on-surface-variant mt-2">Every change is recorded in the audit trail with the old and new values and your reason. The overall bill discount is changed with the Discount button.</p>`,
-    footer: `<button class="btn-secondary" data-close>Close</button><button class="btn-primary" data-esave ${paid ? 'disabled' : ''}>Save changes</button>`,
+      <section class="mt-4 rounded-lg border border-outline-variant p-3">
+        <div class="flex flex-wrap items-center justify-between gap-2"><h3 class="font-label-lg">Payment status ${billStatus(b)}</h3>
+          <span class="text-body-md">Paid <b>${money(b.paid, 2)}</b> · Due <b class="${b.balance > 0.005 ? 'text-danger' : ''}">${money(b.balance, 2)}</b>${b.discount > 0 ? ` · Bill discount <b>${money(b.discount, 2)}</b>` : ''}</span></div>
+        ${receipts.length || settle.length ? `<table class="tbl mt-2"><tbody>
+          ${receipts.map((x) => `<tr><td class="font-data-mono text-body-sm">${esc(x.receipt_no)}</td><td>${esc(modeLabel(x.mode))}${x.reference ? ` · ${esc(x.reference)}` : ''}</td><td class="text-body-sm">${fmtDateTime(x.created_at)}</td><td class="num">${money(x.amount, 2)}</td>
+            <td class="text-right">${can('payment.cancel') ? `<button type="button" class="btn-ghost btn-xs text-danger" data-x-pay="${x.id}">Cancel receipt</button>` : ''}</td></tr>`).join('')}
+          ${settle.map((x) => `<tr><td class="font-data-mono text-body-sm">${esc(x.settlement_no || '')}</td><td>${esc(modeLabel(x.mode))}${x.reason ? ` · ${esc(x.reason)}` : ''}</td><td class="text-body-sm">${fmtDateTime(x.created_at)}</td><td class="num">${money(x.amount, 2)}</td>
+            <td class="text-right">${can('payment.authorize') && !(Number(x.settled_amount) > 0) ? `<button type="button" class="btn-ghost btn-xs text-danger" data-x-set="${x.id}">Cancel ${esc(modeLabel(x.mode))}</button>` : ''}</td></tr>`).join('')}
+        </tbody></table>` : '<p class="text-body-md text-on-surface-variant mt-1">Nothing received or approved yet — the bill is pending.</p>'}
+        <div class="flex flex-wrap gap-2 mt-2">${b.status !== 'cancelled' && can('payment.collect') && b.balance > 0.005 ? '<button type="button" class="btn-secondary btn-sm" data-x-collect>Record payment / approved due / free</button>' : ''}
+          ${can('billing.discount') || can('payment.authorize') ? '<button type="button" class="btn-secondary btn-sm" data-x-disc>Overall bill discount</button>' : ''}</div>
+        <p class="text-body-sm text-on-surface-variant mt-1">Cancelling a receipt makes the bill pending / due again; then the lines can be corrected and the payment recorded again.</p>
+      </section>`,
+    footer: `<button class="btn-secondary" data-close>Close</button><button class="btn-primary" data-esave>Save changes</button>`,
     onMount(root, close) {
       const q = (x) => root.querySelector(x), rows = () => [...root.querySelectorAll('[data-erows] tr')];
       const r2 = (n) => Math.round(n * 100) / 100, pct = () => q('[data-ed-pct]').checked;
+      const reopen = () => { close(); editBill(id, after); after?.(); };
       const discOf = (tr) => { const qty = +tr.querySelector('[data-eq]').value || 0, rate = +tr.querySelector('[data-er]').value || 0, v = Math.max(0, +tr.querySelector('[data-ed]').value || 0); return pct() ? r2(qty * rate * Math.min(100, v) / 100) : v; };
+      const lockedAmount = (tr) => tr.dataset.plan ? plans.get(tr.dataset.plan).amount : Number(b.items.find((i) => i.id === +tr.dataset.lineId)?.amount || 0);
       const recalc = () => {
-        let t = 0;
+        let t = r2(b.items.filter((i) => Number(i.amount) < 0).reduce((s2, i) => s2 + Number(i.amount), 0));   // waivers already on the bill
         for (const tr of rows()) {
           const removed = tr.querySelector('[data-erm]')?.checked; tr.style.opacity = removed ? .45 : 1;
-          if (tr.dataset.locked === '1') { const it = b.items.find((i) => i.id === +tr.dataset.lineId); t += Number(it?.amount || 0); continue; }
+          if (tr.dataset.locked === '1') { if (!removed) t += lockedAmount(tr); continue; }
           const amt = r2((+tr.querySelector('[data-eq]').value || 0) * (+tr.querySelector('[data-er]').value || 0) - discOf(tr));
           tr.querySelector('[data-ea]').textContent = money(amt, 2); if (!removed) t += amt;
         }
@@ -369,38 +450,55 @@ export async function editBill(id, after) {
       };
       root.addEventListener('input', recalc); root.addEventListener('change', recalc);
       q('[data-ed-pct]').onchange = () => {
-        for (const tr of rows()) { const d = tr.querySelector('[data-ed]'); if (d.disabled) continue; const gross = (+tr.querySelector('[data-eq]').value || 0) * (+tr.querySelector('[data-er]').value || 0), v = +d.value || 0;
+        for (const tr of rows()) { const d = tr.querySelector('[data-ed]'); if (!d || d.disabled) continue; const gross = (+tr.querySelector('[data-eq]').value || 0) * (+tr.querySelector('[data-er]').value || 0), v = +d.value || 0;
           d.value = v ? (pct() ? (gross ? r2(v / gross * 100) : 0) : r2(gross * v / 100)) : 0; }
         q('[data-ed-head]').textContent = pct() ? 'Discount (%)' : 'Discount (₹)'; recalc();
       };
-      q('[data-add-go]').onclick = () => {
-        const text = q('[data-add-svc]').value.trim(), sv = svcs.find((x) => `${x.name} — ${money(x.price)}` === text) || svcs.find((x) => x.name.toLowerCase() === text.toLowerCase());
-        if (!sv) { toast('Pick the service from the list', 'warning'); return; }
-        const tr = document.createElement('tbody'); tr.innerHTML = row({ id: `new-${sv.id}-${Date.now()}`, description: sv.name, qty: Math.max(1, +q('[data-add-qty]').value || 1), rate: sv.price || 0, discount: 0, amount: sv.price || 0, category: sv.category });
-        const line = tr.firstElementChild; line.dataset.newService = sv.id; line.querySelector('td').insertAdjacentHTML('beforeend', '<div class="text-label-sm text-success">New line</div>');
-        q('[data-erows]').append(line); q('[data-add-svc]').value = ''; recalc();
-      };
+      serviceEntry(q('[data-entry-host]'), (sv, qty) => {
+        const holder = document.createElement('tbody');
+        holder.innerHTML = lineRow({ id: 0, description: sv.name, qty, rate: sv.price || 0, discount: 0, amount: (sv.price || 0) * qty, category: sv.category });
+        const line = holder.firstElementChild; line.dataset.newService = sv.id; line.dataset.locked = '0'; delete line.dataset.waive;
+        line.querySelectorAll('input[disabled]').forEach((x) => { x.disabled = false; }); line.querySelector('td div')?.remove();
+        line.lastElementChild.innerHTML = '<input type="checkbox" data-erm title="Remove this line">';
+        line.querySelector('td').insertAdjacentHTML('beforeend', '<div class="text-label-sm text-success">New line</div>');
+        q('[data-erows]').append(line); recalc();
+      }, { disabled: b.status === 'cancelled' });
       recalc();
+      // payment status: cancel a receipt / settlement, or record a payment, due or free through the payment window
+      root.querySelectorAll('[data-x-pay]').forEach((x) => (x.onclick = async () => {
+        const r = await confirmDialog({ title: 'Cancel this receipt?', message: 'The money is removed from the day’s collection and the bill becomes due again.', confirmLabel: 'Cancel receipt', tone: 'danger', requireReason: true });
+        if (!r) return; try { await api.post(`/payments/${x.dataset.xPay}/cancel`, { reason: r.reason }); toast('Receipt cancelled', 'success'); reopen(); } catch (e) { apiError(e, 'Receipt not cancelled'); }
+      }));
+      root.querySelectorAll('[data-x-set]').forEach((x) => (x.onclick = async () => {
+        const r = await confirmDialog({ title: 'Cancel this entry?', message: 'The approved due / free / payer amount is removed and the bill becomes due again.', confirmLabel: 'Cancel entry', tone: 'danger', requireReason: true });
+        if (!r) return; try { await api.post(`/accounts/receivables/${x.dataset.xSet}/cancel`, { reason: r.reason }); toast('Entry cancelled', 'success'); reopen(); } catch (e) { apiError(e, 'Entry not cancelled'); }
+      }));
+      q('[data-x-collect]')?.addEventListener('click', async () => { close(); const { collectBill } = await import('../collect.js'); collectBill(id, () => { after?.(); editBill(id, after); }); });
+      q('[data-x-disc]')?.addEventListener('click', async () => { const { discountWindow } = await import('../collect.js'); discountWindow(b, null, reopen); });
       q('[data-esave]').onclick = async (ev) => {
         const reason = q('[data-ereason]').value.trim();
-        if (!reason) { toast('Enter the reason for this correction', 'warning'); q('[data-ereason]').focus(); return; }
         const jobs = [];
         for (const tr of rows()) {
+          const removed = tr.querySelector('[data-erm]')?.checked;
+          if (tr.dataset.plan) { if (removed) for (const itemId of plans.get(tr.dataset.plan).ids) jobs.push(['waive', { id: itemId }]); continue; }
+          if (tr.dataset.waive) { if (removed) jobs.push(['waive', { id: +tr.dataset.lineId }]); continue; }
           if (tr.dataset.locked === '1') continue;
-          const qty = +tr.querySelector('[data-eq]').value || 0, rate = +tr.querySelector('[data-er]').value || 0, discount = discOf(tr), removed = tr.querySelector('[data-erm]')?.checked;
-          if (tr.dataset.newService) { if (!removed) jobs.push(['add', tr, { service_id: +tr.dataset.newService, qty, rate, discount, discount_reason: reason }]); continue; }
+          const qty = +tr.querySelector('[data-eq]').value || 0, rate = +tr.querySelector('[data-er]').value || 0, discount = discOf(tr);
+          if (tr.dataset.newService) { if (!removed) jobs.push(['add', { service_id: +tr.dataset.newService, qty, rate, discount, discount_reason: reason }]); continue; }
           const it = b.items.find((i) => i.id === +tr.dataset.lineId);
-          if (removed) jobs.push(['del', tr, it]);
-          else if (qty !== Number(it.qty) || rate !== Number(it.rate) || Math.abs(discount - Number(it.discount || 0)) > 0.005) jobs.push(['edit', tr, { id: it.id, qty, rate, discount }]);
+          if (removed) jobs.push(['del', it]);
+          else if (qty !== Number(it.qty) || rate !== Number(it.rate) || Math.abs(discount - Number(it.discount || 0)) > 0.005) jobs.push(['edit', { id: it.id, qty, rate, discount }]);
         }
         if (!jobs.length) { toast('Nothing changed', 'info'); return; }
+        if (!reason) { toast('Enter the reason for this correction', 'warning'); q('[data-ereason]').focus(); return; }
         busy(ev.currentTarget, true, 'Saving');
         let done = 0;
         try {
           // additions first, removals last, so the bill never drops below its overall discount part-way through
-          for (const [kind, , x] of [...jobs.filter((j) => j[0] === 'add'), ...jobs.filter((j) => j[0] === 'edit'), ...jobs.filter((j) => j[0] === 'del')]) {
+          for (const [kind, x] of [...jobs.filter((j) => j[0] === 'add'), ...jobs.filter((j) => j[0] === 'edit'), ...jobs.filter((j) => ['del', 'waive'].includes(j[0]))]) {
             if (kind === 'add') await api.post(`/bills/${id}/items`, x);
             else if (kind === 'edit') await api.patch(`/bills/${id}/items/${x.id}`, { qty: x.qty, rate: x.rate, discount: x.discount, reason });
+            else if (kind === 'waive') await api.post(`/bills/${id}/items/${x.id}/waive`, { reason });
             else await api.del(`/bills/${id}/items/${x.id}?reason=${encodeURIComponent(reason)}`);
             done++;
           }

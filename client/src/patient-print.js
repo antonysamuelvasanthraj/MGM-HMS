@@ -41,23 +41,24 @@ export function mergedNote(g,{range=false}={}){
 export const mergedDate=(g)=>g.from&&g.to&&g.from!==g.to?`${dmy(g.from)} – ${dmy(g.to)}`:dmy(g.from||g.created_at);
 /** One bill laid out like the discharge bill: patient strip, services grouped by department, totals, amount in words. */
 export function billSheet(b,{signature=true,grouped=false}={}){
- const payments=b.payments||[];
+ const payments=(b.payments||[]).filter(p=>!p.cancelled);
  const items=mergeLines((b.items||[]).filter(i=>Number(i.amount)!==0||!i.waiver_of),b.created_at);
  const groups=[...new Set(items.map(i=>headOf(i.category)))],small=!grouped&&items.length<=3,many=groups.length>1&&!small;
  const day=(v)=>esc(String(v||b.bill_date||'').slice(0,10).split('-').reverse().join('-'));
  const row=(l,v,st='')=>`<tr${st?` style="${st}"`:''}><td>${l}</td><td style="text-align:right">${v}</td></tr>`;
+ const lineDisc=Math.round(items.reduce((t,i)=>t+Number(i.discount||0),0)*100)/100,dc=lineDisc>0.005&&!b.show_paid_column,cols=dc?7:6;
  return `${printStyle}<table style="width:100%;border-collapse:collapse;margin:6px 0"><tr><td><b>Patient:</b> ${esc(b.patient_name)}</td><td><b>Age / Gender:</b> ${esc(b.age_years??'')} / ${esc(b.gender||'')}</td><td><b>Bill no:</b> ${esc(b.bill_no)}</td></tr>
    <tr><td><b>UHID:</b> ${esc(b.uhid)}</td><td><b>Mobile:</b> ${esc(b.mobile||'—')}</td><td><b>Date:</b> ${day(b.bill_date||b.created_at)}</td></tr>
    <tr><td><b>${b.referred_by?'Referred by':'Doctor'}:</b> ${esc(b.referred_by||b.doctor_name||'—')}</td><td><b>Payer:</b> ${esc(payerLabels[b.payer_type]||b.payer_type||'Self-pay')}</td><td><b>Type:</b> ${esc(careLabels[b.bill_type]||b.bill_type)}</td></tr>${b.referral_name?`<tr><td colspan="3"><b>Referred by:</b> ${esc(b.referral_name)}</td></tr>`:''}</table>
   ${payments.length?`<h3>Payment history</h3><table style="width:100%"><thead><tr><th>Receipt</th><th>Date</th><th>Mode</th><th>Status</th><th>Amount</th></tr></thead><tbody>${payments.map(p=>`<tr><td>${esc(p.receipt_no||'')}</td><td>${esc(fmtDateTime(p.received_at||p.created_at))}</td><td>${esc(p.mode||'')}</td><td>${esc(p.status||'received')}</td><td style="text-align:right">${money(p.amount,2)}</td></tr>`).join('')}</tbody></table>`:''}
   <h2>${esc(careLabels[b.bill_type]||'Bill')} — itemised bill</h2>
-  <table style="width:100%;border-collapse:collapse"><thead><tr><th style="width:34px">S.No</th><th>Particulars</th><th>Date</th><th style="text-align:right">Qty</th><th style="text-align:right">Rate</th><th style="text-align:right">${b.show_paid_column?'Paid':'Charge'}</th></tr></thead><tbody>
+  <table style="width:100%;border-collapse:collapse"><thead><tr><th style="width:34px">S.No</th><th>Particulars</th><th>Date</th><th style="text-align:right">Qty</th><th style="text-align:right">Rate</th>${dc?'<th style="text-align:right">Discount</th>':''}<th style="text-align:right">${b.show_paid_column?'Paid':'Charge'}</th></tr></thead><tbody>
   ${(small?[null]:groups).map(g=>{const rows=small?items:items.filter(i=>headOf(i.category)===g);const sub=rows.reduce((t,i)=>t+Number(b.show_paid_column?i.print_paid:i.amount),0);let n=0;
-    return `${many?`<tr><td colspan="6" style="background:#f1f4f8;font-weight:700">${esc(g)}</td></tr>`:''}${rows.map(i=>`<tr><td>${++n}</td><td>${esc(i.description)}${esc(mergedNote(i))}${esc(i.line_note||'')}</td><td>${esc(mergedDate(i))}</td><td style="text-align:right">${i.qty}</td><td style="text-align:right">${money(i.rate,2)}</td><td style="text-align:right;${b.show_paid_column&&i.print_due?'font-weight:bold':''}">${b.show_paid_column&&i.print_free>0&&!i.print_paid?'− '+money(i.print_free,2):money(b.show_paid_column?i.print_paid:i.amount,2)}</td></tr>`).join('')}
-      ${many?`<tr><td colspan="5" style="text-align:right;font-weight:600">${esc(g)} total</td><td style="text-align:right;font-weight:600">${money(sub,2)}</td></tr>`:''}`;}).join('')}
+    return `${many?`<tr><td colspan="${cols}" style="background:#f1f4f8;font-weight:700">${esc(g)}</td></tr>`:''}${rows.map(i=>`<tr><td>${++n}</td><td>${esc(i.description)}${esc(mergedNote(i))}${esc(i.line_note||'')}</td><td>${esc(mergedDate(i))}</td><td style="text-align:right">${i.qty}</td><td style="text-align:right">${money(i.rate,2)}</td>${dc?`<td style="text-align:right">${Number(i.discount)>0?'− '+money(i.discount,2):''}</td>`:''}<td style="text-align:right;${b.show_paid_column&&i.print_due?'font-weight:bold':''}">${b.show_paid_column&&i.print_free>0&&!i.print_paid?'− '+money(i.print_free,2):money(b.show_paid_column?i.print_paid:i.amount,2)}</td></tr>`).join('')}
+      ${many?`<tr><td colspan="${cols-1}" style="text-align:right;font-weight:600">${esc(g)} total</td><td style="text-align:right;font-weight:600">${money(sub,2)}</td></tr>`:''}`;}).join('')}
   </tbody></table>
   <table style="width:55%;margin-left:auto;border-collapse:collapse">
-   ${row('Gross charges',money(b.gross,2))}${Number(b.discount)>0?row('Discount','− '+money(b.discount,2)):''}${Number(b.tax)>0?row('Tax',money(b.tax,2)):''}
+   ${lineDisc>0.005?row('Charges before discount',money(Number(b.gross)+lineDisc,2))+row('Service discount','− '+money(lineDisc,2)):row('Gross charges',money(b.gross,2))}${Number(b.discount)>0?row('Bill discount'+(b.discount_reason?` <span style="font-size:11px">(${esc(b.discount_reason)})</span>`:''),'− '+money(b.discount,2)):''}${Number(b.tax)>0?row('Tax',money(b.tax,2)):''}
    ${row('<b>Total</b>',`<b>${money(b.total,2)}</b>`,'border-top:2px solid #172b4d')}${Number(b.free_treatment_value)>0?row('Approved free treatment','− '+money(b.free_treatment_value,2)):''}${Number(b.covered_amount)>0?row('Payer / other coverage','− '+money(b.covered_amount,2)):''}${row('Received','− '+money(b.paid,2))}${row(Number(b.balance)>0.005?'<b>Outstanding due</b>':'<b>Balance</b>',`<b>${money(b.balance,2)}</b>`)}
   </table>
   ${Number(b.paid)>0?`<p style="margin:8px 0 0"><b>Paid amount (Rs.):</b> ${esc(wordsOf(b.paid))}</p>`:''}
@@ -74,6 +75,8 @@ export async function printStay(id,includeClinical=false){
  const items=mergeLines(visibleBills.flatMap(b=>b.items.filter(i=>Number(i.amount)!==0||!i.waiver_of).map(i=>({...i,bill_no:b.bill_no,created_at:i.created_at||b.created_at}))));
  const gross=items.filter(i=>Number(i.amount)>0).reduce((t,i)=>t+Number(i.amount),0);
  const waived=-items.filter(i=>Number(i.amount)<0).reduce((t,i)=>t+Number(i.amount),0);
+ const lineDisc=Math.round(items.filter(i=>Number(i.amount)>0).reduce((t,i)=>t+Number(i.discount||0),0)*100)/100;
+ const billDisc=visibleBills.reduce((t,b)=>t+Number(b.discount||0),0);
  const received=visibleBills.reduce((t,b)=>t+Number(b.paid||0),0);
  const covered=visibleBills.reduce((t,b)=>t+Number(b.covered_amount||0),0);
  // a payer stay: what is still open on payer bills is due from the payer (claimed later), not from the patient
@@ -88,13 +91,13 @@ export async function printStay(id,includeClinical=false){
    <tr><td><b>Admitted:</b> ${fmtDateTime(a.admitted_at)}</td><td><b>Discharged:</b> ${a.discharged_at?fmtDateTime(a.discharged_at):'Still admitted'}</td></tr>
    <tr><td${a.referral_name?'':' colspan="2"'}><b>Consultant:</b> ${esc(a.consultant_name||'')}</td>${a.referral_name?`<td><b>Referred by:</b> ${esc(a.referral_name)}</td>`:''}</tr></table>
   <h2>${a.discharged_at?'Final bill — complete stay':'Inpatient bill — stay to date'}</h2>
-  <table style="width:100%;border-collapse:collapse"><thead><tr><th>Date</th><th>Particulars</th><th>Bill</th><th style="text-align:right">Qty</th><th style="text-align:right">Rate</th><th style="text-align:right">Amount</th></tr></thead><tbody>
-  ${groups.map(g=>{const rows=items.filter(i=>headOf(i.category)===g);const sub=rows.reduce((t,i)=>t+Number(i.amount),0);
-    return `<tr><td colspan="6" style="background:#f1f4f8;font-weight:700">${esc(g)}</td></tr>${rows.map(i=>`<tr><td>${esc(mergedDate(i))}</td><td>${esc(i.description)}${esc(mergedNote(i))}</td><td style="font-size:11px">${esc(i.bill_no)}</td><td style="text-align:right">${i.qty}</td><td style="text-align:right">${money(i.rate,2)}</td><td style="text-align:right">${money(i.amount,2)}</td></tr>`).join('')}
-      <tr><td colspan="5" style="text-align:right;font-weight:600">${esc(g)} total</td><td style="text-align:right;font-weight:600">${money(sub,2)}</td></tr>`;}).join('')}
+  <table style="width:100%;border-collapse:collapse"><thead><tr><th>Date</th><th>Particulars</th><th>Bill</th><th style="text-align:right">Qty</th><th style="text-align:right">Rate</th>${lineDisc>0.005?'<th style="text-align:right">Discount</th>':''}<th style="text-align:right">Amount</th></tr></thead><tbody>
+  ${groups.map(g=>{const dc=lineDisc>0.005,cols=dc?7:6;const rows=items.filter(i=>headOf(i.category)===g);const sub=rows.reduce((t,i)=>t+Number(i.amount),0);
+    return `<tr><td colspan="${cols}" style="background:#f1f4f8;font-weight:700">${esc(g)}</td></tr>${rows.map(i=>`<tr><td>${esc(mergedDate(i))}</td><td>${esc(i.description)}${esc(mergedNote(i))}</td><td style="font-size:11px">${esc(i.bill_no)}</td><td style="text-align:right">${i.qty}</td><td style="text-align:right">${money(i.rate,2)}</td>${dc?`<td style="text-align:right">${Number(i.discount)>0?'− '+money(i.discount,2):''}</td>`:''}<td style="text-align:right">${money(i.amount,2)}</td></tr>`).join('')}
+      <tr><td colspan="${cols-1}" style="text-align:right;font-weight:600">${esc(g)} total</td><td style="text-align:right;font-weight:600">${money(sub,2)}</td></tr>`;}).join('')}
   </tbody></table>
   <table style="width:55%;margin-left:auto;border-collapse:collapse">
-   ${row('Gross charges',money(gross,2))}${waived?row('Waived / concessions','− '+money(waived,2)):''}
+   ${lineDisc>0.005?row('Charges before discount',money(gross+lineDisc,2))+row('Service discount','− '+money(lineDisc,2)):row('Gross charges',money(gross,2))}${waived?row('Waived / concessions','− '+money(waived,2)):''}${billDisc>0.005?row('Bill discount','− '+money(billDisc,2)):''}
    ${covered?row(`Settled by ${esc(payerName)}`,'− '+money(covered,2)):''}
    ${payerOpen?row(`<b>Payable by ${esc(payerName)}</b> (claimed by the hospital)`,`<b>${money(payerOpen,2)}</b>`):''}
    ${row('Received from patient','− '+money(received,2))}

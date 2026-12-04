@@ -40,7 +40,7 @@ function view(d) {
       ${card({ title: 'Bills', pad: false, body: `<div class="overflow-auto"><table class="tbl"><thead><tr><th>Doctor</th><th>Visit / file ID</th><th>Invoice number</th><th>Billed on (date &amp; time)</th><th class="num">Discount</th><th class="num">Total</th><th class="num">Due</th><th>Categories</th><th>Bill status</th><th>Bill type</th><th>Action</th></tr></thead><tbody>
         ${bills.map((b) => `<tr><td>${esc(b.doctor_name || '—')}</td><td class="font-data-mono text-body-sm">${esc(b.encounter_no || '—')}</td>
           <td class="font-data-mono text-body-sm"><a class="text-primary underline" href="/bill/${b.id}">${esc(b.bill_no)}</a></td><td class="whitespace-nowrap">${fmtDateTime(b.created_at || b.bill_date)}</td>
-          <td class="num">${b.discount > 0 ? money(b.discount, 2) : '0.00'}</td><td class="num">${money(b.total, 2)}</td>
+          <td class="num" title="${Number(b.line_discount) > 0 ? `Service discount ${money(b.line_discount, 2)} + bill discount ${money(b.discount || 0, 2)}` : ''}">${Number(b.discount || 0) + Number(b.line_discount || 0) > 0 ? money(Number(b.discount || 0) + Number(b.line_discount || 0), 2) : '0.00'}</td><td class="num">${money(b.total, 2)}</td>
           <td class="num ${due(b) > 0.005 ? 'text-danger font-semibold' : ''}">${money(due(b), 2)}</td>
           <td class="text-body-sm capitalize">${esc(String(b.categories || '').replaceAll(',', ', '))}</td><td>${billStatus(b)}</td>
           <td><span class="pill-neutral">${esc(TYPE[b.bill_type] || b.bill_type)}</span></td>
