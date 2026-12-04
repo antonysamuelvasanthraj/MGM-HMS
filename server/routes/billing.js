@@ -453,7 +453,7 @@ billing.post('/bills', requirePerm('billing.create'), h((req) => {
 
 billing.post('/bills/:id/route-diagnostics',requirePerm('billing.create'),h(req=>tx(()=>routeBillDiagnostics(req,+req.params.id))));
 
-billing.patch('/bills/:id/doctor', requirePerm('billing.create'), h(req => {
+billing.patch('/bills/:id/doctor', requirePerm('billing.edit'), h(req => {
   const before = get('SELECT * FROM bills WHERE id=?', +req.params.id);
   if (!before || before.status === 'cancelled') fail(409, 'bill_unavailable');
   counterFor(req, before);
@@ -495,7 +495,35 @@ billing.post('/bills/:id/items', requirePerm('billing.create'), h((req) => tx(()
   return view;
 })));
 
-billing.delete('/bills/:id/items/:itemId', requirePerm('billing.create'), h((req) => tx(() => {
+/** Correct a mistaken line (quantity or rate). Same guards as removing it: no money received yet, service not yet done. */
+billing.patch('/bills/:id/items/:itemId', requirePerm('billing.edit'), h((req) => tx(() => {
+  const bid = +req.params.id;
+  const before = get('SELECT * FROM bills WHERE id=?', bid);
+  if (!before || before.status === 'cancelled') fail(409, 'bill_unavailable');
+  const item = get('SELECT * FROM bill_items WHERE id=? AND bill_id=?', +req.params.itemId, bid);
+  if (!item) fail(404, 'item_not_found');
+  if (item.admission_charge_id) fail(409, 'recurring_charge_use_stop_or_waiver');
+  if (item.batch_id || pharmacyLine(item, before)) fail(409, 'pharmacy_line_use_return');
+  if (item.waiver_of) fail(409, 'waiver_line_locked');
+  if (before.paid > 0 || before.covered_amount > 0) fail(409, 'bill_has_collections_use_credit_note');
+  const reason = String(req.body?.reason || '').trim();
+  if (!reason) fail(400, 'reason_required');
+  const lock = closedDayGuard(req, billDay(before), reason);
+  if (item.order_id && get("SELECT 1 FROM orders WHERE id=? AND status IN ('collected','in_progress','reported','verified')", item.order_id)) fail(409, 'service_already_performed');
+  const qty = num(req.body?.qty, item.qty), rate = money(num(req.body?.rate, item.rate));
+  if (!Number.isFinite(qty) || qty <= 0 || !Number.isFinite(rate) || rate < 0) fail(400, 'item_price_invalid');
+  const discount = money(Math.min(Number(item.discount || 0), qty * rate));
+  update('bill_items', item.id, { qty, rate, discount, amount: money(qty * rate - discount) });
+  recalcBill(bid);
+  const after = billView(bid);
+  if (after.discount > eligibleDiscount(all('SELECT * FROM bill_items WHERE bill_id=?', bid), after) + 0.005) fail(409, 'reduce_discount_before_removing_charge');
+  emit(req, { topics: TOPICS, event: 'bill.updated', data: after, action: 'bill.item.edit', entity: 'bills', entityId: bid,
+    detail: { before: { ...pickBill(before), item: { id: item.id, description: item.description, qty: item.qty, rate: item.rate, amount: item.amount } },
+      after: { ...pickBill(after), item: { id: item.id, qty, rate, amount: money(qty * rate - discount) } }, reason, ...lock } });
+  return after;
+})));
+
+billing.delete('/bills/:id/items/:itemId', requirePerm('billing.edit'), h((req) => tx(() => {
   const bid = +req.params.id;
   const before = get('SELECT * FROM bills WHERE id=?', bid);
   const item = get('SELECT * FROM bill_items WHERE id=? AND bill_id=?', +req.params.itemId, bid);

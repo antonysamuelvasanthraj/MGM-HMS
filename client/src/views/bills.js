@@ -164,7 +164,8 @@ export async function openBill(id, after) {
           ${can('billing.create') && b.status !== 'cancelled' ? `<td class="text-right whitespace-nowrap">
             ${['procedure', 'emergency'].includes(i.category) && i.amount > 0 && !i.waiver_of ? `<button class="btn-ghost btn-xs" data-cons="${i.id}" title="Consumables used in this procedure">Consumables</button>` : ''}
             ${['procedure', 'consultation', 'surgery', 'anaesthesia', 'professional'].includes(i.category) && !i.batch_id && i.amount > 0 && !i.waiver_of ? `<button class="btn-ghost btn-xs" data-vd="${i.id}" title="Assign this clinical fee to a treating doctor">Treating dr</button>` : ''}
-            ${i.admission_charge_id?'<span class="text-body-sm">Charge plan</span>':`<button class="btn-ghost btn-xs" data-del="${i.id}"><span class="material-symbols-outlined text-[15px]">delete</span></button>`}</td>` : ''}
+            ${(can('billing.discount') || can('payment.authorize')) && b.bill_type !== 'PHARM' && !i.batch_id && !['pharmacy', 'medicine', 'drug'].includes(String(i.category || '').toLowerCase()) && i.amount > 0 && !i.waiver_of ? `<button class="btn-ghost btn-xs" data-line-disc="${i.id}" title="Discount on this line, in ₹ or %">Discount</button>` : ''}
+            ${i.admission_charge_id?'<span class="text-body-sm">Charge plan</span>':can('billing.edit')?`<button class="btn-ghost btn-xs" data-edit-line="${i.id}" title="Correct the quantity or rate (admin)"><span class="material-symbols-outlined text-[15px]">edit</span></button><button class="btn-ghost btn-xs" data-del="${i.id}" title="Remove this charge (admin)"><span class="material-symbols-outlined text-[15px]">delete</span></button>`:''}</td>` : ''}
         </tr>`).join('')}</tbody>
         <tfoot>
           <tr><td colspan="5" class="text-right text-on-surface-variant py-1.5">Gross</td><td class="num">${money(b.gross, 2)}</td></tr>
@@ -191,7 +192,7 @@ export async function openBill(id, after) {
       <button class="btn-secondary" data-print>Print bill</button>
       ${b.admission&&can('ipd.view')?'<button class="btn-secondary" data-ip-plan>Hourly / daily charges & package</button>':''}
       ${can('billing.create') && b.status !== 'cancelled' ? `<button class="btn-secondary" data-add-item>Add charge</button>
-        ${b.bill_type !== 'PHARM' ? '<button class="btn-secondary" data-discount>Discount</button>' : ''}<button class="btn-secondary" data-doctor>Change doctor</button>` : ''}
+        ${b.bill_type !== 'PHARM' ? '<button class="btn-secondary" data-discount>Discount</button>' : ''}${can('billing.edit') ? '<button class="btn-secondary" data-doctor>Change doctor</button>' : ''}` : ''}
       ${can('billing.cancel') && b.status !== 'cancelled' ? `<button class="btn-danger" data-cancel>Cancel bill</button>` : ''}
       ${b.payer_pending > 0 ? `<span class="pill-neutral">Payer pending ${money(b.payer_pending)}</span>` : ''}
       ${(b.patient_due ?? b.balance) > 0 && b.status !== 'cancelled' && can('payment.collect') ? `<button class="btn-primary" data-pay>${b.package_usage&&b.admission?.status!=='discharged'?'Collect deposit':`Collect ${b.payer_pending > 0 ? 'patient share ' : ''}${money(b.patient_due ?? b.balance)}`}</button>` : ''}`,
@@ -221,6 +222,24 @@ export async function openBill(id, after) {
       root.querySelector('[data-pay]')?.addEventListener('click', () => { close(); openCollect(null, after, { billId: id }); });
       root.querySelector('[data-add-item]')?.addEventListener('click', () => { close(); addCharge(id, after); });
       root.querySelector('[data-discount]')?.addEventListener('click', () => { close(); setDiscount(b, after); });
+      root.querySelectorAll('[data-line-disc]').forEach((x) => (x.onclick = async () => {
+        const { discountWindow } = await import('../collect.js');
+        discountWindow(b, b.items.find((i) => i.id === +x.dataset.lineDisc), () => { close(); openBill(id, after); after?.(); });
+      }));
+      root.querySelectorAll('[data-edit-line]').forEach((x) => (x.onclick = () => {
+        const line = b.items.find((i) => i.id === +x.dataset.editLine);
+        modal({ title: 'Correct this charge', subtitle: esc(line.description), size: 'sm', stack: true,
+          body: `<div class="grid grid-cols-2 gap-3"><div><label class="field-label">Quantity</label><input class="field" type="number" min="0.01" step="0.01" data-eq value="${line.qty}"></div>
+            <div><label class="field-label">Rate (₹)</label><input class="field" type="number" min="0" step="0.01" data-er value="${line.rate}"></div></div>
+            <label class="field-label mt-3">Reason *</label><input class="field" data-ereason placeholder="e.g. wrong quantity entered">
+            <p class="text-body-sm text-on-surface-variant mt-2">Recorded in the audit trail with the old and new values. A bill with money already received must have its receipt cancelled first.</p>`,
+          footer: '<button class="btn-secondary" data-close>Cancel</button><button class="btn-primary" data-esave>Save correction</button>',
+          onMount(r2, close2) { r2.querySelector('[data-esave]').onclick = async (ev) => {
+            const reason = r2.querySelector('[data-ereason]').value.trim(); if (!reason) { toast('Enter the reason for the correction', 'warning'); return; }
+            busy(ev.currentTarget, true, 'Saving');
+            try { await api.patch(`/bills/${id}/items/${line.id}`, { qty: +r2.querySelector('[data-eq]').value, rate: +r2.querySelector('[data-er]').value, reason }); close2(); close(); toast('Charge corrected', 'success'); openBill(id, after); after?.(); }
+            catch (e) { apiError(e, 'Charge not corrected'); busy(ev.currentTarget, false); } }; } });
+      }));
       root.querySelector('[data-doctor]')?.addEventListener('click', () => {
         close();
         modal({title:'Change billing doctor',subtitle:'Changes revenue attribution for this bill. Patient visits and collected amounts stay unchanged.',body:`<label class="field-label">Doctor</label><select class="field" data-doctor-id><option value="">Choose doctor</option>${(state.meta.doctors || []).filter(d=>d.role==='doctor').map(d=>`<option value="${d.id}" ${d.id===b.doctor_id?'selected':''}>${esc(d.name)} · ${esc(d.dept_name || '')}</option>`).join('')}</select><label class="field-label mt-3">Reason *</label><input class="field" data-doctor-reason>`,footer:'<button class="btn-secondary" data-close>Cancel</button><button class="btn-primary" data-save-doctor>Save doctor</button>',onMount(dialog,done){dialog.querySelector('[data-save-doctor]').onclick=async e=>{const button=e.currentTarget;busy(button,true);try{await api.patch(`/bills/${id}/doctor`,{doctor_id:+dialog.querySelector('[data-doctor-id]').value,reason:dialog.querySelector('[data-doctor-reason]').value});done();toast('Billing doctor updated','success');after();openBill(id,after);}catch(err){apiError(err);busy(button,false);}};}});
@@ -264,13 +283,14 @@ function addCharge(billId, after) {
         <div class="col-span-3"><label class="field-label">Description</label><input class="field" data-desc></div>
         <div><label class="field-label">Quantity</label><input class="field" type="number" data-qty value="1"></div>
         <div><label class="field-label">Rate</label><input class="field" type="number" step="0.01" data-rate value="0"></div>
-        <div><label class="field-label">Discount</label><input class="field" type="number" step="0.01" data-disc value="0"></div>
+        <div><label class="field-label" data-disc-label>Discount (₹)</label><div class="flex items-center gap-2"><input class="field" type="number" min="0" step="0.01" data-disc value="0"><label class="flex items-center gap-1 text-body-md whitespace-nowrap cursor-pointer"><input type="checkbox" data-disc-pct> %</label></div></div>
         <div class="col-span-3"><label class="field-label">Discount reason (required for a discount)</label><input class="field" data-discount-reason></div>
       </div>
     </div>`,
     footer: `<button class="btn-secondary" data-close>Cancel</button><button class="btn-primary" data-ok>Add charge</button>`,
     onMount(root, close) {
       const sel = root.querySelector('[data-svc]');
+      root.querySelector('[data-disc-pct]').onchange = (e) => { root.querySelector('[data-disc-label]').textContent = e.target.checked ? 'Discount (%)' : 'Discount (₹)'; };
       sel.onchange = () => {
         const o = sel.selectedOptions[0];
         if (!o.value) return;
@@ -286,8 +306,8 @@ function addCharge(billId, after) {
             description: root.querySelector('[data-desc]').value,
             qty: +root.querySelector('[data-qty]').value,
             rate: +root.querySelector('[data-rate]').value,
-            discount: +root.querySelector('[data-disc]').value,
-            discount_reason: root.querySelector('[data-discount-reason]').value,
+            discount: (() => { const v = Math.max(0, +root.querySelector('[data-disc]').value || 0); const gross = (+root.querySelector('[data-qty]').value || 0) * (+root.querySelector('[data-rate]').value || 0); return root.querySelector('[data-disc-pct]').checked ? Math.round(gross * Math.min(100, v)) / 100 : v; })(),
+            discount_reason: (() => { const why = root.querySelector('[data-discount-reason]').value.trim(); return why && root.querySelector('[data-disc-pct]').checked && +root.querySelector('[data-disc]').value > 0 ? `${why} (${+root.querySelector('[data-disc]').value}%)` : why; })(),
           });
           close(); toast('Charge added', 'success'); after();
         } catch (e) { apiError(e); busy(actionButton, false); }
@@ -296,27 +316,9 @@ function addCharge(billId, after) {
   });
 }
 
-function setDiscount(b, after) {
-  modal({
-    title: 'Apply a discount', subtitle: `${esc(b.bill_no)} · total ${money(b.total)}`, size: 'sm',
-    body: `<div class="space-y-3">
-      <div><label class="field-label">Discount amount</label><input class="field" type="number" step="0.01" data-d value="${b.discount || 0}"></div>
-      <div><label class="field-label">Reason *</label><input class="field" data-r value="${esc(b.discount_reason || '')}" placeholder="Recorded in the audit trail"></div>
-    </div>`,
-    footer: `<button class="btn-secondary" data-close>Cancel</button><button class="btn-primary" data-ok>Apply</button>`,
-    onMount(root, close) {
-      root.querySelector('[data-ok]').onclick = async (ev) => {
-        const reason = root.querySelector('[data-r]').value.trim();
-        if (!reason) { toast('A reason is required for a discount', 'warning'); return; }
-        const actionButton = ev.currentTarget;
-        busy(actionButton, true);
-        try {
-          await api.patch(`/bills/${b.id}`, { discount: +root.querySelector('[data-d]').value, discount_reason: reason });
-          close(); toast('Discount applied', 'success'); after();
-        } catch (e) { apiError(e); busy(actionButton, false); }
-      };
-    },
-  });
+async function setDiscount(b, after) {
+  const { discountWindow } = await import('../collect.js');
+  discountWindow(b, null, after);
 }
 
 export const canRaiseReceptionBill=()=>can('billing.create') && (
@@ -365,11 +367,11 @@ export async function newBill(after, opd = false, {patientId=null,encounterId=nu
       </div>
       <div class="border border-outline-variant rounded-lg overflow-hidden" data-services>
         <table class="tbl"><thead><tr><th>Service</th><th style="width:80px">Qty</th>
-          <th style="width:110px">Rate</th><th style="width:110px">Service discount (₹)</th><th style="width:110px" class="text-right">Amount</th>
+          <th style="width:110px">Rate</th><th style="width:130px"><span data-line-disc-head>Service discount (₹)</span> <label class="inline-flex items-center gap-1 normal-case font-medium cursor-pointer" title="Enter each line's discount as a percentage of that line"><input type="checkbox" data-line-pct> %</label></th><th style="width:110px" class="text-right">Amount</th>
           <th style="width:44px"></th></tr></thead><tbody data-lines></tbody></table>
       </div>
       <div class="flex items-center justify-end gap-4">
-        <div><label class="field-label">Overall bill discount (₹)</label><input class="field field-sm" name="overall_discount" type="number" min="0" step="0.01" value="0"></div>
+        <div><label class="field-label" data-overall-disc-label>Overall bill discount (₹)</label><div class="flex items-center gap-2"><input class="field field-sm" name="overall_discount" type="number" min="0" step="0.01" value="0"><label class="flex items-center gap-1 text-body-md font-medium whitespace-nowrap cursor-pointer" title="Enter the overall discount as a percentage of the bill"><input type="checkbox" data-overall-pct> %</label></div></div>
         <div><label class="field-label">Reason for discounts</label><input class="field field-sm" data-new-discount-reason placeholder="Required for service or overall discount"></div>
         <span class="text-body-lg"><span data-total-label>Total</span> <strong class="font-headline-md text-primary" data-t>₹0.00</strong></span>
       </div>
@@ -486,6 +488,13 @@ export async function newBill(after, opd = false, {patientId=null,encounterId=nu
         }
       }};
       let currentBillTotal = 0;
+      // discounts: rupees, or a percentage of the line / of the bill when "Discounts in %" is ticked
+      const linePct = () => !!root.querySelector('[data-line-pct]')?.checked, overallPct = () => !!root.querySelector('[data-overall-pct]')?.checked;
+      const pctOn = () => linePct() || overallPct();
+      const r2d = (n) => Math.round(n * 100) / 100;
+      const lineDisc = (tr) => { const q = +tr.querySelector('[data-q]').value || 0, r = +tr.querySelector('[data-r]').value || 0, v = Math.max(0, +tr.querySelector('[data-d]').value || 0); return linePct() ? r2d(q * r * Math.min(100, v) / 100) : v; };
+      let subtotalBeforeOverall = 0;
+      const overallDisc = (base = subtotalBeforeOverall) => { const v = Math.max(0, Number(form.overall_discount.value || 0)); return overallPct() ? r2d(base * Math.min(100, v) / 100) : v; };
 
       const calcPaymentSummary = () => {
         const payType = form.querySelector('input[name="pay_type"]:checked')?.value || 'single';
@@ -541,7 +550,7 @@ export async function newBill(after, opd = false, {patientId=null,encounterId=nu
         const pkgAmt = !payer && p ? p.price : 0;
         if (form.bill_type.value === 'PKG') {
           root.querySelector('[data-t]').textContent = money(pkgAmt, 2);
-          syncBillTotalToPayment(Math.max(0,pkgAmt-Number(form.overall_discount.value || 0)));
+          syncBillTotalToPayment(Math.max(0,pkgAmt-overallDisc(pkgAmt)));
           root.querySelector('[data-t]').textContent=money(currentBillTotal,2);
         }
       };
@@ -620,14 +629,15 @@ export async function newBill(after, opd = false, {patientId=null,encounterId=nu
       const total = () => {
         let t = 0;
         [...body.children].forEach((tr) => {
-          const q = +tr.querySelector('[data-q]').value || 0, r = +tr.querySelector('[data-r]').value || 0, d = +tr.querySelector('[data-d]').value || 0;
+          const q = +tr.querySelector('[data-q]').value || 0, r = +tr.querySelector('[data-r]').value || 0, d = lineDisc(tr);
           const base=Number((q*r-d).toFixed(2));
           const service=state.meta.services.find(service=>String(service.id)===tr.querySelector('[data-s]').value);
           const amt = base+Number((base*Number(service?.gst_pct || 0)/100).toFixed(2));
           tr.querySelector('[data-a]').textContent = money(amt, 2);
           t += amt;
         });
-        t=Math.max(0,t-Number(form.overall_discount.value || 0));
+        subtotalBeforeOverall=t;
+        t=Math.max(0,t-overallDisc(t));
         root.querySelector('[data-t]').textContent = money(t, 2);
         syncBillTotalToPayment(t);
       };
@@ -709,6 +719,20 @@ export async function newBill(after, opd = false, {patientId=null,encounterId=nu
       qtyInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); addLine(); } });
       svcInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); if (chosen()) qtyInput.select(); } });
       form.overall_discount.oninput=()=>form.bill_type.value==='PKG'?packageDetail():total();
+      // switching a % tick converts the values already typed, so the discount itself does not change
+      root.querySelector('[data-line-pct]').onchange=(e)=>{
+        const toPct=e.target.checked;
+        [...body.children].forEach(tr=>{const q=+tr.querySelector('[data-q]').value||0,r=+tr.querySelector('[data-r]').value||0,d=tr.querySelector('[data-d]'),v=+d.value||0,gross=q*r;d.value=v?(toPct?(gross?r2d(v/gross*100):0):r2d(gross*v/100)):0;d.max=toPct?100:'';});
+        root.querySelector('[data-line-disc-head]').textContent=toPct?'Service discount (%)':'Service discount (₹)';
+        form.bill_type.value==='PKG'?packageDetail():total();
+      };
+      root.querySelector('[data-overall-pct]').onchange=(e)=>{
+        const toPct=e.target.checked;
+        const base=form.bill_type.value==='PKG'?(packages.find(p=>String(p.id)===form.package_id.value)?.price||0):subtotalBeforeOverall;
+        const o=+form.overall_discount.value||0;form.overall_discount.value=o?(toPct?(base?r2d(o/base*100):0):r2d(base*o/100)):0;form.overall_discount.max=toPct?100:'';
+        root.querySelector('[data-overall-disc-label]').textContent=toPct?'Overall bill discount (%)':'Overall bill discount (₹)';
+        form.bill_type.value==='PKG'?packageDetail():total();
+      };
       root.querySelector('[data-add]').onclick = () => addLine();
       body.addEventListener('input', total);
       body.addEventListener('click', (e) => { if (e.target.closest('[data-rm]')) { e.target.closest('tr').remove(); total(); } });
@@ -796,7 +820,7 @@ export async function newBill(after, opd = false, {patientId=null,encounterId=nu
           service_id: tr.querySelector('[data-s]').value || null,
           description: tr.querySelector('[data-s]').selectedOptions[0]?.textContent || 'Service',
           qty: +tr.querySelector('[data-q]').value, rate: +tr.querySelector('[data-r]').value,
-          discount: +tr.querySelector('[data-d]').value,
+          discount: lineDisc(tr),
         })).filter((l) => l.service_id || l.rate > 0);
         if (!lines.length) { toast('Add at least one charge', 'warning'); return; }
         if (opd && lines.some(l => l.rate <= 0 || l.qty <= 0)) { toast('Enter the procedure price and quantity. Request approved free treatment against the bill if needed.', 'warning'); return; }
@@ -813,9 +837,9 @@ export async function newBill(after, opd = false, {patientId=null,encounterId=nu
             patient_payable:form.bill_type.value==='IP'&&form.patient_payable.checked,
             package_id: pkg?.id,
             items: lines,
-            discount:Number(form.overall_discount.value || 0),
+            discount:pkg?overallDisc(pkg.price):overallDisc(),
             collect: form.collect.checked,
-            discount_reason: root.querySelector('[data-new-discount-reason]')?.value || '',
+            discount_reason: (() => { const why = (root.querySelector('[data-new-discount-reason]')?.value || '').trim(); return why && pctOn() ? `${why} (entered in %)` : why; })(),   // the reason stays required: the % note is added only to a typed reason
           };
 
           const ipCharge = form.bill_type.value === 'IP';

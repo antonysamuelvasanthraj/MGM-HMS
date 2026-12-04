@@ -140,6 +140,7 @@ export async function collectBill(billId, after, { mode: preferMode = null, refe
         <div class="flex items-end gap-2 flex-wrap">
           ${current && currentDue > 0.005 && currentDue < fullDue - 0.005 ? `<button type="button" class="btn-secondary btn-sm" data-quick="cash" data-amt="${currentDue}">New charges ${money(currentDue, 2)} in cash</button>
           <button type="button" class="btn-secondary btn-sm" data-quick="upi" data-amt="${currentDue}">New charges by UPI</button>` : ''}
+          ${canDiscount() && bill.bill_type !== 'PHARM' && bill.status !== 'cancelled' ? `<button type="button" class="btn-secondary btn-sm" data-bill-disc2 title="Give a discount on the whole bill, in ₹ or %">Overall bill discount${bill.discount > 0 ? ` (${money(bill.discount, 2)})` : ''}</button>` : ''}
           <button type="button" class="btn-secondary btn-sm" data-quick="cash">Full balance in cash</button>
           <button type="button" class="btn-secondary btn-sm" data-quick="upi">Full balance by UPI</button>
         </div>
@@ -215,9 +216,10 @@ export async function collectBill(billId, after, { mode: preferMode = null, refe
           close(); openPayerChange(bill.encounter_id, () => collectBill(billId, after), { category: v });
         }
       });
-      const reopen = () => { close(); collectBill(billId, after, { mode: preferMode, reference: preferRef }); };
+      const reopen = () => { close(); collectBill(billId, after, { mode: preferMode, reference: preferRef, current }); };
       root.querySelectorAll('[data-line-disc]').forEach((b) => { b.onclick = () => discountWindow(bill, bill.items.find((i) => i.id === +b.dataset.lineDisc), reopen); });
       root.querySelector('[data-bill-disc]')?.addEventListener('click', () => discountWindow(bill, null, reopen));
+      root.querySelector('[data-bill-disc2]')?.addEventListener('click', () => discountWindow(bill, null, reopen));
       if (packageOffer(bill)) {
         api.get('/packages').then((list) => {
           const sel = root.querySelector('[data-pkg]'); if (!sel) return;
@@ -404,22 +406,34 @@ function itemsBlock(bill) {
 }
 
 /** Line discount (item set) or the overall bill discount (item null): raise, lower or remove it, with reason and approver. */
-function discountWindow(bill, item, done) {
-  const gross = item ? Math.round(item.qty * item.rate * 100) / 100 : null;
+export function discountWindow(bill, item, done) {
+  // the base a percentage applies to: the line value, or the bill's discountable charges (pharmacy lines never take a discount)
+  const gross = item ? Math.round(item.qty * item.rate * 100) / 100
+    : Math.round((bill.items || []).filter((i) => !isPharmacyLine(i, bill) && !i.waiver_of).reduce((t, i) => t + Number(i.amount || 0), 0) * 100) / 100;
   const current = item ? (item.discount || 0) : (bill.discount || 0);
   const staff = (state.meta?.staff || []).map((s) => s.name).filter(Boolean);
   modal({ title: item ? `Discount — ${esc(item.description)}` : 'Overall bill discount', size: 'sm', stack: true,
     body: `<p class="text-body-sm text-on-surface-variant mb-2">${item ? `Line value ${money(gross, 2)} · current discount ${money(current, 2)}` : `Bill ${esc(bill.bill_no)} · current bill discount ${money(current, 2)} · outstanding ${money(bill.balance, 2)}`}. Enter 0 to remove it.</p>
-      <div class="grid grid-cols-2 gap-2"><div><label class="field-label">Discount ₹</label><input class="field" type="number" min="0" step="0.01" data-d-amt value="${current || ''}"></div>
-        ${item ? '<div><label class="field-label">or %</label><input class="field" type="number" min="0" max="100" step="0.01" data-d-pct></div>' : '<div></div>'}</div>
+      <div class="flex items-end gap-3"><div class="flex-1"><label class="field-label" data-d-label>Discount (₹)</label><input class="field" type="number" min="0" step="0.01" data-d-amt value="${current || ''}"></div>
+        <label class="flex items-center gap-1.5 pb-2.5 text-body-md font-medium cursor-pointer"><input type="checkbox" data-d-pct> In %</label></div>
+      <p class="text-body-sm text-on-surface-variant mt-1" data-d-hint>${item ? 'Line' : 'Discountable charges'} ${money(gross, 2)}</p>
       <label class="field-label mt-2">Reason *</label><input class="field" data-d-reason value="${esc(item ? '' : bill.discount_reason || '')}" placeholder="e.g. senior citizen, staff family, doctor concession">
       <label class="field-label mt-2">Approved by *</label><input class="field" data-d-by list="disc-approvers" placeholder="Name of the person approving"><datalist id="disc-approvers">${staff.map((n) => `<option value="${esc(n)}">`).join('')}</datalist>`,
     footer: '<button class="btn-secondary" data-close>Cancel</button><button class="btn-primary" data-d-save>Save discount</button>',
     onMount(root, close) {
       const q = (s) => root.querySelector(s);
-      q('[data-d-pct]')?.addEventListener('input', (e) => { const p = +e.target.value; if (p >= 0 && gross) q('[data-d-amt]').value = Math.round(gross * Math.min(100, p)) / 100; });
+      const pct = () => q('[data-d-pct]').checked;
+      const rupees = () => { const v = Math.max(0, +q('[data-d-amt]').value || 0); return pct() ? Math.round(gross * Math.min(100, v)) / 100 : v; };
+      const hint = () => { q('[data-d-hint]').textContent = `${item ? 'Line' : 'Discountable charges'} ${money(gross, 2)}${pct() ? ` · discount ${money(rupees(), 2)}` : ''}`; };
+      q('[data-d-pct]').onchange = () => {
+        const v = +q('[data-d-amt]').value || 0;
+        q('[data-d-amt]').value = v ? (pct() ? (gross ? Math.round(v / gross * 10000) / 100 : 0) : Math.round(gross * v) / 100) : '';
+        q('[data-d-amt]').max = pct() ? 100 : ''; q('[data-d-label]').textContent = pct() ? 'Discount (%)' : 'Discount (₹)'; hint();
+      };
+      q('[data-d-amt]').addEventListener('input', hint);
       q('[data-d-save]').onclick = async (ev) => {
-        const amount = +q('[data-d-amt]').value || 0, reason = q('[data-d-reason]').value.trim(), by = q('[data-d-by]').value.trim();
+        const amount = rupees(), typed = q('[data-d-reason]').value.trim(), by = q('[data-d-by]').value.trim();
+        const reason = typed && pct() && amount > 0 ? `${typed} (${+q('[data-d-amt]').value}%)` : typed;
         if (amount > 0 && (!reason || !by)) { toast('Reason and approver are required for a discount', 'warning'); return; }
         busy(ev.currentTarget, true, 'Saving');
         try {

@@ -23,8 +23,10 @@ export const DEFAULT_ROLE_PERMS = {
     'certificate.view', 'reports.collection', 'reports.reception', 'order.view', 'lab.view', 'imaging.view', 'vitals.record',
   ],
   cashier: [
-    'dash.reception', 'dash.work', 'patient.view', 'billing.*', 'payment.view', 'payment.collect', 'payment.authorize',
-    'payment.cancel', 'payment.refund', 'op.collect', 'ipd.view',   // IP billing works from the admission and discharge board
+    // editing or cancelling a bill and cancelling a receipt are the administrator's by default (billing.edit,
+    // billing.cancel, payment.cancel); give them to a role from Users & Roles when someone else should correct mistakes
+    'dash.reception', 'dash.work', 'patient.view', 'billing.view', 'billing.create', 'billing.discount', 'billing.payer_change',
+    'payment.view', 'payment.collect', 'payment.authorize', 'payment.refund', 'op.collect', 'ipd.view',   // IP billing works from the admission and discharge board
     'queue.view', 'finance.counter', 'reports.collection', 'reports.reception',
   ],
   // Doctor: clinical only. No pharmacy stock, purchasing, bills or ledgers.
@@ -55,7 +57,7 @@ export const DEFAULT_ROLE_PERMS = {
 
 for(const role of ['reception','cashier','pharmacy'])DEFAULT_ROLE_PERMS[role].push('scheme.patient_pay');
 export const STAFF_TEAMS = { reception_admin: ['reception', 'cashier'], pharmacy_admin: ['pharmacy', 'store'], lab_admin: ['lab', 'radiology'] };
-for (const [role, base] of [['reception_admin','reception'],['pharmacy_admin','pharmacy'],['lab_admin','lab']]) DEFAULT_ROLE_PERMS[role] = [...DEFAULT_ROLE_PERMS[base], 'staff.manage', ...(role === 'pharmacy_admin' ? ['inventory.approve', 'billing.cancel', 'payment.refund'] : role === 'lab_admin' ? ['lab.verify'] : [])];
+for (const [role, base] of [['reception_admin','reception'],['pharmacy_admin','pharmacy'],['lab_admin','lab']]) DEFAULT_ROLE_PERMS[role] = [...DEFAULT_ROLE_PERMS[base], 'staff.manage', ...(role === 'pharmacy_admin' ? ['inventory.approve', 'payment.refund'] : role === 'lab_admin' ? ['lab.verify'] : [])];
 
 DEFAULT_ROLE_PERMS.imaging_admin = [...DEFAULT_ROLE_PERMS.radiology, 'staff.manage'];
 DEFAULT_ROLE_PERMS.nursing_incharge = [...DEFAULT_ROLE_PERMS.nurse, 'staff.manage'];
@@ -91,7 +93,7 @@ for (const r of ['hr', 'reception_admin', 'pharmacy_admin', 'lab_admin', 'imagin
 // front office = registration + billing + cashier; pharmacy = sales + store + GRN + transfers + approvals.
 const union = (...lists) => [...new Set(lists.flat())];
 DEFAULT_ROLE_PERMS.front_office = union(DEFAULT_ROLE_PERMS.reception, DEFAULT_ROLE_PERMS.cashier, ['billing.discount', 'insurance.view']);
-DEFAULT_ROLE_PERMS.pharmacy_all = union(DEFAULT_ROLE_PERMS.pharmacy, DEFAULT_ROLE_PERMS.store, ['inventory.approve', 'maintenance.view', 'billing.cancel', 'payment.refund']);
+DEFAULT_ROLE_PERMS.pharmacy_all = union(DEFAULT_ROLE_PERMS.pharmacy, DEFAULT_ROLE_PERMS.store, ['inventory.approve', 'maintenance.view', 'payment.refund']);
 // HR rosters and manages every member of staff except the administrator and the owner
 STAFF_TEAMS.hr = Object.keys(DEFAULT_ROLE_PERMS).filter((r) => !['admin', 'owner'].includes(r));
 for (const r of ['manager', 'medical_superintendent']) STAFF_TEAMS[r].push(...(r === 'manager' ? ['front_office', 'pharmacy_all'] : ['pharmacy_all']));
@@ -141,8 +143,8 @@ export const PERMISSION_CATALOG = [
   ['Diagnostics', [['lab.view', 'View lab'], ['lab.collect', 'Collect samples'], ['lab.result', 'Enter results'], ['lab.verify', 'Verify & publish results'],
     ['imaging.view', 'View imaging'], ['imaging.schedule', 'Schedule imaging'], ['imaging.report', 'Write & sign imaging reports']]],
   ['Billing & payments', [['billing.view', 'View bills'], ['billing.create', 'Create bills / add charges'], ['billing.discount', 'Give discounts'],
-    ['billing.cancel', 'Cancel bills'], ['billing.payer_change', 'Change payer (self / credit / insurance / scheme)'], ['payment.view', 'View receipts'], ['payment.collect', 'Collect payments'],
-    ['payment.authorize', 'Bill to payer / approve due'], ['payment.approve_free', 'Approve free visits & treatment'], ['payment.cancel', 'Cancel receipts'],
+    ['billing.edit', 'Edit bills — correct or remove a charge, change billing doctor (admin by default)'], ['billing.cancel', 'Cancel bills (admin by default)'], ['billing.payer_change', 'Change payer (self / credit / insurance / scheme)'], ['payment.view', 'View receipts'], ['payment.collect', 'Collect payments'],
+    ['payment.authorize', 'Bill to payer / approve due'], ['payment.approve_free', 'Approve free visits & treatment'], ['payment.cancel', 'Cancel receipts (admin by default)'],
     ['payment.refund', 'Refunds'], ['scheme.patient_pay','Permit Aarogyasri patient payment on own desk lines'], ['insurance.view', 'View insurance claims'], ['insurance.write', 'Manage insurance claims']]],
   ['Pharmacy & stores', [['pharmacy.view', 'View pharmacy'], ['pharmacy.dispense', 'Dispense & sell'], ['inventory.view', 'View stock'],
     ['inventory.write', 'Stock changes & transfers'], ['inventory.approve', 'Approve stock transfers (in-charge)'], ['purchase.view', 'View purchases'],
