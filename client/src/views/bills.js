@@ -410,27 +410,28 @@ export async function editBill(id, after) {
   const receipts = (b.payments || []).filter((x) => !x.cancelled && Number(x.amount) > 0);
   modal({
     title: `Edit bill ${esc(b.bill_no)}`, subtitle: `${esc(b.patient_name || '')} · ${esc(b.uhid || '')} · billed ${fmtDateTime(b.created_at)} · ${esc(b.bill_type)}`, size: 'xl',
-    body: `<div data-entry-host class="mb-3"></div>
+    body: `<section class="mb-3 rounded-lg border-2 border-outline-variant p-3 bg-surface-container-low">
+        <div class="flex flex-wrap items-center justify-between gap-2"><h3 class="font-label-lg flex items-center gap-2">Payment status ${billStatus(b)}${settle.some((x) => ["due", "credit"].includes(x.mode)) ? '<span class="pill-warning pill-dot">Approved due</span>' : ''}${settle.some((x) => x.mode === "free") ? '<span class="pill-info pill-dot">Free</span>' : ''}</h3>
+          <span class="text-body-md">Paid <b>${money(b.paid, 2)}</b> · Due <b class="${b.balance > 0.005 ? 'text-danger' : ''}">${money(b.balance, 2)}</b>${b.discount > 0 ? ` · Bill discount <b>${money(b.discount, 2)}</b>` : ''}</span></div>
+        ${receipts.length || settle.length ? `<div class="max-h-44 overflow-auto mt-2"><table class="tbl"><tbody>
+          ${receipts.map((x) => `<tr><td class="font-data-mono text-body-sm">${esc(x.receipt_no)}</td><td>${esc(modeLabel(x.mode))}${x.reference ? ` · ${esc(x.reference)}` : ''}</td><td class="text-body-sm">${fmtDateTime(x.created_at)}</td><td class="num">${money(x.amount, 2)}</td>
+            <td class="text-right">${can('payment.cancel') ? `<button type="button" class="btn-ghost btn-xs text-danger" data-x-pay="${x.id}">Cancel receipt</button>` : ''}</td></tr>`).join('')}
+          ${settle.map((x) => `<tr><td class="font-data-mono text-body-sm">${esc(x.settlement_no || '')}</td><td>${esc(modeLabel(x.mode))}${x.reason ? ` · ${esc(x.reason)}` : ''}</td><td class="text-body-sm">${fmtDateTime(x.created_at)}</td><td class="num">${money(x.amount, 2)}</td>
+            <td class="text-right">${can('payment.authorize') && !(Number(x.settled_amount) > 0) ? `<button type="button" class="btn-ghost btn-xs text-danger" data-x-set="${x.id}">Cancel ${esc(modeLabel(x.mode))}</button>` : ''}</td></tr>`).join('')}
+        </tbody></table></div>` : '<p class="text-body-md text-on-surface-variant mt-1">Nothing received or approved yet — the bill is pending.</p>'}
+        <div class="flex flex-wrap gap-2 mt-2">${b.status !== 'cancelled' && can('payment.cancel') && (receipts.length || settle.length) ? '<button type="button" class="btn-danger btn-sm" data-x-rollback><span class="material-symbols-outlined text-[15px]">undo</span> Roll back payment status</button>' : ''}
+          ${b.status !== 'cancelled' && can('payment.collect') && b.balance > 0.005 ? '<button type="button" class="btn-secondary btn-sm" data-x-collect>Record payment / approved due / free</button>' : ''}
+          ${can('billing.discount') || can('payment.authorize') ? '<button type="button" class="btn-secondary btn-sm" data-x-disc>Overall bill discount</button>' : ''}</div>
+        <p class="text-body-sm text-on-surface-variant mt-1"><b>Roll back</b> cancels every receipt and due / free / payer entry on this bill in one step (one reason, audited) — the bill goes back to pending, its lines become editable, and the payment can be recorded again.</p>
+      </section>
+      <div data-entry-host class="mb-3"></div>
       <div class="border border-outline-variant rounded-lg overflow-auto"><table class="tbl"><thead><tr><th>Service</th><th style="width:90px">Qty</th><th style="width:110px">Rate (₹)</th>
         <th style="width:140px"><span data-ed-head>Discount (₹)</span> <label class="inline-flex items-center gap-1 normal-case cursor-pointer"><input type="checkbox" data-ed-pct> %</label></th>
         <th style="width:110px" class="text-right">Amount</th><th style="width:70px" class="text-center">Remove</th></tr></thead>
         <tbody data-erows>${[...plans.entries()].map(planRow).join('')}${normal.map(lineRow).join('')}</tbody></table></div>
       <div class="grid md:grid-cols-2 gap-3 mt-3">
         <div><label class="field-label">Reason for this correction *</label><input class="field" data-ereason placeholder="e.g. wrong quantity / wrong service entered"></div>
-        <div class="flex items-end justify-end gap-6 text-body-lg"><span>Was <b class="font-data-mono">${money(b.total, 2)}</b></span><span>New total <b class="font-data-mono text-primary" data-enew>${money(b.total, 2)}</b></span></div></div>
-      <section class="mt-4 rounded-lg border border-outline-variant p-3">
-        <div class="flex flex-wrap items-center justify-between gap-2"><h3 class="font-label-lg">Payment status ${billStatus(b)}</h3>
-          <span class="text-body-md">Paid <b>${money(b.paid, 2)}</b> · Due <b class="${b.balance > 0.005 ? 'text-danger' : ''}">${money(b.balance, 2)}</b>${b.discount > 0 ? ` · Bill discount <b>${money(b.discount, 2)}</b>` : ''}</span></div>
-        ${receipts.length || settle.length ? `<table class="tbl mt-2"><tbody>
-          ${receipts.map((x) => `<tr><td class="font-data-mono text-body-sm">${esc(x.receipt_no)}</td><td>${esc(modeLabel(x.mode))}${x.reference ? ` · ${esc(x.reference)}` : ''}</td><td class="text-body-sm">${fmtDateTime(x.created_at)}</td><td class="num">${money(x.amount, 2)}</td>
-            <td class="text-right">${can('payment.cancel') ? `<button type="button" class="btn-ghost btn-xs text-danger" data-x-pay="${x.id}">Cancel receipt</button>` : ''}</td></tr>`).join('')}
-          ${settle.map((x) => `<tr><td class="font-data-mono text-body-sm">${esc(x.settlement_no || '')}</td><td>${esc(modeLabel(x.mode))}${x.reason ? ` · ${esc(x.reason)}` : ''}</td><td class="text-body-sm">${fmtDateTime(x.created_at)}</td><td class="num">${money(x.amount, 2)}</td>
-            <td class="text-right">${can('payment.authorize') && !(Number(x.settled_amount) > 0) ? `<button type="button" class="btn-ghost btn-xs text-danger" data-x-set="${x.id}">Cancel ${esc(modeLabel(x.mode))}</button>` : ''}</td></tr>`).join('')}
-        </tbody></table>` : '<p class="text-body-md text-on-surface-variant mt-1">Nothing received or approved yet — the bill is pending.</p>'}
-        <div class="flex flex-wrap gap-2 mt-2">${b.status !== 'cancelled' && can('payment.collect') && b.balance > 0.005 ? '<button type="button" class="btn-secondary btn-sm" data-x-collect>Record payment / approved due / free</button>' : ''}
-          ${can('billing.discount') || can('payment.authorize') ? '<button type="button" class="btn-secondary btn-sm" data-x-disc>Overall bill discount</button>' : ''}</div>
-        <p class="text-body-sm text-on-surface-variant mt-1">Cancelling a receipt makes the bill pending / due again; then the lines can be corrected and the payment recorded again.</p>
-      </section>`,
+        <div class="flex items-end justify-end gap-6 text-body-lg"><span>Was <b class="font-data-mono">${money(b.total, 2)}</b></span><span>New total <b class="font-data-mono text-primary" data-enew>${money(b.total, 2)}</b></span></div></div>`,
     footer: `<button class="btn-secondary" data-close>Close</button><button class="btn-primary" data-esave>Save changes</button>`,
     onMount(root, close) {
       const q = (x) => root.querySelector(x), rows = () => [...root.querySelectorAll('[data-erows] tr')];
@@ -439,7 +440,8 @@ export async function editBill(id, after) {
       const discOf = (tr) => { const qty = +tr.querySelector('[data-eq]').value || 0, rate = +tr.querySelector('[data-er]').value || 0, v = Math.max(0, +tr.querySelector('[data-ed]').value || 0); return pct() ? r2(qty * rate * Math.min(100, v) / 100) : v; };
       const lockedAmount = (tr) => tr.dataset.plan ? plans.get(tr.dataset.plan).amount : Number(b.items.find((i) => i.id === +tr.dataset.lineId)?.amount || 0);
       const recalc = () => {
-        let t = r2(b.items.filter((i) => Number(i.amount) < 0).reduce((s2, i) => s2 + Number(i.amount), 0));   // waivers already on the bill
+        // other minus lines already on the bill (credit notes, package adjustments); a waiver and the line it waives are both left out
+        let t = r2(b.items.filter((i) => Number(i.amount) < 0 && !i.waiver_of).reduce((s2, i) => s2 + Number(i.amount), 0));
         for (const tr of rows()) {
           const removed = tr.querySelector('[data-erm]')?.checked; tr.style.opacity = removed ? .45 : 1;
           if (tr.dataset.locked === '1') { if (!removed) t += lockedAmount(tr); continue; }
@@ -473,6 +475,13 @@ export async function editBill(id, after) {
         const r = await confirmDialog({ title: 'Cancel this entry?', message: 'The approved due / free / payer amount is removed and the bill becomes due again.', confirmLabel: 'Cancel entry', tone: 'danger', requireReason: true });
         if (!r) return; try { await api.post(`/accounts/receivables/${x.dataset.xSet}/cancel`, { reason: r.reason }); toast('Entry cancelled', 'success'); reopen(); } catch (e) { apiError(e, 'Entry not cancelled'); }
       }));
+      q('[data-x-rollback]')?.addEventListener('click', async () => {
+        const r = await confirmDialog({ title: `Roll back payment status of ${b.bill_no}?`, tone: 'danger', requireReason: true, confirmLabel: 'Roll back',
+          message: `This cancels ${receipts.length} receipt${receipts.length === 1 ? '' : 's'} (${money(receipts.reduce((t, x) => t + Number(x.amount), 0), 2)})${settle.length ? ` and ${settle.length} due / free / payer entr${settle.length === 1 ? 'y' : 'ies'}` : ''}. The money leaves the day’s collection and the bill becomes pending.` });
+        if (!r) return;
+        try { const x = await api.post(`/bills/${id}/rollback-payments`, { reason: r.reason }); toast(`Payment status rolled back — ${x.receipts} receipt(s), ${x.settlements} entr${x.settlements === 1 ? 'y' : 'ies'} cancelled`, 'success'); reopen(); }
+        catch (e) { apiError(e, 'Payment status not rolled back'); }
+      });
       q('[data-x-collect]')?.addEventListener('click', async () => { close(); const { collectBill } = await import('../collect.js'); collectBill(id, () => { after?.(); editBill(id, after); }); });
       q('[data-x-disc]')?.addEventListener('click', async () => { const { discountWindow } = await import('../collect.js'); discountWindow(b, null, reopen); });
       q('[data-esave]').onclick = async (ev) => {

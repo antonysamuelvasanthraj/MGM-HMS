@@ -681,3 +681,40 @@ EXTRA_REPORTS.push(...OUTSOURCING_REPORTS);
 // Laboratory: consumables per test, critical-result call log
 EXTRA_REPORTS.push(...LAB_REPORTS);
 EXTRA_REPORTS.push(...MGM_REPORTS);
+
+// Every discount given — line (service) discounts and overall bill discounts — with reason and who gave it
+EXTRA_REPORTS.push({id:'discount_register',group:'Revenue',title:'Discount register — line and overall bill discounts, reason and given by',perm:R,filters:['range'],run:q=>{
+ const rows=all(`SELECT b.bill_date,b.bill_no,b.bill_type,p.name patient,p.uhid,i.description item,round(i.qty*i.rate,2) gross,i.discount,
+   round(100.0*i.discount/nullif(i.qty*i.rate,0),1) pct,coalesce(i.discount_reason,b.discount_reason,'') reason,coalesce(u.name,cb.name,'') given_by,'Line' kind
+   FROM bill_items i JOIN bills b ON b.id=i.bill_id JOIN patients p ON p.id=b.patient_id LEFT JOIN users u ON u.id=i.discount_by LEFT JOIN users cb ON cb.id=b.created_by
+   WHERE i.discount>0 AND i.waiver_of IS NULL AND b.status<>'cancelled' AND b.bill_date BETWEEN ? AND ?
+  UNION ALL
+  SELECT b.bill_date,b.bill_no,b.bill_type,p.name,p.uhid,'Overall bill discount',b.gross,b.discount,round(100.0*b.discount/nullif(b.gross,0),1),coalesce(b.discount_reason,''),coalesce(cb.name,''),'Bill'
+   FROM bills b JOIN patients p ON p.id=b.patient_id LEFT JOIN users cb ON cb.id=b.created_by
+   WHERE b.discount>0 AND b.status<>'cancelled' AND b.bill_date BETWEEN ? AND ?
+  ORDER BY 1,2`,q.from,q.to,q.from,q.to);
+ return {subtitle:'Pharmacy bills never carry a discount. Waived charges are in the Bill corrections report.',
+  kpis:[kpi('Total discount',sum(rows,'discount')),kpi('Line discounts',sum(rows.filter(r=>r.kind==='Line'),'discount')),kpi('Overall bill discounts',sum(rows.filter(r=>r.kind==='Bill'),'discount')),kpi('Entries',rows.length,'number')],
+  columns:[date('bill_date','Date'),col('bill_no','Bill'),col('bill_type','Type'),col('patient','Patient'),col('uhid','UHID'),col('kind','Level'),col('item','Service'),money('gross','Charge'),num('pct','%'),money('discount','Discount'),col('reason','Reason'),col('given_by','Given by')],
+  rows,total:['gross','discount']};
+}});
+
+// Bill corrections, waivers, cancellations, cancelled receipts and payment roll backs — straight from the audit trail
+EXTRA_REPORTS.push({id:'bill_corrections',group:'Finance',title:'Bill corrections & cancellations — edits, removed / waived lines, cancelled bills and receipts, roll backs',perm:F,filters:['range'],run:q=>{
+ const LABEL={'bill.item.edit':'Line corrected','bill.item.remove':'Line removed','bill.item.waive':'Charge waived','bill.item.discount':'Line discount changed','bill.cancel':'Bill cancelled',
+  'bill.doctor':'Billing doctor changed','payment.cancel':'Receipt cancelled','settlement.cancel':'Due / free / payer entry cancelled','bill.payment_rollback':'Payment status rolled back'};
+ const raw=all(`SELECT a.at,a.action,a.entity,a.entity_id,a.user_name,a.detail FROM audit_log a
+   WHERE a.action IN (${Object.keys(LABEL).map(()=>'?').join(',')}) AND date(a.at) BETWEEN ? AND ? ORDER BY a.id`,...Object.keys(LABEL),q.from,q.to);
+ const billOf=(r,d)=>r.entity==='bills'?r.entity_id:r.entity==='payments'?get('SELECT bill_id FROM payments WHERE id=?',r.entity_id)?.bill_id:r.entity==='bill_settlements'?get('SELECT bill_id FROM bill_settlements WHERE id=?',r.entity_id)?.bill_id:d?.after?.bill_id;
+ const rows=raw.map(r=>{let d={};try{d=JSON.parse(r.detail||'{}');}catch{}
+  const bid=billOf(r,d),b=bid?get('SELECT b.bill_no,p.name patient,p.uhid FROM bills b JOIN patients p ON p.id=b.patient_id WHERE b.id=?',bid):null;
+  const before=Number(d.before?.total),after=Number(d.after?.total);
+  const item=d.before?.item?.description||d.before?.item||d.item?.description||'';
+  const money_=r.action==='payment.cancel'?Number(d.before?.amount||0):r.action==='bill.payment_rollback'?(d.receipts||[]).reduce((t,x)=>t+Number(x.amount||0),0):0;
+  return {at:r.at,change:LABEL[r.action]||r.action,bill_no:b?.bill_no||'',patient:b?.patient||'',uhid:b?.uhid||'',item:typeof item==='string'?item:'',
+   total_before:Number.isFinite(before)?before:null,total_after:r.action==='bill.cancel'?0:Number.isFinite(after)?after:null,money_reversed:r2(money_),reason:d.reason||'',by:r.user_name||'',after_close:d.post_close_edit?'Yes':''};});
+ return {subtitle:'Every correction is shown with the bill total before and after, who did it and why. Changes after the day was closed are flagged.',
+  kpis:[kpi('Corrections',rows.length,'number'),kpi('Bills cancelled',rows.filter(r=>r.change==='Bill cancelled').length,'number'),kpi('Receipts cancelled / rolled back',sum(rows,'money_reversed')),kpi('After day close',rows.filter(r=>r.after_close).length,'number')],
+  columns:[col('at','When'),col('change','Change'),col('bill_no','Bill'),col('patient','Patient'),col('uhid','UHID'),col('item','Line'),money('total_before','Total before'),money('total_after','Total after'),money('money_reversed','Money reversed'),col('reason','Reason'),col('by','By'),col('after_close','After day close')],
+  rows,total:['money_reversed']};
+}});

@@ -27,7 +27,10 @@ export function migrateUpgrade(db) {
       : (w.workflow_doctor || 'portal') === 'portal' && (w.workflow_pharmacy || 'eprescription') === 'eprescription' && (w.workflow_lab || 'doctor') === 'doctor' ? 'paperless' : 'hybrid';
     db.prepare('INSERT INTO settings (key,value) VALUES (?,?)').run('hospital_mode', mode);
   }
-  defaultSetting(db, 'dept_entry_enabled', '1');        // lab / radiology may record a paper request themselves
+  defaultSetting(db, 'dept_entry_enabled', '1');
+  // a line discount keeps its own reason and who gave it (the overall bill discount already has bills.discount_reason)
+  add('bill_items', 'discount_reason', 'TEXT');
+  add('bill_items', 'discount_by', 'INTEGER REFERENCES users(id)');        // lab / radiology may record a paper request themselves
   defaultSetting(db, 'duplicate_order_guard', '1');     // warn before a second open order for the same test
   /* Phase 2: investigation release rule for OP — 'payment' (paid, approved due / credit or payer approval) or 'immediate' */
   defaultSetting(db, 'release_op_rule', 'payment');

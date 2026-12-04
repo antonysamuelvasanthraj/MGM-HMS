@@ -312,7 +312,7 @@ billing.patch('/bills/:id/items/:itemId/discount', requireAuth, h((req) => {
   if (increase > money(before.balance) + 0.005) fail(409, 'discount_exceeds_balance', { max: money((item.discount || 0) + Math.max(0, before.balance)) });
   const lock = closedDayGuard(req, billDay(before), reason || 'Line discount changed');
   tx(() => {
-    update('bill_items', item.id, { discount, amount: money(gross - discount) });
+    update('bill_items', item.id, { discount, amount: money(gross - discount), discount_reason: discount > 0 ? reason : null, discount_by: discount > 0 ? req.user.id : null });
     recalcBill(bid);
   });
   const view = billView(bid);
@@ -410,6 +410,7 @@ billing.post('/bills', requirePerm('billing.create'), h((req) => {
         category,
         qty, rate, discount: disc, gst_pct: num(it.gst_pct, svc?.gst_pct || 0),
         amount: money(qty * rate - disc),
+        discount_reason: disc > 0 ? String(it.discount_reason || b.discount_reason || '').trim() || null : null, discount_by: disc > 0 ? req.user.id : null,
         patient_pays:b.patient_payable?1:0,
       });
       if (it.order_id) update('orders', num(it.order_id), { billed: 1 });
@@ -486,6 +487,7 @@ billing.post('/bills/:id/items', requirePerm('billing.create'), h((req) => tx(()
     description: it.description || svc?.name, category,
     qty, rate, discount, gst_pct: num(it.gst_pct, svc?.gst_pct || 0),
     amount: money(qty * rate - discount), created_by: req.user.id, created_at: nowIso(),
+    discount_reason: discount > 0 ? String(it.discount_reason || '').trim() || null : null, discount_by: discount > 0 ? req.user.id : null,
   });
   recalcBill(bid);
   routeBillDiagnostics(req,bid);
@@ -517,7 +519,8 @@ billing.patch('/bills/:id/items/:itemId', requirePerm('billing.edit'), h((req) =
   const asked = req.body?.discount !== undefined && req.body?.discount !== null && req.body?.discount !== '' ? money(num(req.body.discount, 0)) : null;
   const discount = asked === null ? money(Math.min(Number(item.discount || 0), qty * rate))
     : asked > 0 && asked !== money(item.discount || 0) ? approveDiscount(req, asked, reason, qty * rate, false) : money(Math.min(asked, qty * rate));
-  update('bill_items', item.id, { qty, rate, discount, amount: money(qty * rate - discount) });
+  update('bill_items', item.id, { qty, rate, discount, amount: money(qty * rate - discount),
+    ...(Math.abs(discount - Number(item.discount || 0)) > 0.005 ? { discount_reason: discount > 0 ? reason : null, discount_by: discount > 0 ? req.user.id : null } : {}) });
   recalcBill(bid);
   const after = billView(bid);
   if (after.discount > eligibleDiscount(all('SELECT * FROM bill_items WHERE bill_id=?', bid), after) + 0.005) fail(409, 'reduce_discount_before_removing_charge');
@@ -701,6 +704,37 @@ billing.post('/payments/:id/cancel', requirePerm('payment.cancel'), h((req) => {
     action: 'payment.cancel', entity: 'payments', entityId: r.payment.id,
     detail: { before: r.before, after: r.payment, reason: req.body?.reason, ...lock } });
   return { ok: true, bill: r.bill ? billView(r.bill.id) : null };
+}));
+
+/**
+ * Roll back a bill's payment status in one step: every receipt and every due / free / payer entry on it is cancelled
+ * with one reason, so the bill is pending again and its lines can be corrected. All or nothing.
+ */
+billing.post('/bills/:id/rollback-payments', requirePerm('payment.cancel'), h((req) => {
+  const reason = String(req.body?.reason || '').trim();
+  if (!reason) fail(400, 'reason_required');
+  const bill = get('SELECT * FROM bills WHERE id=?', +req.params.id) || fail(404, 'bill_not_found');
+  if (bill.status === 'cancelled') fail(409, 'bill_cancelled');
+  counterFor(req, bill);
+  const pays = all('SELECT * FROM payments WHERE bill_id=? AND cancelled=0 ORDER BY id', bill.id);
+  const sets = all("SELECT * FROM bill_settlements WHERE bill_id=? AND status<>'cancelled' ORDER BY id", bill.id);
+  if (!pays.length && !sets.length) fail(409, 'nothing_to_roll_back');
+  if (pays.some((p) => Number(p.amount) < 0)) fail(409, 'refund_before_cancel', { hint: 'This bill has a refund; cancel the refund or handle it as a credit note.' });
+  if (sets.length && !can(req.user, 'payment.authorize')) fail(403, 'forbidden', { need: 'payment.authorize' });
+  const received = sets.find((x) => Number(x.settled_amount) > 0);
+  if (received) fail(409, 'settlement_has_receipts', { settlement_no: received.settlement_no });
+  const before = pickBill(billView(bill.id));
+  const locks = pays.map((p) => closedDayGuard(req, p.pay_date, reason)).filter((x) => x.post_close_edit);
+  tx(() => {
+    for (const p of pays) cancelPayment(req, p.id, `Payment rolled back: ${reason}`);
+    for (const x of sets) cancelSettlement(req, x.id, `Payment rolled back: ${reason}`);
+  });
+  const view = billView(bill.id);
+  emit(req, { topics: TOPICS, event: 'bill.payments_rolled_back', data: view,
+    action: 'bill.payment_rollback', entity: 'bills', entityId: bill.id,
+    detail: { before, after: pickBill(view), reason, receipts: pays.map((p) => ({ receipt_no: p.receipt_no, mode: p.mode, amount: p.amount })),
+      settlements: sets.map((x) => ({ settlement_no: x.settlement_no, mode: x.mode, amount: x.amount })), ...(locks[0] || {}) } });
+  return { ok: true, receipts: pays.length, settlements: sets.length, bill: view };
 }));
 
 /* ----------------------------------------------------------------- refunds */

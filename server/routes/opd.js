@@ -424,7 +424,10 @@ opd.post('/payer-requests/:id/cancel', requireAuth, h((req) => {
 
 /** Call the next waiting patient for a doctor (doctor queue "Call next"). */
 opd.post('/queue/call-next', requireAuth, h((req) => {
+  // same rule as moving a visit stage: queue staff, or a doctor calling their own patients
+  if (!can(req.user, 'queue.manage') && !can(req.user, 'consult.write')) fail(403, 'visit_stage_permission_required');
   const doctorId = num(req.body.doctor_id, req.user.id);
+  if (doctorId !== req.user.id && !can(req.user, 'queue.manage')) fail(403, 'call_own_queue_only');
   const current = get(
     `SELECT * FROM encounters WHERE visit_date=? AND doctor_id=? AND stage='in_consult' LIMIT 1`, today(), doctorId);
   if (current && req.body.complete_current !== false) {
