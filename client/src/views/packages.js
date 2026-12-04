@@ -244,7 +244,9 @@ function sellPackage(p, after) {
             items: [{ description: `${p.name} (package)`, category: 'package', qty: 1, rate: p.price }],
             collect, mode: root.querySelector('[data-mode]').value,
           });
-          close(); toast(`${b.bill_no} raised for ${money(b.total)}`, 'success'); after();
+          close();
+          if (Number(b.paid) > 0.005) { const { paidWindow } = await import('../collect.js'); paidWindow(b, { bill: b, received: Number(b.paid), receipts: (b.payments || []).filter((x) => !x.cancelled), settlements: [] }, after); return; }
+          toast(`${b.bill_no} raised for ${money(b.total)}`, 'success'); after();
         } catch (e) { apiError(e); busy(actionButton, false); }
       };
     },

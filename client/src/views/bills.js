@@ -859,7 +859,7 @@ export async function newBill(after, opd = false, {patientId=null,encounterId=nu
           }
 
           const b = await api.post('/bills', payload);
-          let received = 0;
+          let received = 0, settled = null;
           if (ipCharge && form.collect.checked) {
             // the money received now, from the same payment block as an OP bill; whatever is not paid stays due on the IP bill
             const payType = form.querySelector('input[name="pay_type"]:checked')?.value || 'single';
@@ -872,11 +872,15 @@ export async function newBill(after, opd = false, {patientId=null,encounterId=nu
             if (money2.length) {
               try {
                 const r = await api.post(`/bills/${b.id}/settle`, { request_key: `${ipRequestKey}-pay`, lines: money2, category: b.payer_type || 'self', notes: 'Paid with IP charges' });
-                received = r.received || money2.reduce((t, l) => t + l.amount, 0);
+                settled = r; received = r.received || money2.reduce((t, l) => t + l.amount, 0);
               } catch (err) { close(); after(); apiError(err, `Charges added to ${b.bill_no}, but the payment was not saved — collect it from the bill`); return; }
             }
           }
           close();
+          // money received now: show the bill and receipt to print (not for due / free only)
+          const { paidWindow } = await import('../collect.js');
+          if (ipCharge && settled && received > 0) { paidWindow(settled.bill, settled, after); return; }
+          if (!ipCharge && Number(b.paid) > 0.005) { paidWindow(b, { bill: b, received: Number(b.paid), receipts: (b.payments || []).filter((x) => !x.cancelled), settlements: [] }, after); return; }
           toast(ipCharge ? `${b.bill_no} updated · ${money(currentBillTotal, 2)} added${received ? ` · ${money(received, 2)} received` : ' · left as due'}` : `${b.bill_no} created · ${money(b.total)}`, 'success');
           after();
         } catch (e) { apiError(e, 'Could not create the bill'); busy(actionButton, false); }

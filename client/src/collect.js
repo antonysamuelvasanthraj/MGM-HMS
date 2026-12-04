@@ -366,20 +366,10 @@ export async function collectBill(billId, after, { mode: preferMode = null, refe
             catch (err) { apiError(err, 'Payment saved, but the visit could not be sent directly to the doctor'); }
           }
           close();
-          if (r.bill.balance <= 0.005 && !ip) { paidWindow(bill, r, after); return; }
-          toast(r.received ? `${money(r.received, 2)} received` : 'Approval recorded', 'success', {
-            title: r.bill.balance > 0.005 ? `Still due ${money(r.bill.balance, 2)}` : 'Bill cleared',
-            action: bill.bill_type === 'PHARM'
-              ? { label: 'Print bill', run: async () => { const { printBill } = await import('./views/bills.js'); printBill(bill.id); } }
-              : { label: 'Print receipt', run: () => printReceipt(bill, r) },
-          });
+          // money received (or a bill fully cleared): show the bill and receipt to print, on every screen that collects
+          if (r.received > 0.005 || (r.bill.balance <= 0.005 && !ip)) { paidWindow(r.bill || bill, r, after); return; }
+          toast('Approval recorded', 'success', { title: r.bill.balance > 0.005 ? `Still due ${money(r.bill.balance, 2)}` : 'Bill cleared' });
           after?.(r);
-          // an inpatient bill that is now fully paid: offer to complete the discharge so the patient leaves the running IP list
-          if (ip && r.bill.balance <= 0.005 && bill.admission && bill.admission.status !== 'discharged' && can('ipd.discharge')) {
-            const { confirmDialog } = await import('./ui.js');
-            const go = await confirmDialog({ title: `Bill cleared — discharge ${bill.patient_name}?`, message: 'The stay is fully paid. Discharging records the discharge, frees the bed and removes the patient from the running IP list. You can also do this later from the admission (Discharge now).', confirmLabel: 'Discharge now' });
-            if (go) { const { doDischarge } = await import('./views/discharge.js'); try { await doDischarge({ id: bill.admission.id, patient_name: bill.patient_name, financial_category: bill.payer_type, ip_no: bill.admission.ip_no }, () => after?.()); } catch (e2) { if (!e2?.handled) apiError(e2, 'Could not discharge'); } }
-          }
         } catch (err) { apiError(err, 'Payment not saved'); busy(btn, false); }
       };
       q('[data-save]').onclick = save;
@@ -442,16 +432,27 @@ function discountWindow(bill, item, done) {
 }
 
 /** Bill cleared (or already paid): print the receipt and / or the bill. */
-async function paidWindow(bill, r, after) {
+/** After money is received: the bill and the receipt, ready to print. Used by every screen that collects. */
+export async function paidWindow(bill, r, after) {
   // the screen behind refreshes first (it may open its own window, e.g. the token slip); this one stacks on top
   if (r) { try { await after?.(r); } catch { /* the screen behind reloads itself */ } }
-  modal({ title: r ? 'Payment saved — bill cleared' : 'Bill already paid', size: 'sm', stack: true,
+  const view = r?.bill || bill, due = Number(view.balance) || 0, ipBill = view.bill_type === 'IP';
+  const dischargeOffer = ipBill && due <= 0.005 && view.admission && view.admission.status !== 'discharged' && can('ipd.discharge');
+  modal({ title: r ? (due > 0.005 ? 'Payment saved' : 'Payment saved — bill cleared') : 'Bill already paid', size: 'sm', stack: true,
     body: `<div class="text-center py-2"><span class="material-symbols-outlined text-[44px] text-success">task_alt</span>
-      <p class="font-title-md mt-1">${esc(bill.bill_no)}</p><p class="text-body-md text-on-surface-variant">${esc(bill.patient_name || '')} · ${r?.received ? `${money(r.received, 2)} received now` : `total ${money(bill.total, 2)}, nothing outstanding`}</p></div>`,
-    footer: `<button class="btn-secondary" data-close>Close</button>${r && bill.bill_type !== 'PHARM' ? '<button class="btn-secondary" data-p-receipt>Print receipt</button>' : ''}<button class="btn-primary" data-p-bill>Print bill</button>`,
+      <p class="font-title-md mt-1">${esc(view.bill_no)}</p><p class="text-body-md text-on-surface-variant">${esc(view.patient_name || '')} · ${r?.received ? `${money(r.received, 2)} received now` : `total ${money(view.total, 2)}`}</p>
+      ${due > 0.005 ? `<p class="text-body-md mt-1 ${ipBill ? 'text-on-surface-variant' : 'text-danger font-semibold'}">${ipBill ? 'Running IP bill — still due' : 'Still due'} ${money(due, 2)}</p>` : ''}
+      ${dischargeOffer ? '<p class="text-body-sm text-on-surface-variant mt-2">The stay is fully paid — you can complete the discharge now.</p>' : ''}</div>`,
+    footer: `<button class="btn-secondary" data-close>Close</button>${dischargeOffer ? '<button class="btn-secondary" data-p-discharge>Discharge now</button>' : ''}${r?.received && view.bill_type !== 'PHARM' ? '<button class="btn-secondary" data-p-receipt>Print receipt</button>' : ''}<button class="btn-primary" data-p-bill>Print bill</button>`,
     onMount(root, close) {
-      root.querySelector('[data-p-receipt]')?.addEventListener('click', () => printReceipt(bill, r));
-      root.querySelector('[data-p-bill]').onclick = async () => { const { printBill } = await import('./views/bills.js'); printBill(bill.id); };
+      root.querySelector('[data-p-receipt]')?.addEventListener('click', () => printReceipt(view, r));
+      root.querySelector('[data-p-bill]').onclick = async () => { const { printBill } = await import('./views/bills.js'); printBill(view.id); };
+      root.querySelector('[data-p-discharge]')?.addEventListener('click', async () => {
+        close();
+        const { doDischarge } = await import('./views/discharge.js');
+        try { await doDischarge({ id: view.admission.id, patient_name: view.patient_name, financial_category: view.payer_type, ip_no: view.admission.ip_no }, () => after?.()); }
+        catch (e2) { if (!e2?.handled) apiError(e2, 'Could not discharge'); }
+      });
     } });
 }
 
