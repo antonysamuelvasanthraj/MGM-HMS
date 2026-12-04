@@ -442,7 +442,7 @@ function wireCounter(root, reload) {
         title: 'Sale complete',
         action: { label: 'Print bill', run: () => printBill(r.bill.id) },   // the GST tax invoice is the pharmacy document; no separate receipt
       });
-      if (ipMode) toast(`Charged to IP bill ${r.bill.bill_no} — settled at discharge by reception`, 'info');
+      if (ipMode) { toast(`Charged to IP bill ${r.bill.bill_no}`, 'info'); if (can('payment.collect') && (['self','credit'].includes(r.bill.payer_type || 'self') || r.bill.patient_due > 0)) collectBill(r.bill.id, reload); }   // received now, or left due on the IP bill
       else if (r.bill.payer_type === 'self' && r.bill.balance > 0) collectBill(r.bill.id, reload, { mode: mode === 'card' ? 'debit_card' : mode }); // keep the counter's chosen mode
       else if (r.bill.deferred_collection) toast('Recorded against the patient and payer case / approved due. Collect only the patient share; payer settlement is recorded when received.', 'info');
       ipMode = null;
@@ -496,7 +496,7 @@ function showPatient(root, adm = ipMode) {
   const note = $('[data-collection-note]', root);
   if (note) {
     note.classList.toggle('hidden', !deferred);
-    note.textContent = ipMode ? 'Added to the running IP bill. No payment is collected here.' : 'Recorded as payer / approved due. Only self-pay is collected immediately; co-pay and exclusions are collected separately.';
+    note.textContent = ipMode ? 'Added to the running IP bill. After issue, record any payment received now, or leave it due.' : 'Recorded as payer / approved due. Only self-pay is collected immediately; co-pay and exclusions are collected separately.';
   }
   const el = $('[data-pat-name]', root);
   root.querySelector('[data-package-summary]')?.remove();

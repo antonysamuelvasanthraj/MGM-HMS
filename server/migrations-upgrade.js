@@ -108,6 +108,10 @@ export function migrateUpgrade(db) {
           WHEN NEW.authorization_status='approved' OR NEW.claim_status IN ('preauth_approved','claim_submitted','settled') THEN 'approved'
           WHEN NEW.claim_status LIKE '%rejected%' THEN 'rejected' ELSE auth_status END
         WHERE auth_status IN ('pending','approved','rejected') AND id IN (SELECT order_id FROM bill_items WHERE bill_id=NEW.id AND order_id IS NOT NULL);
+    END;
+    -- every bill line carries the local date and time it was charged, whichever code path added it
+    CREATE TRIGGER IF NOT EXISTS bill_items_charged_at AFTER INSERT ON bill_items WHEN NEW.created_at IS NULL BEGIN
+      UPDATE bill_items SET created_at = datetime('now','localtime') WHERE id = NEW.id;
     END;`);
 
   /* ---------------------------------------------- Phase 3: outsourced lab & imaging */

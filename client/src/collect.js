@@ -13,6 +13,7 @@ import { modal, esc, money, toast, printDocument, uid, pill } from './ui.js';
 import { busy, apiError } from './views/_kit.js';
 import { can, setting, state, vitalsStation } from './store.js';
 import { openPayerChange, canChangePayer } from './payer-change.js';
+import { mergeLines, mergedNote, mergedDate } from './patient-print.js';
 
 export const MODES = {
   cash: { label: 'Cash', group: 'money', ref: false },
@@ -97,7 +98,7 @@ export async function collectBill(billId, after, { mode: preferMode = null, refe
   const defaultMode = MODES[preferMode]?.group === 'money' ? preferMode : 'cash';
 
   modal({
-    title: bill.payer_pending > 0 ? 'Collect patient co-pay / exclusions' : ip ? 'IP bill — collect deposit or dues' : 'Collect payment',
+    title: bill.payer_pending > 0 ? 'Collect patient co-pay / exclusions' : ip ? 'IP bill — payment received or due' : 'Collect payment',
     subtitle: `${esc(bill.bill_no)} · ${esc(bill.patient_name || '')} · ${esc(bill.uhid || '')}`,
     size: 'lg',
     body: `
@@ -156,7 +157,7 @@ export async function collectBill(billId, after, { mode: preferMode = null, refe
         <span><strong>Send directly to the doctor</strong> — skip the vitals queue for this visit.
         <span class="block text-body-sm text-on-surface-variant">Leave unticked for the normal flow: vitals station first, then the doctor.</span></span></label>` : ''}
       <p class="text-body-sm text-on-surface-variant mt-2">Only money creates a receipt. Insurance, Aarogyasri, corporate and trust lines move the amount to that payer's receivable. Credit patients pay later: their bill is already an approved due, so take money when they pay. Free treatment is recorded at full value but is never counted as income collected. A due line must clear the whole remaining balance.</p>`,
-    footer: `<button class="btn-secondary" data-close>Cancel</button><button class="btn-primary" data-save>Save payment</button>`,
+    footer: `<button class="btn-secondary" data-close>${ip ? 'Leave as due — collect later' : 'Cancel'}</button><button class="btn-primary" data-save>${ip ? 'Save payment received' : 'Save payment'}</button>`,
     onMount(root, close) {
       // only what matters at this counter: does the patient owe anything on other bills?
       api.get(`/bills?patient_id=${bill.patient_id}`).then((d) => {
@@ -332,13 +333,14 @@ const packageOffer = (bill) => canDiscount() && !['IP', 'PHARM'].includes(bill.b
 
 /** What was billed, line by line, with the discounts — shown in the payment window. */
 function itemsBlock(bill) {
-  const items = (bill.items || []).filter((i) => !i.waiver_of || i.amount);
+  // daily bed / nursing lines show as one line with the number of days; a merged line takes the bill discount, not a line discount
+  const items = mergeLines((bill.items || []).filter((i) => !i.waiver_of || i.amount), bill.created_at);
   if (!items.length) return '';
   const allow = canDiscount() && bill.status !== 'cancelled';
   return `<div class="mb-3 rounded-lg border border-outline-variant overflow-hidden"><table class="tbl"><thead><tr><th>Item</th><th class="num">Qty</th><th class="num">Rate</th><th class="num">Discount</th><th class="num">Amount</th>${allow ? '<th></th>' : ''}</tr></thead><tbody>
-    ${items.map((i) => `<tr><td class="text-body-md">${esc(i.description)}</td><td class="num">${i.qty}</td><td class="num">${money(i.rate, 2)}</td>
+    ${items.map((i) => `<tr><td class="text-body-md">${esc(i.description)}${i.count > 1 ? `<span class="text-on-surface-variant">${esc(mergedNote(i))}</span><div class="text-label-sm text-on-surface-variant">${esc(mergedDate(i))}</div>` : ''}</td><td class="num">${i.qty}</td><td class="num">${money(i.rate, 2)}</td>
       <td class="num ${i.discount > 0 ? 'text-success' : 'text-on-surface-variant'}">${i.discount > 0 ? `−${money(i.discount, 2)}` : '—'}</td><td class="num font-semibold">${money(i.amount, 2)}</td>
-      ${allow ? `<td class="text-right">${i.amount > 0 && !i.waiver_of && !isPharmacyLine(i, bill) ? `<button type="button" class="btn-ghost btn-xs" data-line-disc="${i.id}">Discount</button>` : ''}</td>` : ''}</tr>`).join('')}
+      ${allow ? `<td class="text-right">${i.count === 1 && i.amount > 0 && !i.waiver_of && !isPharmacyLine(i, bill) ? `<button type="button" class="btn-ghost btn-xs" data-line-disc="${i.id}">Discount</button>` : ''}</td>` : ''}</tr>`).join('')}
     </tbody><tfoot><tr><td colspan="4" class="text-right text-on-surface-variant">Bill discount${bill.discount_reason ? ` — ${esc(bill.discount_reason)}` : ''}</td>
       <td class="num ${bill.discount > 0 ? 'text-success' : ''}">${bill.discount > 0 ? `−${money(bill.discount, 2)}` : '—'}</td>
       ${allow ? `<td class="text-right">${bill.bill_type !== 'PHARM' ? '<button type="button" class="btn-ghost btn-xs" data-bill-disc>Change</button>' : ''}</td>` : ''}</tr></tfoot></table></div>`;

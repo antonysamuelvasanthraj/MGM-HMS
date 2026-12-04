@@ -17,6 +17,7 @@ import {
  modeLabel, headCount,
 } from './_kit.js';
 import { openCollect, printReceipt } from './op-registration.js';
+import { collectBill } from '../collect.js';
 import { showBillingContext } from '../billing-context.js';
 
 let f = { date: '', type: 'all', status: 'all', q: '' };
@@ -374,7 +375,7 @@ export async function newBill(after, opd = false, {patientId=null,encounterId=nu
         <span class="text-body-lg"><span data-total-label>Total</span> <strong class="font-headline-md text-primary" data-t>₹0.00</strong></span>
       </div>
       <input type="checkbox" name="collect" checked hidden aria-hidden="true" tabindex="-1">
-      <p class="text-body-sm">Enter payment received now. Any unpaid balance is recorded as credit.</p>
+      <p class="text-body-sm" data-pay-note>Enter payment received now. Any unpaid balance is recorded as credit.</p>
       <div class="space-y-3 p-3 bg-surface-container-low rounded-xl border border-outline-variant" data-pay>
         <div class="flex items-center gap-4 border-b border-outline-variant pb-2">
           <span class="text-body-sm font-medium text-on-surface-variant">Payment Method:</span>
@@ -472,7 +473,10 @@ export async function newBill(after, opd = false, {patientId=null,encounterId=nu
       </div>
     </form>`,
     footer: `<button class="btn-secondary" data-close>Cancel</button><button class="btn-primary" data-save>Create bill</button>`,
-    onMount(root, close) {
+    onMount(modalRoot, close) {
+      // the pending-dues popup stacks over this window and detaches it from #modal-root for a moment,
+      // so every lookup is made inside this window's own dialog, not the shared modal root
+      const root = modalRoot.querySelector('[role="dialog"]') || modalRoot;
       const form = root.querySelector('[data-nb]');
       const billingContextOptions={editable:true,onLoaded:context=>{
         if(!picked)return;
@@ -579,6 +583,7 @@ export async function newBill(after, opd = false, {patientId=null,encounterId=nu
         root.querySelector('[data-total-label]').textContent=form.bill_type.value==='IP'?'New charges':'Total';
         if(activeAdmission&&form.bill_type.value==='IP'){form.encounter_id.value=activeAdmission.encounter_id;showBillingContext(root.querySelector('[data-billing-context]'),picked.id,activeAdmission.encounter_id,billingContextOptions);}
         root.querySelector('[data-save]').textContent=form.bill_type.value==='IP'?'Add charges to IP bill':'Create bill';
+        root.querySelector('[data-pay-note]').textContent=form.bill_type.value==='IP'?'After the charges are added, the payment window opens: record the money received now, or leave it as due on the IP bill.':'Enter payment received now. Any unpaid balance is recorded as credit.';
         packageDetail();
         if(form.bill_type.value==='IP'){form.collect.checked=false;form.collect.disabled=true;root.querySelector('[data-pay]').classList.add('hidden');}
         body.replaceChildren(); if (!pkg) total();
@@ -856,6 +861,8 @@ export async function newBill(after, opd = false, {patientId=null,encounterId=nu
           close();
           toast(`${b.bill_no} ${form.bill_type.value==='IP'?'updated':'created'} · ${money(b.total)}`, 'success');
           after();
+          // IP charges are mostly settled later: show the payment window so the desk records money received now or leaves it due
+          if(form.bill_type.value==='IP'&&(['self','credit'].includes(b.payer_type||'self')||b.patient_due>0))collectBill(b.id,after);
         } catch (e) { apiError(e, 'Could not create the bill'); busy(actionButton, false); }
       };
     },

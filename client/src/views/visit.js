@@ -11,6 +11,7 @@ import {
  modeLabel,printDocument,
 } from './_kit.js';
 import { openCollect, printReceipt } from './op-registration.js';
+import { mergeLines, mergedNote, mergedDate } from '../patient-print.js';
 import { openVitals } from './vitals-queue.js';
 import { openPayerChange, canChangePayer } from '../payer-change.js';
 import { openDiagnosticsBilling, receptionBillsTests } from '../reception-diagnostics.js';
@@ -129,9 +130,11 @@ function view(e) {
             body: e.bills.length ? `<div class="divide-y divide-outline-variant">
               ${e.bills.map((b) => `<div class="p-3">
                 <div class="flex items-center justify-between gap-2">
-                  <span class="font-data-mono text-body-sm">${esc(b.bill_no)}</span>${billStatus(b)}</div>
-                <ul class="mt-1.5 space-y-0.5">${b.items.map((i) => `<li class="flex justify-between text-body-md">
-                  <span class="truncate pr-2">${esc(i.description)}</span>
+                  <span><span class="font-data-mono text-body-sm">${esc(b.bill_no)}</span>
+                    <span class="block text-label-sm text-on-surface-variant">Billed ${fmtDateTime(b.created_at)}${(() => { const last = (b.items || []).reduce((m, i) => String(i.created_at || '') > m ? String(i.created_at) : m, ''); return last && last.slice(0, 16) !== String(b.created_at || '').slice(0, 16) ? ` · last charge ${fmtDateTime(last)}` : ''; })()}</span></span>${billStatus(b)}</div>
+                <ul class="mt-1.5 space-y-0.5">${mergeLines(b.items, b.created_at).map((i) => `<li class="flex justify-between gap-2 text-body-md">
+                  <span class="min-w-0 pr-2"><span class="block truncate">${esc(i.description)}${i.count > 1 || i.qty > 1 ? ` <span class="text-on-surface-variant">${esc(mergedNote(i) || ` × ${i.qty}`)}</span>` : ''}</span>
+                    <span class="block text-label-sm text-on-surface-variant">${esc(mergedDate(i))}${i.count === 1 && i.created_at ? ` · ${fmtTime(i.created_at)}` : ''}</span></span>
                   <span class="font-data-mono shrink-0">${money(i.amount)}</span></li>`).join('')}</ul>
                 <div class="flex justify-between mt-1.5 pt-1.5 border-t border-outline-variant text-body-md">
                   <span class="text-on-surface-variant">Total / paid / balance</span>
@@ -222,21 +225,21 @@ function wire(root, e, reload) {
     try{
       const bills=await Promise.all((e.bills||[]).filter(b=>b.status!=='cancelled').map(b=>api.get(`/bills/${b.id}`)));
       if(!bills.length){toast('No bills recorded for this visit','info');return;}
-      const {billSheet}=await import('../patient-print.js');
+      const {billSheet,mergeLines,mergedNote}=await import('../patient-print.js');
       const sum=key=>bills.reduce((total,bill)=>total+Number(bill[key]||0),0);
-      const combined={...bills[0],bill_no:`Statement ${e.encounter_no}`,bill_type:'OP',show_paid_column:true,
+      const combined={...bills[0],bill_no:`Statement ${e.encounter_no}`,bill_type:e.kind==='IP'?'IP':e.kind==='EMG'?'ER':'OP',show_paid_column:true,
         items:bills.flatMap(bill=>{
           const status=Number(bill.balance)>0.005?`${Number(bill.paid)>0?'Partially paid':'Pending'} — bill due ${money(bill.balance,2)}`:'';
           const paymentStatus=Number(bill.balance)>0.005?`${Number(bill.paid)>0?'Part paid':'Unpaid'}; bill paid ${money(bill.paid,2)}; due ${money(bill.balance,2)}`:Number(bill.free_treatment_value)>0?'Free treatment':Number(bill.paid)>0?'Paid':'Covered';
           const list=bill.items||[],weight=list.reduce((sum,item)=>sum+Math.max(0,Number(item.amount)||0),0);
           let remaining=Math.round(Math.max(0,Number(bill.paid)||0)*100);
           const positive=list.filter(item=>Number(item.amount)>0);let index=0;
-          return list.map(item=>{let cents=0;if(Number(item.amount)>0){index++;cents=index===positive.length?remaining:Math.min(remaining,Math.round(Math.max(0,Number(bill.paid)||0)*100*Number(item.amount)/weight));remaining-=cents;}const share=weight>0?Math.max(0,Number(item.amount))/weight:0;return {...item,print_paid:cents/100,print_due:Number(bill.balance)>0.005,print_free:Math.round(Number(bill.free_treatment_value||0)*share*100)/100,description:`${item.description} (${bill.bill_no})${status?' — '+status:''}`};});
+          return list.map(item=>{let cents=0;if(Number(item.amount)>0){index++;cents=index===positive.length?remaining:Math.min(remaining,Math.round(Math.max(0,Number(bill.paid)||0)*100*Number(item.amount)/weight));remaining-=cents;}const share=weight>0?Math.max(0,Number(item.amount))/weight:0;return {...item,print_paid:cents/100,print_due:Number(bill.balance)>0.005,print_free:Math.round(Number(bill.free_treatment_value||0)*share*100)/100,bill_no:bill.bill_no,created_at:item.created_at||bill.created_at,line_note:` (${bill.bill_no})${status?' — '+status:''}`};});
         }),
         payments:bills.flatMap(bill=>bill.payments||[]),
         gross:sum('gross'),discount:sum('discount'),tax:sum('tax'),total:sum('total'),paid:sum('paid'),balance:sum('balance'),
         free_treatment_value:sum('free_treatment_value'),covered_amount:sum('covered_amount')};
-      const review=`<section style="margin:18px 0;break-inside:avoid"><h2>Final settlement review — bill-wise</h2><p>Review these charges and payments before final settlement. Rate × quantity is the service charge; the Due column below shows the remaining bill balance.</p><table style="width:100%;border-collapse:collapse;font-size:11px"><thead><tr><th>Bill / services</th><th>Charges</th><th>Discount</th><th>Free</th><th>Covered</th><th>Received</th><th>Due</th></tr></thead><tbody>${bills.map(b=>`<tr><td>${esc(b.bill_no)}<br>${esc((b.items||[]).map(i=>i.description).join('; '))}</td><td>${money(b.gross,2)}</td><td>${money(b.discount,2)}</td><td>${money(b.free_treatment_value||0,2)}</td><td>${money(b.covered_amount||0,2)}</td><td>${money(b.paid,2)}</td><td><b>${money(b.balance,2)}</b></td></tr>`).join('')}</tbody><tfoot><tr><td><b>Total</b></td><td>${money(combined.gross,2)}</td><td>${money(combined.discount,2)}</td><td>${money(combined.free_treatment_value,2)}</td><td>${money(combined.covered_amount,2)}</td><td>${money(combined.paid,2)}</td><td><b>${money(combined.balance,2)}</b></td></tr></tfoot></table></section>`;
+      const review=`<section style="margin:18px 0;break-inside:avoid"><h2>Final settlement review — bill-wise</h2><p>Review these charges and payments before final settlement. Rate × quantity is the service charge; the Due column below shows the remaining bill balance.</p><table style="width:100%;border-collapse:collapse;font-size:11px"><thead><tr><th>Bill / services</th><th>Charges</th><th>Discount</th><th>Free</th><th>Covered</th><th>Received</th><th>Due</th></tr></thead><tbody>${bills.map(b=>`<tr><td>${esc(b.bill_no)}<br>${esc(mergeLines(b.items||[],b.created_at).map(i=>i.description+mergedNote(i,{range:true})).join('; '))}</td><td>${money(b.gross,2)}</td><td>${money(b.discount,2)}</td><td>${money(b.free_treatment_value||0,2)}</td><td>${money(b.covered_amount||0,2)}</td><td>${money(b.paid,2)}</td><td><b>${money(b.balance,2)}</b></td></tr>`).join('')}</tbody><tfoot><tr><td><b>Total</b></td><td>${money(combined.gross,2)}</td><td>${money(combined.discount,2)}</td><td>${money(combined.free_treatment_value,2)}</td><td>${money(combined.covered_amount,2)}</td><td>${money(combined.paid,2)}</td><td><b>${money(combined.balance,2)}</b></td></tr></tfoot></table></section>`;
       printDocument(`Consolidated bill — ${e.patient_name}`,`<h1>Consolidated bill — current visit</h1><p>Original bills: ${bills.map(b=>esc(b.bill_no)).join(', ')}</p>${billSheet(combined,{signature:false,grouped:true})}<div style="display:flex;justify-content:space-between;margin-top:30px"><span>Patient / attendant signature</span><span>Billing / authorised signatory</span></div>`,{paper:'A4'});
     }catch(error){apiError(error,'Could not prepare consolidated bills');}
   };

@@ -11,10 +11,38 @@ const headOf=(cat)=>(HEADS.find(([k])=>k===cat)||[null,'Other charges'])[1];
 /** Small bills print on half an A4 sheet (cut in two); bigger ones take the whole page. */
 export const billPaper = (lines) => (lines <= 3 ? 'A5 landscape' : 'A4');
 const wordsOf = (n) => { const o=['','One','Two','Three','Four','Five','Six','Seven','Eight','Nine','Ten','Eleven','Twelve','Thirteen','Fourteen','Fifteen','Sixteen','Seventeen','Eighteen','Nineteen'],t=['','','Twenty','Thirty','Forty','Fifty','Sixty','Seventy','Eighty','Ninety'],two=(x)=>x<20?o[x]:t[Math.floor(x/10)]+(x%10?' '+o[x%10]:''),three=(x)=>(x>=100?o[Math.floor(x/100)]+' Hundred'+(x%100?' and ':''):'')+(x%100?two(x%100):''),v=Math.round(Math.abs(+n||0)*100),r=Math.floor(v/100),p=v%100,parts=[[Math.floor(r/10000000),'Crore'],[Math.floor(r/100000)%100,'Lakh'],[Math.floor(r/1000)%100,'Thousand']].filter(([k])=>k).map(([k,u])=>two(k)+' '+u);if(r%1000)parts.push(three(r%1000));return `${parts.join(' ')||'Zero'}${p?` and ${two(p)} Paise`:''} only`; };
+/** Repeated lines (daily bed, nursing, hourly monitor, the same service twice) become one line:
+ *  quantity and amount summed, with the number of days and the date range. Waivers stay on their own line. */
+const DAY_SUFFIX=/\s+—\s+day\s+\d+\s*(\((\d{4}-\d{2}-\d{2})\))?.*$/i;
+export function mergeLines(items,fallbackStamp=''){
+ const out=new Map();
+ for(const raw of items||[]){
+  const i=raw.created_at||!fallbackStamp?raw:{...raw,created_at:fallbackStamp};   // older lines carry no time: use the bill's
+  const text=String(i.description||''),m=text.match(DAY_SUFFIX),base=text.replace(DAY_SUFFIX,'');
+  const day=(m&&m[2])||String(i.created_at||'').slice(0,10);
+  const key=[i.bill_no||'',i.category||'',base.toLowerCase(),Number(i.rate||0),Number(i.amount)<0?'-':'+',i.batch_id||'',i.visiting_doctor_id||''].join('|');
+  let g=out.get(key);
+  if(!g){g={...i,description:base,qty:0,amount:0,discount:0,print_paid:0,count:0,days:new Set(),from:day,to:day,daily:!!m};out.set(key,g);}
+  g.qty+=Number(i.qty||0);g.amount+=Number(i.amount||0);g.discount+=Number(i.discount||0);g.print_paid+=Number(i.print_paid||0);g.count++;
+  if(m)g.daily=true;
+  if(day){g.days.add(day);if(!g.from||day<g.from)g.from=day;if(!g.to||day>g.to)g.to=day;}
+  if(String(i.created_at||'')>String(g.created_at||''))g.created_at=i.created_at;
+ }
+ const r2=(n)=>Math.round(n*100)/100;
+ return [...out.values()].map(g=>({...g,qty:r2(g.qty),amount:r2(g.amount),discount:r2(g.discount),print_paid:r2(g.print_paid),dayCount:g.days.size}));
+}
+const dmy=(d)=>String(d||'').slice(0,10).split('-').reverse().join('-');
+/** " × 5 days" (with {range:true}: " × 5 days (01-12-2026 to 05-12-2026)") for merged daily lines; " × 3" for a service repeated on separate lines. */
+export function mergedNote(g,{range=false}={}){
+ if(!g.count||g.count<2)return '';
+ if(g.daily)return ` × ${g.count} day${g.count>1?'s':''}${range&&g.from&&g.to&&g.from!==g.to?` (${dmy(g.from)} to ${dmy(g.to)})`:''}`;
+ return ` × ${g.count}`;
+}
+export const mergedDate=(g)=>g.from&&g.to&&g.from!==g.to?`${dmy(g.from)} – ${dmy(g.to)}`:dmy(g.from||g.created_at);
 /** One bill laid out like the discharge bill: patient strip, services grouped by department, totals, amount in words. */
 export function billSheet(b,{signature=true,grouped=false}={}){
  const payments=b.payments||[];
- const items=(b.items||[]).filter(i=>Number(i.amount)!==0||!i.waiver_of);
+ const items=mergeLines((b.items||[]).filter(i=>Number(i.amount)!==0||!i.waiver_of),b.created_at);
  const groups=[...new Set(items.map(i=>headOf(i.category)))],small=!grouped&&items.length<=3,many=groups.length>1&&!small;
  const day=(v)=>esc(String(v||b.bill_date||'').slice(0,10).split('-').reverse().join('-'));
  const row=(l,v,st='')=>`<tr${st?` style="${st}"`:''}><td>${l}</td><td style="text-align:right">${v}</td></tr>`;
@@ -25,7 +53,7 @@ export function billSheet(b,{signature=true,grouped=false}={}){
   <h2>${esc(careLabels[b.bill_type]||'Bill')} — itemised bill</h2>
   <table style="width:100%;border-collapse:collapse"><thead><tr><th style="width:34px">S.No</th><th>Particulars</th><th>Date</th><th style="text-align:right">Qty</th><th style="text-align:right">Rate</th><th style="text-align:right">${b.show_paid_column?'Paid':'Charge'}</th></tr></thead><tbody>
   ${(small?[null]:groups).map(g=>{const rows=small?items:items.filter(i=>headOf(i.category)===g);const sub=rows.reduce((t,i)=>t+Number(b.show_paid_column?i.print_paid:i.amount),0);let n=0;
-    return `${many?`<tr><td colspan="6" style="background:#f1f4f8;font-weight:700">${esc(g)}</td></tr>`:''}${rows.map(i=>`<tr><td>${++n}</td><td>${esc(i.description)}</td><td>${day(i.created_at)}</td><td style="text-align:right">${i.qty}</td><td style="text-align:right">${money(i.rate,2)}</td><td style="text-align:right;${b.show_paid_column&&i.print_due?'font-weight:bold':''}">${b.show_paid_column&&i.print_free>0&&!i.print_paid?'− '+money(i.print_free,2):money(b.show_paid_column?i.print_paid:i.amount,2)}</td></tr>`).join('')}
+    return `${many?`<tr><td colspan="6" style="background:#f1f4f8;font-weight:700">${esc(g)}</td></tr>`:''}${rows.map(i=>`<tr><td>${++n}</td><td>${esc(i.description)}${esc(mergedNote(i))}${esc(i.line_note||'')}</td><td>${esc(mergedDate(i))}</td><td style="text-align:right">${i.qty}</td><td style="text-align:right">${money(i.rate,2)}</td><td style="text-align:right;${b.show_paid_column&&i.print_due?'font-weight:bold':''}">${b.show_paid_column&&i.print_free>0&&!i.print_paid?'− '+money(i.print_free,2):money(b.show_paid_column?i.print_paid:i.amount,2)}</td></tr>`).join('')}
       ${many?`<tr><td colspan="5" style="text-align:right;font-weight:600">${esc(g)} total</td><td style="text-align:right;font-weight:600">${money(sub,2)}</td></tr>`:''}`;}).join('')}
   </tbody></table>
   <table style="width:55%;margin-left:auto;border-collapse:collapse">
@@ -43,7 +71,7 @@ export async function printPatientPrescription(patientId,rxId){
 export async function printStay(id,includeClinical=false){
  const d=await api.get(`/ipd/admissions/${id}/print-pack`),a=d.admission;
  const visibleBills=d.bills.filter(b=>!(Number(b.total)===0 && b.items.length && b.items.every(i=>Number(i.amount)===0 && /^DEMO /i.test(i.description))));
- const items=visibleBills.flatMap(b=>b.items.filter(i=>Number(i.amount)!==0||!i.waiver_of).map(i=>({...i,bill_no:b.bill_no})));
+ const items=mergeLines(visibleBills.flatMap(b=>b.items.filter(i=>Number(i.amount)!==0||!i.waiver_of).map(i=>({...i,bill_no:b.bill_no,created_at:i.created_at||b.created_at}))));
  const gross=items.filter(i=>Number(i.amount)>0).reduce((t,i)=>t+Number(i.amount),0);
  const waived=-items.filter(i=>Number(i.amount)<0).reduce((t,i)=>t+Number(i.amount),0);
  const received=visibleBills.reduce((t,b)=>t+Number(b.paid||0),0);
@@ -62,7 +90,7 @@ export async function printStay(id,includeClinical=false){
   <h2>${a.discharged_at?'Final bill — complete stay':'Inpatient bill — stay to date'}</h2>
   <table style="width:100%;border-collapse:collapse"><thead><tr><th>Date</th><th>Particulars</th><th>Bill</th><th style="text-align:right">Qty</th><th style="text-align:right">Rate</th><th style="text-align:right">Amount</th></tr></thead><tbody>
   ${groups.map(g=>{const rows=items.filter(i=>headOf(i.category)===g);const sub=rows.reduce((t,i)=>t+Number(i.amount),0);
-    return `<tr><td colspan="6" style="background:#f1f4f8;font-weight:700">${esc(g)}</td></tr>${rows.map(i=>`<tr><td>${esc(String(i.created_at||'').slice(0,10).split('-').reverse().join('-'))}</td><td>${esc(i.description)}</td><td style="font-size:11px">${esc(i.bill_no)}</td><td style="text-align:right">${i.qty}</td><td style="text-align:right">${money(i.rate,2)}</td><td style="text-align:right">${money(i.amount,2)}</td></tr>`).join('')}
+    return `<tr><td colspan="6" style="background:#f1f4f8;font-weight:700">${esc(g)}</td></tr>${rows.map(i=>`<tr><td>${esc(mergedDate(i))}</td><td>${esc(i.description)}${esc(mergedNote(i))}</td><td style="font-size:11px">${esc(i.bill_no)}</td><td style="text-align:right">${i.qty}</td><td style="text-align:right">${money(i.rate,2)}</td><td style="text-align:right">${money(i.amount,2)}</td></tr>`).join('')}
       <tr><td colspan="5" style="text-align:right;font-weight:600">${esc(g)} total</td><td style="text-align:right;font-weight:600">${money(sub,2)}</td></tr>`;}).join('')}
   </tbody></table>
   <table style="width:55%;margin-left:auto;border-collapse:collapse">
