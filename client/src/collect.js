@@ -192,7 +192,8 @@ export async function collectBill(billId, after, { mode: preferMode = null, refe
         </div>
       </details>
       ${ip ? allItemsHTML : ''}`,
-    footer: `<span class="mr-auto text-body-md text-danger hidden max-w-[60%]" data-error-foot role="status"></span><button class="btn-secondary" data-close>${ip ? 'Leave as due — collect later' : 'Cancel'}</button><button class="btn-primary" data-save>${ip ? 'Save payment received' : 'Save payment'}</button>`,
+    // the reason sits beside the buttons, clear of the bottom-left messages
+    footer: `<span class="text-body-md text-danger hidden max-w-md text-right" data-error-foot role="status"></span><button class="btn-secondary" data-close>${ip ? 'Leave as due — collect later' : 'Cancel'}</button><button class="btn-primary" data-save>${ip ? 'Save payment received' : 'Save payment'}</button>`,
     onMount(root, close) {
       // only what matters at this counter: does the patient owe anything on other bills?
       // earlier dues: the rest of this bill (when only the new charges are being collected) and the patient's other bills.

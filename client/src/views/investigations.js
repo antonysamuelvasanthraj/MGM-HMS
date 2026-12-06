@@ -7,7 +7,7 @@
 import {
   page, eyebrow, liveChip, kpiRow, filterBar, wireFilters, live, mountPage, tableCard,
   api, qs, can, navigate, setting, esc, bind, toast, modal, confirmDialog, apiError, busy, priorityPill,
-  money, fmtDateTime, kpi, printDocument, headCount, todayISO, shiftDate, doctors,
+  money, fmtDateTime, fmtTime, kpi, printDocument, headCount, todayISO, shiftDate, doctors,
 } from './_kit.js';
 import { collectBill } from '../collect.js';
 import { receptionBillsTests, openDiagnosticsBilling } from '../reception-diagnostics.js';
@@ -119,12 +119,12 @@ function row(r) {
     <div class="absolute right-0 z-30 mt-1 w-64 rounded-lg border border-outline-variant bg-white shadow-lg py-1 text-body-md">${more}</div></details>`;
   return `<tr>
     <td><div class="font-semibold text-on-surface">${esc(r.label)}</div>
-      <div class="text-body-sm text-on-surface-variant font-data-mono">${esc(r.order_no)} · ${esc(fmtDateTime(r.ordered_at))}</div>
+      <div class="text-body-sm text-on-surface-variant font-data-mono">${esc(r.order_no)} · ${esc(String(r.ordered_at || '').slice(0, 10) === todayISO() ? fmtTime(r.ordered_at) : fmtDateTime(r.ordered_at))}</div>
       <div class="mt-0.5">${priorityPill(r.priority)} <span class="text-body-sm">${r.category === 'imaging' ? 'Imaging' : 'Lab'}</span>${r.duplicate_of ? ' <span class="pill-warning">Repeat</span>' : ''}</div></td>
-    <td><div class="font-semibold">${esc(r.patient_name)}</div><div class="text-body-sm font-data-mono">${esc(r.uhid)}</div>
+    <td style="min-width:150px"><div class="font-semibold">${esc(r.patient_name)}</div><div class="text-body-sm font-data-mono">${esc(r.uhid)}</div>
       <div class="text-body-sm">${KIND[r.encounter_kind] || r.encounter_kind} · ${esc(r.encounter_no)}</div></td>
     <td><div>${esc(r.source_label)}</div><div class="text-body-sm text-on-surface-variant">${esc(r.doctor_name || r.referred_by || '—')}</div></td>
-    <td>${r.order_dest === 'outsourced' ? `<span class="pill-info">Outside</span><div class="text-body-sm mt-0.5">${esc(r.provider_name || '')}</div>` : '<span class="text-body-md">In-house</span>'}</td>
+    <td>${r.order_dest === 'outsourced' ? `<span class="pill-info">Outside</span><div class="text-body-sm mt-0.5">${esc(r.provider_name || '')}</div>` : '<span class="text-body-md whitespace-nowrap">In-house</span>'}</td>
     <td>${tag(MONEY[r.money] || ['neutral', r.money])}${r.bill_balance > 0.5 && !['ip_ledger'].includes(r.money) ? `<div class="text-body-sm font-data-mono mt-0.5">${money(r.bill_balance)} due</div>` : ''}</td>
     <td>${tag(AUTH[r.auth_status] || ['neutral', r.auth_status])}</td>
     <td><div class="text-body-md">${esc(WORK[r.status] || r.status)}</div><div class="mt-0.5">${tag(RESULT[r.result_stage] || ['neutral', r.result_stage])}</div></td>
