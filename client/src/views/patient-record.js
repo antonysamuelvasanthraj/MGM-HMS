@@ -4,8 +4,10 @@ import { openNewPatient } from './op-registration.js';
 
 export async function mount(ctx) {
   const root = mountPage(ctx, layout());
-  patientPicker($('[data-record-picker]', root), (p) => { navigate(`/patient/${p.id}`); }, { placeholder: 'UHID, name or mobile — any patient, old or new', autofocus: true });
-  $('[data-new]', root)?.addEventListener('click', () => openNewPatient((p) => { toast(`${p.name} · ${p.uhid}`, 'success'); navigate(`/patient/${p.id}`); }));
+  const next = ctx.query?.visit ? '?visit=1' : '';   // job "Doctor visit (OP)": pick the patient and the visit form opens
+  patientPicker($('[data-record-picker]', root), (p) => { navigate(`/patient/${p.id}${next}`); }, { placeholder: 'UHID, name or mobile — any patient, old or new', autofocus: true });
+  $('[data-new]', root)?.addEventListener('click', () => openNewPatient((p) => { toast(`${p.name} · ${p.uhid}`, 'success'); navigate(`/patient/${p.id}${next}`); }));
+  if (ctx.query?.visit) $('[data-visit-hint]', root)?.classList.remove('hidden');
   if (ctx.query?.new && can('patient.create')) $('[data-new]', root)?.click();
   async function load() {
     const recent = await api.get('/patients?limit=12').catch(() => ({ rows: [] }));
@@ -24,6 +26,7 @@ function layout() {
   return page({
     eyebrow: `${eyebrow('Reception', 'folder_shared')} ${liveChip()}`,
     title: 'Patient Record',
+    meta: '<div class="hidden w-full rounded-lg border border-primary bg-primary/5 px-4 py-3 text-body-lg" data-visit-hint><b>Doctor visit (OP):</b> type the patient’s name, mobile or hospital number and pick them — the visit form opens. First time here? Click <b>New patient</b>.</div>',
     subtitle: 'Search any patient to see their visits, bills, documents and pharmacy orders in one place.',
     actions: can('patient.create') ? '<button class="btn-primary" data-new><span class="material-symbols-outlined text-[18px]">person_add</span> New patient</button>' : '',
     body: `${card({ title: 'Find a patient', body: '<div class="max-w-xl" data-record-picker></div><p class="text-body-sm text-on-surface-variant mt-2">Type at least two letters or digits. Pick the patient to open the record.</p>' })}

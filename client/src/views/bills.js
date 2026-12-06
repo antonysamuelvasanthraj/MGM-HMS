@@ -25,6 +25,7 @@ let cache = [];
 export async function mount(ctx) {
   f={date:todayISO(),type:'all',status:'all',q:''};
   if (['OP','IP','PHARM','LAB','IMAGING','PKG','ER'].includes(ctx.query.type)) f.type=ctx.query.type;
+  if (ctx.query.due) { f.date=''; f.status='outstanding'; }   // job "Collect pending payment": every unpaid bill, any date
   const root = mountPage(ctx, layout());
   let overview=false;
   if(ctx.query.type==='PHARM')root.querySelectorAll('[data-new],[data-op-procedure],[data-new-op],[data-new-ip],[data-bill-view="ip"],[data-bill-view="pharmacy"],a[href="/collections"]').forEach(button=>button.remove());

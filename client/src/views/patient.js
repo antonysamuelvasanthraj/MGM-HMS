@@ -79,6 +79,8 @@ export async function mount(ctx) {
   bind(root, 'click', '[data-print-rx]', (e,b)=>printPatientPrescription(id,+b.dataset.printRx));
   bind(root, 'click', '[data-print-stay]', (e,b)=>printStay(+b.dataset.printStay,false));
 
+  // arriving from the home-screen job "Doctor visit (OP)": the visit form opens as soon as the record has loaded
+  if (ctx.query?.visit) { let tries = 0; const t = setInterval(() => { const b = root.querySelector('[data-new-visit]'); if (b) { clearInterval(t); b.click(); } else if (++tries > 40) clearInterval(t); }, 150); }
   return live({ topics: [`patient:${id}`, 'patients'], events: ['patient.updated', 'encounter.created', 'admission.created', 'admission.updated', 'admission.discharged', 'payment.received', 'consultation.saved', 'lab.verified'], load });
 }
 

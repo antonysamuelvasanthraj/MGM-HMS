@@ -95,6 +95,7 @@ export async function mount(ctx) {
     } catch (err) { apiError(err); busy(b, false); }
   });
   bind(root, 'click', '[data-paper]', () => openDiagnosticsBilling(() => load()));
+  if (ctx.query.paper && root.querySelector('[data-paper]')) openDiagnosticsBilling(() => load());   // "Lab / scan tests" job on the home screen opens the slip form directly
   return live({ topics: ['billing', 'lab', 'imaging', 'clinical'], events: ['orders.created', 'order.updated', 'payment.received', 'bill.created', 'bill.authorized', 'claim.updated'], load });
 }
 

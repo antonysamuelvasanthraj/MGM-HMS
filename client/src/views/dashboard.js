@@ -233,7 +233,50 @@ function roleIntro(d) {
     quality: ['Quality workspace', 'Incidents, overdue actions and sensitive changes', [['quality.view', '/quality', 'Quality register'], ['audit.view', '/audit', 'Audit trail']]],
   };
   const [title, subtitle, actions] = configs[d.view];
-  return `<div class="dashboard-intro"><div><h2>${title}</h2><p>${subtitle}</p></div><div class="flex flex-wrap gap-2">${actions.filter(([permission, route]) => can(permission) && !(route === '/doctor-queue' && typeof paperDoctors === 'function' && paperDoctors())).map(([, route, label]) => go(route, label)).join('')}</div></div>`;
+  const intro = `<div class="dashboard-intro"><div><h2>${title}</h2><p>${subtitle}</p></div><div class="flex flex-wrap gap-2">${actions.filter(([permission, route]) => can(permission) && !(route === '/doctor-queue' && typeof paperDoctors === 'function' && paperDoctors())).map(([, route, label]) => go(route, label)).join('')}</div></div>`;
+  return intro + taskPanel(d.view);
+}
+
+/* ------------------------------------------------------------ everyday jobs, one click each
+ * Desk staff think in jobs ("a patient came for tests"), not in screens. Each button opens the exact form for that job. */
+const JOBS = {
+  reception: [
+    ['person_add', 'New patient', 'First time here — create the hospital number', '/patient-record?new=1', () => can('patient.create')],
+    ['stethoscope', 'Doctor visit (OP)', 'Pick the patient, choose the doctor, take the fee', '/patient-record?visit=1', () => can('op.register')],
+    ['science', 'Lab / scan tests', 'Bill the tests written on the doctor slip', '/investigations?paper=1', () => can('billing.create')],
+    ['healing', 'Procedure / other charge', 'Dressing, injection, ECG and other OP charges', '/bills?new=proc', () => can('billing.create') || can('op.collect')],
+    ['payments', 'Collect pending payment', 'Every unpaid bill — click Collect on the row', '/bills?due=1', () => can('op.collect') || can('payment.collect')],
+    ['bed', 'Admit a patient (IP)', 'Choose the bed and start the in-patient bill', '/bills?new=ip', () => can('ipd.admit')],
+    ['logout', 'IP bill and discharge', 'Final bill, settle and send the patient home', '/discharge', () => can('ipd.view') || can('ipd.discharge')],
+    ['print', 'Reprint bill / receipt', 'Find any bill or receipt and print it again', '/billing-desk?desk=reception&tab=receipts', () => can('payment.view') || can('billing.view')],
+    ['search', 'Find a patient', 'Visits, bills, reports and admissions in one place', '/patient-record', () => can('patient.view') || can('patient.create')],
+    ['point_of_sale', 'Close my counter', 'Count the cash and hand over at shift end', '/day-report', () => can('payment.collect') || can('op.collect')],
+  ],
+  pharmacy: [
+    ['shopping_cart', 'Sell medicines', 'Pick the patient, add medicines, take payment', '/billing-desk?desk=pharmacy', () => can('pharmacy.dispense')],
+    ['local_shipping', 'Receive stock (GRN)', 'Enter the supplier invoice into Central store', '/grn', () => can('inventory.write') || can('inventory.view')],
+    ['swap_horiz', 'Move stock to a counter', 'Central to OP, IP, ward or theatre', '/stock-transfers', () => can('inventory.write') || can('inventory.view')],
+    ['assignment_return', 'Returns', 'Patient returns and returns to the supplier', '/returns', () => can('pharmacy.dispense') || can('inventory.write')],
+    ['inventory_2', 'Check stock and expiry', 'Every medicine by store, batch and expiry', '/stock', () => can('inventory.view')],
+    ['list_alt', 'Ward requests', 'Medicines the wards have asked for', '/indents', () => can('inventory.view')],
+    ['print', 'Reprint a pharmacy bill', 'Find a completed sale and print it again', '/bills?type=PHARM', () => can('billing.view')],
+    ['point_of_sale', 'Close my counter', 'Today’s sales, cash and hand-over', '/day-report?desk=pharmacy', () => can('pharmacy.dispense')],
+  ],
+  insurance: [
+    ['add_moderator', 'New insurance / scheme case', 'Start a case for an insured, Aarogyasri or corporate patient', '/insurance', () => can('insurance.view')],
+    ['fact_check', 'Requests waiting for me', 'Payer changes, free and due approvals', '/approvals', () => can('insurance.view') || can('approval.view')],
+    ['handshake', 'Payers and agreed rates', 'Insurers, TPAs, corporates and their tariffs', '/payers', () => can('insurance.view')],
+    ['inventory', 'Packages', 'Fixed-price packages and what they include', '/packages', () => can('insurance.view') || can('billing.view')],
+    ['receipt_long', 'Patient bills', 'Open a bill to see what the payer and the patient owe', '/bills', () => can('billing.view')],
+  ],
+};
+function taskPanel(view) {
+  const jobs = (JOBS[view] || []).filter((j) => { try { return j[4](); } catch { return false; } });
+  if (!jobs.length) return '';
+  return `<div class="card p-4 print:hidden" data-jobs><div class="flex items-baseline flex-wrap gap-x-3 gap-y-1 mb-3"><h2 class="text-title-lg font-semibold text-on-surface">What do you want to do?</h2><p class="text-body-md text-on-surface-variant">Click the job — the right form opens.</p></div>
+    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-2.5">${jobs.map(([icon, label, hint, route], i) => `<button type="button" data-go="${route}" class="text-left rounded-lg border ${i === 0 ? 'border-primary bg-primary/5' : 'border-outline-variant bg-white'} hover:bg-surface-container-low hover:border-primary px-3 py-3 flex items-start gap-3 transition-colors">
+      <span class="material-symbols-outlined text-[26px] text-primary shrink-0" aria-hidden="true">${icon}</span>
+      <span class="min-w-0"><span class="block text-body-lg font-semibold text-on-surface">${esc(label)}</span><span class="block text-body-sm text-on-surface-variant">${esc(hint)}</span></span></button>`).join('')}</div></div>`;
 }
 
 const tiles = (list, cols = 4) => `<div class="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-${cols} gap-3">${list.map(kpi).join('')}</div>`;
