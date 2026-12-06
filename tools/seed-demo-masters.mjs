@@ -141,7 +141,7 @@ tx(() => {
     ['USG-ABD', 'Ultrasound Abdomen', 1200, 60], ['USG-PEL', 'Ultrasound Pelvis', 1000, 60], ['USG-OBS', 'Obstetric Scan', 1200, 60], ['USG-NT', 'NT Scan (11–14 weeks)', 1800, 60],
     ['USG-ANOM', 'Anomaly Scan (18–22 weeks)', 2500, 90], ['USG-GROW', 'Growth Scan', 1500, 60], ['USG-DOP', 'Doppler Study', 2000, 60],
     ['CT-BRAIN', 'CT Brain (plain)', 2500, 120], ['CT-CHEST', 'CT Chest (HRCT)', 4000, 120], ['CT-ABD', 'CT Abdomen (contrast)', 6000, 180],
-    ['MRI-BRAIN', 'MRI Brain', 7000, 240], ['MRI-SPINE', 'MRI Spine (LS)', 7500, 240], ['ECG', 'ECG 12 Lead', 250, 15], ['ECHO', '2D Echocardiography', 2000, 60]];
+    ['ECG', 'ECG 12 Lead', 250, 15], ['ECHO', '2D Echocardiography', 2000, 60]];
   for (const [code, name, price, tat] of IMG) svc(`IMG-${code}`, { name, category: 'imaging', department_id: dept(code === 'ECG' || code === 'ECHO' ? 'CARD' : 'RAD'), price, tat_minutes: tat, billing_unit: 'once', report_format: 'Technique · Findings · Impression · Advice' });
   const IMG_TPL = {
     'X-Ray Chest PA': 'Technique: PA erect view, adequate inspiration.\nFindings:\n- Trachea central. Mediastinum normal.\n- Both lung fields clear. No consolidation / effusion.\n- Cardiac size within normal limits (CTR < 0.5).\n- Costophrenic angles clear. Bony thorax normal.\nImpression: No significant abnormality detected.',
@@ -158,8 +158,6 @@ tx(() => {
     'CT Brain': 'Technique: Non-contrast axial sections.\nFindings:\n- No intra / extra-axial haemorrhage. No infarct.\n- Ventricles and sulci normal for age. Midline structures central.\n- Calvarium intact.\nImpression: Normal non-contrast CT brain.',
     'CT Chest': 'Technique: HRCT thin sections.\nFindings: Lung parenchyma: [ ]. Airways: [ ]. Mediastinum: [ ]. Pleura: [ ].\nCT severity score (if applicable): __ / 25.\nImpression: [ ]',
     'CT Abdomen': 'Technique: Contrast-enhanced axial sections.\nFindings: Liver, GB, pancreas, spleen, kidneys, bowel, peritoneum: [ ].\nImpression: [ ]',
-    'MRI Brain': 'Sequences: T1, T2, FLAIR, DWI, GRE.\nFindings: Brain parenchyma [ ]. No restricted diffusion. Ventricles [ ].\nImpression: [ ]',
-    'MRI Spine': 'Sequences: T1, T2 sagittal & axial.\nFindings: Alignment [ ]. Discs L1–S1: [ ]. Cord / conus: [ ]. Neural foramina: [ ].\nImpression: [ ]',
     'ECG 12 Lead': 'Rate: __ /min. Rhythm: sinus.\nAxis: normal. PR __ ms, QRS __ ms, QTc __ ms.\nST-T: no acute changes.\nImpression: Normal ECG.',
     '2D Echocardiography': 'Chambers: normal dimensions. LV function: normal, LVEF __ %.\nValves: no significant regurgitation / stenosis.\nNo RWMA. No pericardial effusion. IVC normal.\nImpression: Normal 2D echo study.',
   };

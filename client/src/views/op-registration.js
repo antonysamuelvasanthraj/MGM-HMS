@@ -384,7 +384,7 @@ function wireForm(root, appointmentId = null, after = null) {
       appointmentId = null;
       const chosen = { mode: mode === 'card' ? 'debit_card' : mode, reference: form.reference.value.trim() };
       const e2 = r.encounter;
-      toast(r.approval_pending ? `Free visit sent for approval — the fee stays open until it is approved` : `Token ${e2.token_no} · ${e2.doctor_name}`, 'success', {
+      toast(r.approval_pending ? `Free visit sent for approval — the fee stays open until it is approved` : `${tokenWord()} ${e2.token_no} · ${e2.doctor_name}`, 'success', {
         title: `${e2.patient_name} registered${r.approval_pending ? ` · token ${e2.token_no}` : ''}`,
         action: { label: 'Open visit', run: () => navigate(`/visit/${e2.id}`) },
       });
@@ -392,9 +392,14 @@ function wireForm(root, appointmentId = null, after = null) {
       if (after) { root.replaceChildren(); await after(); }
       $('[data-pp-input]', root)?.focus();
       // after the fee is taken the slip must show it paid: read the visit again, not the pre-payment copy
+      // one finish window: the payment-saved window carries the visit slip (number, doctor, print) instead of a second window behind it
       if (payMode === 'pay' && r.bill?.balance > 0) collectBill(r.bill.id, async () => {
-        try { const v = await api.get(`/encounters/${e2.id}`); showSlip({ ...r, encounter: { ...e2, ...v }, bill: v.bills?.find((b) => b.id === r.bill.id) || r.bill }); }
-        catch { showSlip(r); }
+        let done = r;
+        try { const v = await api.get(`/encounters/${e2.id}`); done = { ...r, encounter: { ...e2, ...v }, bill: v.bills?.find((b) => b.id === r.bill.id) || r.bill }; }
+        catch { /* show the slip with what registration returned */ }
+        return { paidWindow: { title: `${tokenWord()} ${done.encounter.token_no} — ${done.encounter.patient_name}`, html: slipBody(done), actions: [
+          { label: 'Print visit slip', run: () => printToken(done.encounter, done.bill) },
+          { label: 'Open visit', close: true, run: () => navigate(`/visit/${e2.id}`) }] } };
       }, chosen);
       else showSlip(r);
     } catch (err) { apiError(err, 'Registration failed'); }
@@ -402,13 +407,31 @@ function wireForm(root, appointmentId = null, after = null) {
   };
 }
 
+/** Paper mode: the doctor works on paper, so the number is a visit number on a slip, not a token on a display. */
+const manualDoctor = () => setting('workflow_doctor', 'portal') === 'manual';
+const tokenWord = () => (manualDoctor() ? 'Visit no.' : 'Token');
+
 function showSlip(r) {
   const e = r.encounter;
   modal({
-    title: `Token ${e.token_no} — ${e.patient_name}`,
+    title: `${tokenWord()} ${e.token_no} — ${e.patient_name}`,
     subtitle: `${esc(e.encounter_no)} · ${esc(e.doctor_name || '')}`,
     size: 'sm',
-    body: `<div class="text-center py-3">
+    body: slipBody(r),
+    footer: `<button class="btn-secondary" data-close>Close</button>
+      <button class="btn-secondary" data-print>Print slip</button>
+      <button class="btn-primary" data-goto>Open visit</button>`,
+    onMount(rootEl, close) {
+      rootEl.querySelector('[data-goto]').onclick = () => { close(); navigate(`/visit/${e.id}`); };
+      rootEl.querySelector('[data-print]').onclick = () => printToken(e, r.bill);
+    },
+  });
+}
+
+/** The visit summary: shown alone when no fee is taken now, or inside the payment-saved window. */
+function slipBody(r) {
+  const e = r.encounter;
+  return `<div class="text-center py-3">
         <div class="font-display-lg text-[56px] leading-none text-primary font-bold tnum">${e.token_no}</div>
         <div class="font-label-md text-label-md uppercase tracking-widest text-on-surface-variant mt-1">${setting('workflow_doctor','portal')==='manual'?'Visit number':'Token number'}</div>
       </div>
@@ -421,19 +444,13 @@ function showSlip(r) {
         ${r.bill ? `<dt class="text-on-surface-variant">Bill</dt><dd class="font-data-mono">${esc(r.bill.bill_no)} · ${money(r.bill.total)}</dd>` : ''}
       </dl>
       <p class="mt-3 text-body-md text-on-surface-variant">
-        ${setting('workflow_doctor','portal')==='manual' ? 'Collect only the patient share shown on the bill, then send the patient with the paper visit slip. The doctor records vitals and treatment on paper; mark the visit Seen afterwards.' : e.payment_status === 'pending'
+        ${setting('workflow_doctor','portal')==='manual' ? (e.payment_status === 'pending'
+          ? 'The fee is still to be collected — take only the patient share shown on the bill. Then send the patient to the doctor with the visit slip.'
+          : 'Send the patient to the doctor with the visit slip. The doctor writes the vitals and treatment on paper; mark the visit Seen afterwards.') : e.payment_status === 'pending'
           ? (['insurance', 'aarogyasri', 'corporate', 'trust'].includes(e.payer_type)
             ? 'Payer approval is pending. The insurance team confirms coverage and any patient co-pay; the collection desk collects only the patient share. Record vitals and check visit readiness.'
             : 'Send the patient to the collection desk; check payment approval and record vitals before calling the token.')
-          : setting('workflow_doctor', 'portal') === 'manual' ? 'Send the patient to the doctor with the slip. The doctor writes the prescription on paper; mark the visit Seen afterwards.' : 'Send the patient to the vitals station.'}</p>`,
-    footer: `<button class="btn-secondary" data-close>Close</button>
-      <button class="btn-secondary" data-print>Print slip</button>
-      <button class="btn-primary" data-goto>Open visit</button>`,
-    onMount(rootEl, close) {
-      rootEl.querySelector('[data-goto]').onclick = () => { close(); navigate(`/visit/${e.id}`); };
-      rootEl.querySelector('[data-print]').onclick = () => printToken(e, r.bill);
-    },
-  });
+          : setting('workflow_doctor', 'portal') === 'manual' ? 'Send the patient to the doctor with the slip. The doctor writes the prescription on paper; mark the visit Seen afterwards.' : 'Send the patient to the vitals station.'}</p>`;
 }
 
 function printToken(e, bill) {
@@ -441,7 +458,7 @@ function printToken(e, bill) {
     <div style="font-weight:700;font-size:16px">${esc(setting('hospital_name', 'Hospital'))}</div>
     <div style="font-size:11px;color:#526176">${esc(setting('campus', ''))}</div>
     <hr style="margin:10px 0;border:0;border-top:1px dashed #D8DFE8">
-    <div style="font-size:11px;letter-spacing:.1em;color:#526176">OP TOKEN</div>
+    <div style="font-size:11px;letter-spacing:.1em;color:#526176">${manualDoctor() ? 'OP VISIT SLIP · VISIT NO.' : 'OP TOKEN'}</div>
     <div style="font-size:56px;font-weight:800;color:#881D2C;line-height:1">${e.token_no}</div>
     <div style="margin-top:10px;text-align:left;font-size:12px">
       <div><b>${esc(e.patient_name)}</b> · ${e.age_years ?? ''}y ${esc(e.gender || '')}</div>
@@ -451,10 +468,10 @@ function printToken(e, bill) {
       ${bill ? `<div>Bill ${esc(bill.bill_no)} · ₹${bill.total} · ${bill.status}</div>` : ''}
     </div>
     <hr style="margin:10px 0;border:0;border-top:1px dashed #D8DFE8">
-    <div style="font-size:10px;color:#526176">Please wait for your token to be displayed.</div>
+    <div style="font-size:10px;color:#526176">${manualDoctor() ? 'Please give this slip to the doctor. Visit numbers are seen in order.' : 'Please wait for your token to be displayed.'}</div>
   </div>`;
   const w = window.open('', '_blank', 'width=400,height=600');
-  w.document.write(`<html><head><title>Token ${e.token_no}</title><style>body{font-family:Inter,Segoe UI,sans-serif;padding:16px}</style></head><body>${html}</body></html>`);
+  w.document.write(`<html><head><title>${tokenWord()} ${e.token_no}</title><style>body{font-family:Inter,Segoe UI,sans-serif;padding:16px}</style></head><body>${html}</body></html>`);
   w.document.close();
   w.onload = () => setTimeout(() => { w.focus(); w.print(); }, 250);
 }
@@ -507,6 +524,8 @@ export function openNewPatient(onCreated, prefill = {}) {
       wirePayerFields(rootEl);
       wireReferrals(rootEl);
       const form = rootEl.querySelector('[data-np]');
+      // the title usually tells the gender: fill it in (the desk can still change it)
+      form.elements.title.addEventListener('change', () => { const g = { 'Mr.': 'Male', Master: 'Male', 'Mrs.': 'Female', 'Ms.': 'Female' }[form.elements.title.value]; if (g) form.elements.gender.value = g; });
       // a date of birth fills the age (years and, for infants, months)
       form.dob.addEventListener('change', () => {
         if (!form.dob.value) return;

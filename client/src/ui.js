@@ -340,6 +340,8 @@ export function modal({ title, subtitle, body, footer, size = 'md', onMount, dis
   }
   const root = $('#modal-root');
   const previous = stack ? [...root.childNodes] : [];
+  // a window opened on top of another window, or while the cursor was in a box on the page, gives the cursor back when it closes
+  const returnTo = previous.length || document.activeElement?.matches?.('input,select,textarea') ? document.activeElement : null;
   const previousToken = root.dataset.modalToken;
   const token = uid(); root.dataset.modalToken = token;
   const widths = { sm: 'max-w-md', md: 'max-w-2xl', lg: 'max-w-4xl', xl: 'max-w-6xl', full: 'max-w-[92vw]' };
@@ -361,7 +363,7 @@ export function modal({ title, subtitle, body, footer, size = 'md', onMount, dis
       </div>
     </div>`;
   root.classList.remove('hidden');
-  const close = () => { if(root.dataset.modalToken !== token)return; root.replaceChildren(...previous); root.classList.toggle('hidden', !previous.length); root.dataset.modalToken = previousToken || ''; document.removeEventListener('keydown', onKey); };
+  const close = () => { if(root.dataset.modalToken !== token)return; root.replaceChildren(...previous); root.classList.toggle('hidden', !previous.length); root.dataset.modalToken = previousToken || ''; document.removeEventListener('keydown', onKey); if (returnTo && returnTo !== document.body && returnTo.isConnected) returnTo.focus?.({ preventScroll: true }); };
   const onKey = (e) => { if (e.key === 'Escape' && dismissable && root.dataset.modalToken === token) close(); };
   document.addEventListener('keydown', onKey);
   if (dismissable) $$('[data-close]', root).forEach((b) => (b.onclick = close));

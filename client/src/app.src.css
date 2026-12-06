@@ -610,3 +610,6 @@ html[data-theme="calm"] #topbar #user-initials { background: rgb(var(--c-accent)
 .bed-state-reserved { background-color:#fef3c7; border-color:#d97706; color:#92400e; }
 .bed-state-cleaning { background-color:#ede9fe; border-color:#7c3aed; color:#5b21b6; }
 .bed-state-blocked { background-color:#e2e8f0; border-color:#64748b; color:#334155; }
+
+/* The row Enter will choose in a search list (patient box, test finder): keyboard and barcode-scanner use. */
+.pp-active { background: rgb(var(--c-primary) / .09); box-shadow: inset 3px 0 0 var(--brand); }

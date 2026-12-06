@@ -50,7 +50,7 @@ export async function openDiagnosticsBilling(after, { patient = null, encounterI
           ${doctors.map((d) => `<option value="${d.id}" ${String(d.id) === String(doctorId || '') ? 'selected' : ''}>${esc(d.name)}${d.dept_name ? ` — ${esc(d.dept_name)}` : ''}</option>`).join('')}</select></div>
         <div><label class="field-label">Or outside doctor / referral</label><input class="field" data-dx-ref placeholder="e.g. Dr. K. Rao, City Clinic"></div>
       </div>
-      <div><label class="field-label">Find test *</label><input class="field" data-dx-q placeholder="Type test or scan name / code" autocomplete="off">
+      <div><label class="field-label">Find test * <span class="font-normal text-on-surface-variant normal-case tracking-normal">— type, press Enter to add, type the next one</span></label><input class="field" data-dx-q placeholder="Type test or scan name / code" autocomplete="off">
         <div class="mt-1 max-h-48 overflow-y-auto rounded border border-outline-variant hidden" data-dx-list></div></div>
       <div data-dx-chosen class="space-y-1"></div>
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -64,25 +64,43 @@ export async function openDiagnosticsBilling(after, { patient = null, encounterI
     footer: `<button class="btn-secondary" data-close>Cancel</button><button class="btn-primary" data-dx-save>${department ? 'Send tests &amp; bill to reception' : 'Create bill &amp; collect'}</button>`,
     onMount(root, close) {
       const q = (s) => root.querySelector(s);
-      if (!picked) patientPicker(q('[data-dx-patient]'), (p) => { picked = p; }, { autofocus: true });
+      // the cursor follows the work: patient first, then straight to the test box
+      if (!picked) patientPicker(q('[data-dx-patient]'), (p) => { picked = p; setTimeout(() => q('[data-dx-q]')?.focus(), 80); }, { autofocus: true });
+      else setTimeout(() => q('[data-dx-q]')?.focus(), 80);
       const paint = () => {
         q('[data-dx-chosen]').innerHTML = (pkg ? `<div class="flex items-center justify-between rounded border border-primary/40 bg-primary/5 px-3 py-1.5">
           <span><b>${esc(pkg.name)}</b> <span class="text-body-sm text-on-surface-variant">Package · ${fromPkg.size} tests at the package price</span></span>
           <span class="flex items-center gap-2"><span class="font-data-mono">${money(pkg.price)}</span><button type="button" class="btn-ghost btn-xs" data-dx-delpkg aria-label="Remove the package">✕</button></span></div>` : '')
           + [...chosen.values()].map((s) => `<div class="flex items-center justify-between rounded border border-outline-variant px-3 py-1.5${fromPkg.has(s.id) ? ' ml-4 opacity-80' : ''}">
           <span>${esc(s.name)} <span class="text-body-sm text-on-surface-variant">${s.category === 'imaging' ? 'Imaging' : 'Lab'} · ${esc(s.code)}</span></span>
-          <span class="flex items-center gap-2">${fromPkg.has(s.id) ? '<span class="text-body-sm text-on-surface-variant">in package</span>' : `<span class="font-data-mono">${money(s.price)}</span><button type="button" class="btn-ghost btn-xs" data-dx-del="${s.id}" aria-label="Remove ${esc(s.name)}">✕</button>`}</span></div>`).join('')
+          <span class="flex items-center gap-2">${fromPkg.has(s.id) ? '<span class="text-body-sm text-on-surface-variant">in package</span>' : `${+s.price > 0 ? '' : '<span class="pill-warning">Rate not set</span>'}<span class="font-data-mono">${money(s.price)}</span><button type="button" class="btn-ghost btn-xs" data-dx-del="${s.id}" aria-label="Remove ${esc(s.name)}">✕</button>`}</span></div>`).join('')
           || '<p class="text-body-sm text-on-surface-variant">No tests added yet.</p>';
+        const unpriced = [...chosen.values()].filter((s) => !fromPkg.has(s.id) && !(+s.price > 0));
+        if (unpriced.length) q('[data-dx-chosen]').insertAdjacentHTML('beforeend', `<p class="rounded border border-warning/40 bg-warning-bg px-3 py-2 text-body-sm text-warning" data-dx-norate><b>${unpriced.length} test(s) have no rate</b> and will be billed at ₹0: ${esc(unpriced.map((s) => s.name).join(', '))}. Ask the administrator to set the rate in Fees &amp; Tariffs, or remove the test.</p>`);
         q('[data-dx-total]').textContent = money((pkg ? +pkg.price : 0) + [...chosen.values()].filter((s) => !fromPkg.has(s.id)).reduce((t, s) => t + (+s.price || 0), 0));
       };
       paint();
       const list = q('[data-dx-list]');
+      // keyboard use: ↑ ↓ move the highlight, Enter adds the highlighted test and the box is ready for the next one
+      let at = -1;
+      const opts = () => [...list.querySelectorAll('[data-dx-add],[data-dx-pkg]')];
+      const mark = (i) => { const rows = opts(); at = rows.length ? Math.max(0, Math.min(i, rows.length - 1)) : -1; rows.forEach((b, n) => { b.classList.toggle('pp-active', n === at); b.setAttribute('aria-selected', String(n === at)); if (n === at) b.scrollIntoView({ block: 'nearest' }); }); };
+      q('[data-dx-q]').addEventListener('keydown', (e) => {
+        if (list.classList.contains('hidden') || !opts().length) { if (e.key === 'Enter') e.preventDefault(); return; }
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); mark(at + (e.key === 'ArrowDown' ? 1 : -1)); }
+        else if (e.key === 'Enter') { e.preventDefault(); (opts()[at] || opts()[0]).click(); }
+        else if (e.key === 'Escape') { e.stopPropagation(); list.classList.add('hidden'); }
+      });
       q('[data-dx-q]').addEventListener('input', (e) => {
         const term = e.target.value.trim().toLowerCase();
-        const hits = term.length < 2 ? [] : tests.filter((s) => `${s.name} ${s.code}`.toLowerCase().includes(term) && !chosen.has(s.id)).slice(0, 12);
+        // tests that have a rate come first; within each group a name that starts with the typed text leads
+        const rank = (s) => (+s.price > 0 ? 0 : 2) + (s.name.toLowerCase().startsWith(term) || String(s.code || '').toLowerCase() === term ? 0 : 1);
+        const hits = term.length < 2 ? [] : tests.filter((s) => `${s.name} ${s.code}`.toLowerCase().includes(term) && !chosen.has(s.id)).sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name)).slice(0, 12);
         const pkgHits = term.length < 2 || pkg ? [] : packages.filter((x) => `${x.name} ${x.code} package`.toLowerCase().includes(term)).slice(0, 5);
         list.classList.toggle('hidden', !hits.length && !pkgHits.length);
-        list.innerHTML = pkgHits.map((x) => `<button type="button" class="w-full text-left px-3 py-1.5 hover:bg-surface-container flex justify-between" data-dx-pkg="${x.id}"><span><b>${esc(x.name)}</b> <span class="text-body-sm text-on-surface-variant">Package · ${x.item_count} tests</span></span><span class="font-data-mono">${money(x.price)}</span></button>`).join('') + hits.map((s) => `<button type="button" class="w-full text-left px-3 py-1.5 hover:bg-surface-container flex justify-between" data-dx-add="${s.id}"><span>${esc(s.name)} <span class="text-body-sm text-on-surface-variant">${esc(s.code)}</span></span><span class="font-data-mono">${money(s.price)}</span></button>`).join('');
+        list.innerHTML = pkgHits.map((x) => `<button type="button" class="w-full text-left px-3 py-1.5 hover:bg-surface-container flex justify-between" data-dx-pkg="${x.id}"><span><b>${esc(x.name)}</b> <span class="text-body-sm text-on-surface-variant">Package · ${x.item_count} tests</span></span><span class="font-data-mono">${money(x.price)}</span></button>`).join('') + hits.map((s) => `<button type="button" class="w-full text-left px-3 py-1.5 hover:bg-surface-container flex justify-between gap-2" data-dx-add="${s.id}"><span>${esc(s.name)} <span class="text-body-sm text-on-surface-variant">${s.category === 'imaging' ? 'Scan' : 'Lab'} · ${esc(s.code)}</span></span>${+s.price > 0 ? `<span class="font-data-mono">${money(s.price)}</span>` : '<span class="pill-warning shrink-0">Rate not set</span>'}</button>`).join('')
+          + (hits.length || pkgHits.length ? '<div class="px-3 py-1 text-label-sm text-on-surface-variant bg-surface-container-low">↑ ↓ to move · Enter to add · or click</div>' : '');
+        mark(0);
       });
       list.addEventListener('click', async (e) => {
         const pb = e.target.closest('[data-dx-pkg]');
@@ -122,7 +140,10 @@ export async function openDiagnosticsBilling(after, { patient = null, encounterI
           }
           close();
           if (department) { toast(`${r.orders.length} test(s) on the worklist${r.bill ? ` · bill ${r.bill.bill_no} sent to reception` : ''}`, 'success'); after?.(r); return; }
-          toast(`${r.orders.length} test(s) sent to the worklist${r.created_visit ? ` · diagnostics visit ${r.encounter.encounter_no}` : ''}`, 'success', { title: r.bill ? `Bill ${r.bill.bill_no} · ${money(r.bill.total)}` : 'Tests ordered' });
+          // an admitted / emergency patient's tests join the running bill: say what was added, not the whole stay's total
+          const running = ['IP', 'ER'].includes(r.bill?.bill_type) && r.added_total !== undefined;
+          if (running) toast(`${r.orders.length} test(s) sent to the worklist · the bill for the stay is now ${money(r.bill.total)}`, 'success', { title: `${money(r.added_total)} of tests added to ${r.bill.bill_type === 'IP' ? 'in-patient' : 'emergency'} bill ${r.bill.bill_no}`, timeout: 7000 });
+          else toast(`${r.orders.length} test(s) sent to the worklist${r.created_visit ? ` · diagnostics visit ${r.encounter.encounter_no}` : ''}`, 'success', { title: r.bill ? `Bill ${r.bill.bill_no} · ${money(r.bill.total)}` : 'Tests ordered' });
           if (r.bill?.balance > 0 && setting('release_op_rule', 'payment') !== 'immediate') collectBill(r.bill.id, () => after?.(r));
           else { if (r.bill?.balance > 0) toast(`Tests are with the lab — ${money(r.bill.balance)} to collect on ${r.bill.bill_no} when the patient pays`, 'info'); after?.(r); }
         } catch (err) { apiError(err, 'Tests not billed'); busy(ev.currentTarget, false); }

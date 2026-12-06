@@ -76,7 +76,8 @@ function extraFor(mode, patient) {
 /** Open the payment dialog for a bill. `after(result)` runs once it is saved. */
 /** `current` (optional): the charges just added — { title, lines:[{description, qty, amount}], total }.
  *  The window then collects those first; the rest of this bill and other bills with dues are offered below. */
-export async function collectBill(billId, after, { mode: preferMode = null, reference: preferRef = '', current = null } = {}) {
+// stack: open on top of the window that is already showing (a half-filled form) and give it back afterwards
+export async function collectBill(billId, after, { mode: preferMode = null, reference: preferRef = '', current = null, stack = false } = {}) {
   let bill;
   try { bill = await api.get(`/bills/${billId}`); } catch (err) { apiError(err, 'Could not open the bill'); return; }
   if (bill.status === 'cancelled') { toast('This bill is cancelled', 'warning'); return; }
@@ -108,73 +109,90 @@ export async function collectBill(billId, after, { mode: preferMode = null, refe
         <div class="px-3 py-2 bg-primary-fixed flex justify-between items-center"><span class="font-label-lg">${esc(current.title || 'Charges just added')}</span><span class="font-data-mono font-semibold text-primary">${money(currentDue, 2)}</span></div>
         <table class="tbl"><thead><tr><th>Item</th><th class="num">Qty</th><th class="num">Amount</th></tr></thead><tbody>
         ${(current.lines || []).map((l) => `<tr><td class="text-body-md">${esc(l.description)}</td><td class="num">${esc(l.qty)}</td><td class="num font-semibold">${money(l.amount, 2)}</td></tr>`).join('')}</tbody></table></div>` : '';
-  // inpatient bills are long: the payment lines come first and the full list of charges folds away below them
-  const allItemsHTML = current || ip ? `<details class="mt-3 mb-3"><summary class="text-body-md text-on-surface-variant cursor-pointer">All charges on ${esc(bill.bill_no)} so far (${(bill.items || []).length} lines · ${money(bill.total, 2)})</summary><div class="mt-2">${itemsBlock(bill)}</div></details>` : itemsBlock(bill);
-  modal({
-    title: bill.payer_pending > 0 ? 'Collect patient co-pay / exclusions' : ip ? 'IP bill — payment received or due' : 'Collect payment',
-    subtitle: `${esc(bill.bill_no)} · ${esc(bill.patient_name || '')} · ${esc(bill.uhid || '')}`,
-    size: 'lg',
-    body: `
-      <div class="rounded-lg border border-outline-variant p-3 mb-4 flex flex-wrap items-center gap-x-4 gap-y-2">
+  // long bills fold away so the payment line is always in view; a short bill (up to 4 lines) shows in full
+  const itemCount = (bill.items || []).length;
+  const allItemsHTML = current || ip || itemCount > 4 ? `<details class="mt-3 mb-3"><summary class="text-body-md text-on-surface-variant cursor-pointer">${current || ip ? 'All charges' : 'Charges'} on ${esc(bill.bill_no)}${current || ip ? ' so far' : ''} (${itemCount} lines · ${money(bill.total, 2)}) — click to see each line</summary><div class="mt-2">${itemsBlock(bill)}</div></details>` : itemsBlock(bill);
+  // a payer bill keeps "who pays" on top (the patient share matters); on an ordinary cash bill it waits under More options
+  const payerBill = !['self', 'credit', ''].includes(bill.payer_type || 'self') || bill.payer_pending > 0;
+  const whoPaysHTML = `<div class="rounded-lg border border-outline-variant p-3 mb-3 flex flex-wrap items-center gap-x-4 gap-y-2">
         <span class="font-label-lg">${bill.encounter_kind==='IP'||ip?'IPD — inpatient':bill.encounter_kind==='EMG'||bill.bill_type==='ER'?'ER — emergency':bill.bill_type==='PHARM'?'Pharmacy':'OPD — outpatient'}</span>
         <label class="flex items-center gap-2"><span class="text-body-sm text-on-surface-variant">Who pays</span>
           <select class="field field-sm !w-auto" data-category title="Who pays this bill" ${(can('insurance.write')||can('admin.write')||canChangePayer(ip)) ? '' : 'disabled'}>${CATEGORIES.map(([v, l]) => `<option value="${v}" ${(bill.payer_type || 'self') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
         ${bill.payer_name && !['self','credit'].includes(bill.payer_type) ? `<span class="text-body-sm">${esc(bill.payer_name)}</span>` : ''}
         ${bill.payer_pending > 0 ? `<span class="text-body-sm">Patient share ${money(bill.patient_due ?? bill.balance, 2)} · payer pending ${money(bill.payer_pending, 2)}</span>` : ''}
         <span class="text-body-sm text-on-surface-variant w-full">Choosing insurance, Aarogyasri, corporate or trust opens <b>Change payer</b> for this visit (approval and case); cash, credit, free or due apply to this payment only.</span>
-      </div>
-      <div class="grid grid-cols-2 md:grid-cols-4 gap-2 mb-4">
-        ${[[ip ? 'Charges so far' : 'Bill total', bill.total], ['Paid', bill.paid], ['Covered / free', r2((bill.covered_amount || 0) + (bill.waived_amount || 0))], [bill.balance < 0 ? 'Advance held' : 'Outstanding', Math.abs(bill.balance)]]
-          .map(([l, v], i) => `<div class="rounded-lg ${i === 3 ? 'bg-primary-fixed' : 'bg-surface-container-low'} px-3 py-2">
-            <div class="font-label-sm text-label-sm uppercase tracking-wider text-on-surface-variant">${l}</div>
-            <div class="font-data-mono text-title-md ${i === 3 ? 'text-primary' : ''}">${money(v, 2)}</div></div>`).join('')}
-      </div>
-      ${currentHTML}${ip ? '' : allItemsHTML}
-      ${packageOffer(bill) ? `<div class="mb-3 flex flex-wrap items-end gap-2 rounded-lg border border-outline-variant p-3"><div class="flex-1 min-w-[220px]"><label class="field-label">Apply a package (self-pay)</label>
-        <select class="field" data-pkg><option value="">— no package —</option></select></div><button type="button" class="btn-secondary btn-sm" data-pkg-apply>Apply package</button>
-        <p class="w-full text-body-sm text-on-surface-variant">The package price is added and the services it covers are adjusted off this bill.</p></div>` : ''}
-      ${prior.length ? `<details class="mb-3"><summary class="text-body-md text-on-surface-variant cursor-pointer">Already recorded on this bill (${prior.length})</summary>
-        <ul class="mt-2 text-body-md space-y-1">${prior.map((p) => `<li class="flex justify-between"><span>${esc(p.label)} · <span class="font-data-mono">${esc(p.ref)}</span></span><span class="font-data-mono">${money(p.amount, 2)}</span></li>`).join('')}</ul></details>` : ''}
-      <div data-patient-billing-summary class="mb-3"></div>
-      <div class="mb-3">
-        <div class="flex items-end gap-2 flex-wrap">
-          ${current && currentDue > 0.005 && currentDue < fullDue - 0.005 ? `<button type="button" class="btn-secondary btn-sm" data-quick="cash" data-amt="${currentDue}">New charges ${money(currentDue, 2)} in cash</button>
-          <button type="button" class="btn-secondary btn-sm" data-quick="upi" data-amt="${currentDue}">New charges by UPI</button>` : ''}
-          ${canDiscount() && bill.bill_type !== 'PHARM' && bill.status !== 'cancelled' ? `<button type="button" class="btn-secondary btn-sm" data-bill-disc2 title="Give a discount on the whole bill, in ₹ or %">Overall bill discount${bill.discount > 0 ? ` (${money(bill.discount, 2)})` : ''}</button>` : ''}
-          <button type="button" class="btn-secondary btn-sm" data-quick="cash">Full balance in cash</button>
-          <button type="button" class="btn-secondary btn-sm" data-quick="upi">Full balance by UPI</button>
-        </div>
-        ${!ip && due0 > 0.5 && (can('payment.authorize') || pharmacyDue) ? `<div class="mt-2 flex items-end gap-2 flex-wrap rounded-lg border border-outline-variant p-2.5" data-part-row>
+      </div>`;
+  const discountBtn = canDiscount() && bill.bill_type !== 'PHARM' && bill.status !== 'cancelled' ? `<button type="button" class="btn-secondary btn-sm" data-bill-disc2 title="Give a discount on the whole bill, in ₹ or %">Overall bill discount${bill.discount > 0 ? ` (${money(bill.discount, 2)})` : ''}</button>` : '';
+  const partHTML = !ip && due0 > 0.5 && (can('payment.authorize') || pharmacyDue) ? `<div class="mb-3 flex items-end gap-2 flex-wrap rounded-lg border border-outline-variant p-2.5" data-part-row>
           <div><label class="field-label !mb-0.5">Patient pays only part now</label>
             <input class="field field-sm !h-9 !w-32 text-right font-data-mono" type="number" min="0.01" step="0.01" max="${due0}" data-part placeholder="Amount" aria-label="Amount paid now"></div>
           <select class="field field-sm !h-9 !w-auto" data-part-mode aria-label="Mode for the part payment"><option value="cash">Cash</option><option value="upi">UPI</option><option value="debit_card">Debit card</option><option value="credit_card">Credit card</option></select>
           <button type="button" class="btn-secondary btn-sm" data-half>Half now</button>
           <button type="button" class="btn-secondary btn-sm" data-part-go>Pay this, rest as approved due</button>
           <span class="w-full text-body-sm text-on-surface-variant">The rest is recorded as an approved due (audited with your reason) and the services proceed; the balance stays on the patient's bill until collected.</span>
-        </div>` : ''}
+        </div>` : '';
+  const packageHTML = packageOffer(bill) ? `<div class="mb-3 flex flex-wrap items-end gap-2 rounded-lg border border-outline-variant p-3"><div class="flex-1 min-w-[220px]"><label class="field-label">Apply a package (self-pay)</label>
+        <select class="field" data-pkg><option value="">— no package —</option></select></div><button type="button" class="btn-secondary btn-sm" data-pkg-apply>Apply package</button>
+        <p class="w-full text-body-sm text-on-surface-variant">The package price is added and the services it covers are adjusted off this bill.</p></div>` : '';
+  const moreNames = [partHTML && 'part payment', discountBtn && 'discount', packageHTML && 'package', !payerBill && 'who pays'].filter(Boolean);
+  modal({
+    stack,
+    title: bill.payer_pending > 0 ? 'Collect patient co-pay / exclusions' : ip ? 'IP bill — payment received or due' : 'Collect payment',
+    subtitle: `${esc(bill.bill_no)} · ${esc(bill.patient_name || '')} · ${esc(bill.uhid || '')}`,
+    size: 'lg',
+    body: `
+      ${payerBill ? whoPaysHTML : ''}
+      <div class="grid grid-cols-2 md:grid-cols-4 gap-2 mb-3">
+        ${[[ip ? 'Charges so far' : 'Bill total', bill.total], ['Paid', bill.paid], ['Covered / free', r2((bill.covered_amount || 0) + (bill.waived_amount || 0))], [bill.balance < 0 ? 'Advance held' : 'Outstanding', Math.abs(bill.balance)]]
+          .map(([l, v], i) => `<div class="rounded-lg ${i === 3 ? 'bg-primary-fixed' : 'bg-surface-container-low'} px-3 py-2">
+            <div class="font-label-sm text-label-sm uppercase tracking-wider text-on-surface-variant">${l}</div>
+            <div class="font-data-mono text-title-md ${i === 3 ? 'text-primary' : ''}">${money(v, 2)}</div></div>`).join('')}
       </div>
-      <div class="flex items-center justify-between mb-1.5">
-        <label class="field-label !mb-0">Payment lines</label>
-        <span class="text-body-sm text-on-surface-variant">Alt+A adds a line · Ctrl+Enter saves</span>
+      ${currentHTML}${ip ? '' : allItemsHTML}
+      ${prior.length ? `<details class="mb-3"><summary class="text-body-md text-on-surface-variant cursor-pointer">Already recorded on this bill (${prior.length})</summary>
+        <ul class="mt-2 text-body-md space-y-1">${prior.map((p) => `<li class="flex justify-between"><span>${esc(p.label)} · <span class="font-data-mono">${esc(p.ref)}</span></span><span class="font-data-mono">${money(p.amount, 2)}</span></li>`).join('')}</ul></details>` : ''}
+      <div data-patient-billing-summary class="mb-3"></div>
+      <div class="rounded-lg border-2 border-primary/40 p-3" data-pay-box>
+        <div class="flex items-center justify-between gap-2 flex-wrap mb-2">
+          <label class="font-label-lg text-label-lg">How is the patient paying?</label>
+          <div class="flex items-center gap-2 flex-wrap">
+            ${current && currentDue > 0.005 && currentDue < fullDue - 0.005 ? `<button type="button" class="btn-secondary btn-sm" data-quick="cash" data-amt="${currentDue}">New charges ${money(currentDue, 2)} in cash</button>
+            <button type="button" class="btn-secondary btn-sm" data-quick="upi" data-amt="${currentDue}">New charges by UPI</button>` : ''}
+            <button type="button" class="btn-secondary btn-sm" data-quick="cash">Full balance in cash</button>
+            <button type="button" class="btn-secondary btn-sm" data-quick="upi">Full balance by UPI</button>
+          </div>
+        </div>
+        ${ip ? '<p class="text-body-md mb-2 rounded-lg bg-info-bg px-3 py-2">Choose the mode (cash, UPI, card…) and type the amount received now — nothing is saved until you do. To keep it as due, press <b>Leave as due</b>. A deposit above the charges so far is allowed; unused money is returned at discharge.</p>' : ''}
+        <div class="space-y-2" data-lines>${lineHTML(defaultMode, ip ? '' : due0 || '')}</div>
+        <div class="flex items-center justify-between gap-2 flex-wrap mt-2">
+          <button type="button" class="btn-ghost btn-sm" data-add><span class="material-symbols-outlined text-[16px]">add</span>Add another mode (part cash, part UPI…)</button>
+          <span class="text-body-sm text-on-surface-variant">Enter moves on to Save · Alt+A adds a line · Ctrl+Enter saves</span>
+        </div>
+        <div class="mt-2 rounded-lg bg-surface-container-low px-3 py-2 grid grid-cols-3 gap-2 text-center" aria-live="polite">
+          <div><div class="font-label-sm text-label-sm uppercase text-on-surface-variant">Money received</div><div class="font-data-mono text-title-md" data-sum-money>—</div></div>
+          <div><div class="font-label-sm text-label-sm uppercase text-on-surface-variant">Payer / approved</div><div class="font-data-mono text-title-md" data-sum-other>—</div></div>
+          <div><div class="font-label-sm text-label-sm uppercase text-on-surface-variant">Still due</div><div class="font-data-mono text-title-md" data-sum-left>—</div></div>
+        </div>
+        <p class="text-body-md text-danger mt-2 hidden" data-error role="alert"></p>
       </div>
-      ${ip ? '<p class="text-body-md mb-2 rounded-lg bg-info-bg px-3 py-2">Choose the mode (cash, UPI, card…) and type the amount received now — nothing is saved until you do. To keep it as due, press <b>Leave as due</b>. A deposit above the charges so far is allowed; unused money is returned at discharge.</p>' : ''}
-      <div class="space-y-2" data-lines>${lineHTML(defaultMode, ip ? '' : due0 || '')}</div>
-      <button type="button" class="btn-ghost btn-sm mt-2" data-add><span class="material-symbols-outlined text-[16px]">add</span>Add another mode</button>
-      <div class="mt-3 rounded-lg border border-outline-variant p-3 grid grid-cols-3 gap-2 text-center" aria-live="polite">
-        <div><div class="font-label-sm text-label-sm uppercase text-on-surface-variant">Money received</div><div class="font-data-mono text-title-md" data-sum-money>—</div></div>
-        <div><div class="font-label-sm text-label-sm uppercase text-on-surface-variant">Payer / approved</div><div class="font-data-mono text-title-md" data-sum-other>—</div></div>
-        <div><div class="font-label-sm text-label-sm uppercase text-on-surface-variant">Still due</div><div class="font-data-mono text-title-md" data-sum-left>—</div></div>
-      </div>
-      <p class="text-body-sm text-danger mt-2 hidden" data-error role="alert"></p>
       <label class="field-label mt-3">Notes</label>
       <input class="field" data-notes placeholder="Optional — printed on the receipt">
       ${directOffer ? `<label class="mt-3 flex items-start gap-2 rounded-lg border border-outline-variant p-3 text-body-md cursor-pointer">
         <input type="checkbox" data-direct class="mt-0.5">
         <span><strong>Send directly to the doctor</strong> — skip the vitals queue for this visit.
         <span class="block text-body-sm text-on-surface-variant">Leave unticked for the normal flow: vitals station first, then the doctor.</span></span></label>` : ''}
-      ${ip ? allItemsHTML : ''}
-      <p class="text-body-sm text-on-surface-variant mt-2">Only money creates a receipt. Insurance, Aarogyasri, corporate and trust lines move the amount to that payer's receivable. Credit patients pay later: their bill is already an approved due, so take money when they pay. Free treatment is recorded at full value but is never counted as income collected. A due line must clear the whole remaining balance.</p>`,
-    footer: `<button class="btn-secondary" data-close>${ip ? 'Leave as due — collect later' : 'Cancel'}</button><button class="btn-primary" data-save>${ip ? 'Save payment received' : 'Save payment'}</button>`,
+      <details class="mt-3 rounded-lg border border-outline-variant" data-more>
+        <summary class="px-3 py-2.5 cursor-pointer font-label-lg text-label-lg">More options${moreNames.length ? ` — ${moreNames.join(' · ')}` : ''}</summary>
+        <div class="px-3 pb-1 pt-1">
+          ${discountBtn ? `<div class="mb-3">${discountBtn}</div>` : ''}
+          ${partHTML}
+          ${packageHTML}
+          ${payerBill ? '' : whoPaysHTML}
+          <p class="text-body-sm text-on-surface-variant mb-2">Only money creates a receipt. Insurance, Aarogyasri, corporate and trust lines move the amount to that payer's receivable. Credit patients pay later: their bill is already an approved due, so take money when they pay. Free treatment is recorded at full value but is never counted as income collected. A due line must clear the whole remaining balance.</p>
+        </div>
+      </details>
+      ${ip ? allItemsHTML : ''}`,
+    footer: `<span class="mr-auto text-body-md text-danger hidden max-w-[60%]" data-error-foot role="status"></span><button class="btn-secondary" data-close>${ip ? 'Leave as due — collect later' : 'Cancel'}</button><button class="btn-primary" data-save>${ip ? 'Save payment received' : 'Save payment'}</button>`,
     onMount(root, close) {
       // only what matters at this counter: does the patient owe anything on other bills?
       // earlier dues: the rest of this bill (when only the new charges are being collected) and the patient's other bills.
@@ -216,7 +234,7 @@ export async function collectBill(billId, after, { mode: preferMode = null, refe
           close(); openPayerChange(bill.encounter_id, () => collectBill(billId, after), { category: v });
         }
       });
-      const reopen = () => { close(); collectBill(billId, after, { mode: preferMode, reference: preferRef, current }); };
+      const reopen = () => { close(); collectBill(billId, after, { mode: preferMode, reference: preferRef, current, stack }); };
       root.querySelectorAll('[data-line-disc]').forEach((b) => { b.onclick = () => discountWindow(bill, bill.items.find((i) => i.id === +b.dataset.lineDisc), reopen); });
       root.querySelector('[data-bill-disc]')?.addEventListener('click', () => discountWindow(bill, null, reopen));
       root.querySelector('[data-bill-disc2]')?.addEventListener('click', () => discountWindow(bill, null, reopen));
@@ -279,6 +297,9 @@ export async function collectBill(billId, after, { mode: preferMode = null, refe
         else if (lines.some((l) => MODES[l.mode].reason && !l.reason)) err = 'Free, due and trust lines need a reason.';
         q('[data-error]').textContent = err;
         q('[data-error]').classList.toggle('hidden', !err);
+        // the same reason sits beside the greyed Save button, so it is never out of sight
+        const foot = q('[data-error-foot]');
+        if (foot) { foot.textContent = err; foot.classList.toggle('hidden', !err); }
         q('[data-save]').disabled = !!err;
         return !err;
       };
@@ -308,6 +329,7 @@ export async function collectBill(billId, after, { mode: preferMode = null, refe
         host.innerHTML = lineHTML(b.dataset.quick, amountNow || '');
         setExtra(host.firstElementChild);
         validate();
+        (host.querySelector('[data-ref]') || q('[data-save]')).focus();   // UPI / card: the cursor waits in the reference box
       }));
       const part = q('[data-part]');
       q('[data-half]')?.addEventListener('click', () => { part.value = r2(due0 / 2); part.dispatchEvent(new Event('input')); });
@@ -360,7 +382,7 @@ export async function collectBill(billId, after, { mode: preferMode = null, refe
             await api.post('/approvals/request', { bill_id: bill.id, reason: freeAsk.map((l) => l.reason).join('; ') });
             close();
             toast('Sent for free approval — an approver will clear the remaining balance', 'success', { title: r.received ? `${money(r.received, 2)} received` : 'Request saved' });
-            after?.(r);
+            finishWindow(await runAfter(after, r));
             return;
           }
           if (directOffer && q('[data-direct]')?.checked) {
@@ -371,7 +393,7 @@ export async function collectBill(billId, after, { mode: preferMode = null, refe
           // money received (or a bill fully cleared): show the bill and receipt to print, on every screen that collects
           if (r.received > 0.005 || (r.bill.balance <= 0.005 && !ip)) { paidWindow(r.bill || bill, r, after); return; }
           toast('Approval recorded', 'success', { title: r.bill.balance > 0.005 ? `Still due ${money(r.bill.balance, 2)}` : 'Bill cleared' });
-          after?.(r);
+          finishWindow(await runAfter(after, r));
         } catch (err) { apiError(err, 'Payment not saved'); busy(btn, false); }
       };
       q('[data-save]').onclick = save;
@@ -379,7 +401,21 @@ export async function collectBill(billId, after, { mode: preferMode = null, refe
         if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); save(); }
         if (e.altKey && (e.key === 'a' || e.key === 'A')) { e.preventDefault(); q('[data-add]').click(); }
       });
+      // Enter in a payment line never saves by itself: it moves to Save when the line is complete (press Enter again to save),
+      // otherwise the cursor goes to what is still missing
+      const onward = (e) => {
+        if (e.key !== 'Enter' || e.ctrlKey || e.metaKey || e.altKey || !e.target.matches('select,input')) return;
+        e.preventDefault();
+        if (validate()) { q('[data-save]').focus(); return; }
+        const missing = [...host.querySelectorAll('[data-line]')].map((l) => (!(+l.querySelector('[data-amount]').value > 0) ? l.querySelector('[data-amount]')
+          : [...l.querySelectorAll('[data-ref][required],[data-reason]')].find((i) => !i.value.trim()))).find(Boolean);
+        missing?.focus();
+      };
+      host.addEventListener('keydown', onward);
+      q('[data-notes]').addEventListener('keydown', onward);
       validate();
+      // the cursor starts on the payment mode (Cash is ready with the full amount): Enter, Enter saves a cash payment
+      setTimeout(() => host.querySelector('[data-mode]')?.focus(), 60);
     },
   });
 }
@@ -447,18 +483,30 @@ export function discountWindow(bill, item, done) {
 
 /** Bill cleared (or already paid): print the receipt and / or the bill. */
 /** After money is received: the bill and the receipt, ready to print. Used by every screen that collects. */
+/** A screen's after() may hand back { paidWindow: { title, html, actions: [{ label, run, close }] } } — what it wants to show once
+ *  the payment is done (the OP visit slip, for one). It is shown inside the payment-saved window: one window to finish, not two. */
+const runAfter = async (after, r) => { try { return (await after?.(r))?.paidWindow || null; } catch { return null; } };
+const extraButtons = (add, primary = true) => (add?.actions || []).map((a, i) => `<button class="${primary && i === 0 ? 'btn-primary' : 'btn-secondary'}" data-p-extra="${i}">${esc(a.label)}</button>`).join('');
+const wireExtra = (root, close, add) => root.querySelectorAll('[data-p-extra]').forEach((b) => { b.onclick = () => { const a = add.actions[+b.dataset.pExtra]; if (a.close) close(); a.run(); }; });
+function finishWindow(add) {
+  if (!add) return;
+  modal({ title: add.title || 'Done', size: 'sm', body: add.html || '', footer: `<button class="btn-secondary" data-close>Close</button>${extraButtons(add)}`, onMount: (root, close) => wireExtra(root, close, add) });
+}
+
 export async function paidWindow(bill, r, after) {
-  // the screen behind refreshes first (it may open its own window, e.g. the token slip); this one stacks on top
-  if (r) { try { await after?.(r); } catch { /* the screen behind reloads itself */ } }
+  // the screen behind refreshes first; whatever it wants to show next (e.g. the visit slip) joins this window
+  const add = r ? await runAfter(after, r) : null;
   const view = r?.bill || bill, due = Number(view.balance) || 0, ipBill = view.bill_type === 'IP';
   const dischargeOffer = ipBill && due <= 0.005 && view.admission && view.admission.status !== 'discharged' && can('ipd.discharge');
-  modal({ title: r ? (due > 0.005 ? 'Payment saved' : 'Payment saved — bill cleared') : 'Bill already paid', size: 'sm', stack: true,
-    body: `<div class="text-center py-2"><span class="material-symbols-outlined text-[44px] text-success">task_alt</span>
+  modal({ title: add?.title || (r ? (due > 0.005 ? 'Payment saved' : 'Payment saved — bill cleared') : 'Bill already paid'), size: add ? 'md' : 'sm', stack: true,
+    body: `${add?.html || ''}<div class="text-center py-2 ${add ? 'mt-3 border-t border-outline-variant pt-3' : ''}" data-paid-tick><span class="material-symbols-outlined text-[44px] text-success">task_alt</span>
+      ${add ? `<p class="font-label-lg text-label-lg">${due > 0.005 ? 'Payment saved' : 'Payment saved — bill cleared'}</p>` : ''}
       <p class="font-title-md mt-1">${esc(view.bill_no)}</p><p class="text-body-md text-on-surface-variant">${esc(view.patient_name || '')} · ${r?.received ? `${money(r.received, 2)} received now` : `total ${money(view.total, 2)}`}</p>
       ${due > 0.005 ? `<p class="text-body-md mt-1 ${ipBill ? 'text-on-surface-variant' : 'text-danger font-semibold'}">${ipBill ? 'Running IP bill — still due' : 'Still due'} ${money(due, 2)}</p>` : ''}
       ${dischargeOffer ? '<p class="text-body-sm text-on-surface-variant mt-2">The stay is fully paid — you can complete the discharge now.</p>' : ''}</div>`,
-    footer: `<button class="btn-secondary" data-close>Close</button>${dischargeOffer ? '<button class="btn-secondary" data-p-discharge>Discharge now</button>' : ''}${r?.received && view.bill_type !== 'PHARM' ? '<button class="btn-secondary" data-p-receipt>Print receipt</button>' : ''}<button class="btn-primary" data-p-bill>Print bill</button>`,
+    footer: `<button class="btn-secondary" data-close>Close</button>${dischargeOffer ? '<button class="btn-secondary" data-p-discharge>Discharge now</button>' : ''}${r?.received && view.bill_type !== 'PHARM' ? '<button class="btn-secondary" data-p-receipt>Print receipt</button>' : ''}<button class="${add?.actions?.length ? 'btn-secondary' : 'btn-primary'}" data-p-bill>Print bill</button>${extraButtons(add)}`,
     onMount(root, close) {
+      wireExtra(root, close, add);
       root.querySelector('[data-p-receipt]')?.addEventListener('click', () => printReceipt(view, r));
       root.querySelector('[data-p-bill]').onclick = async () => { const { printBill } = await import('./views/bills.js'); printBill(view.id); };
       root.querySelector('[data-p-discharge]')?.addEventListener('click', async () => {

@@ -314,7 +314,8 @@ diagnostics.get('/imaging/orders/:id', requirePerm('imaging.view'), h((req) => {
     WHERE v.report_id=? ORDER BY v.version_no DESC`, o.report.id) : [];
   o.can_sign = can(req.user, 'imaging.report');
   o.patient = patientCard(o.patient_id);
-  o.templates = all("SELECT * FROM templates WHERE kind IN ('usg','imaging') ORDER BY name");
+  // MRI is not offered here, so its report templates are never listed
+  o.templates = all("SELECT * FROM templates WHERE kind IN ('usg','imaging') AND upper(name) NOT LIKE 'MRI%' ORDER BY name");
   // report header and footer only — never gateway keys
   o.settings = Object.fromEntries(all("SELECT key,value FROM settings WHERE key NOT LIKE 'sms_gateway%' AND key NOT LIKE '%secret%' AND key NOT LIKE '%token%' AND key NOT LIKE '%password%'").map((r) => [r.key, r.value]));
   o.prior = all(

@@ -28,15 +28,16 @@ export async function mount(ctx) {
     const d = await api.get('/ipd/discharge/board');
     cache = d.rows;
     $('[data-kpis]', root).innerHTML = [
-      { label: 'On the discharge board', value: d.counts.total, icon: 'logout', sub: 'Started or long stay' },
-      { label: 'Cleared to leave', value: d.counts.ready, icon: 'task_alt', tone: 'success', sub: 'All gates closed' },
+      paperMode() ? { label: 'In-patients', value: d.counts.total, icon: 'hotel', sub: 'Everyone admitted now' }
+        : { label: 'On the discharge board', value: d.counts.total, icon: 'logout', sub: 'Started or long stay' },
+      { label: paperMode() ? 'Bill settled' : 'Cleared to leave', value: d.counts.ready, icon: 'task_alt', tone: 'success', sub: paperMode() ? 'Nothing due — can be discharged' : 'All gates closed' },
       { label: 'Money outstanding', value: money(d.rows.reduce((s, r) => s + (r.open_due || 0), 0)), icon: 'payments',
         tone: 'warning', sub: `${d.rows.filter((r) => r.open_due > 0.5).length} account(s) · ${money(d.rows.reduce((s, r) => s + (r.advance || 0), 0))} advance to adjust / return` },
       { label: 'Services still open', value: d.rows.reduce((s, r) => s + r.pending_orders, 0), icon: 'science',
         tone: 'info', sub: 'Lab or imaging in progress' },
     ].map(kpi).join('');
-    renderRows($('[data-rows]', root), d.rows, rowHTML, { empty: 'Nobody is waiting for discharge.' });
-    $('[data-count]', root).textContent = `${d.rows.length} on the board`;
+    renderRows($('[data-rows]', root), d.rows, rowHTML, { empty: paperMode() ? 'No in-patients right now. Admit a patient from the home screen: Admit a patient (IP).' : 'Nobody is waiting for discharge.' });
+    $('[data-count]', root).textContent = paperMode() ? `${d.rows.length} in-patient(s)` : `${d.rows.length} on the board`;
     await loadPast();
   }
 
@@ -93,8 +94,8 @@ export async function mount(ctx) {
 function layout() {
   return page({
     eyebrow: `${eyebrow('Discharge desk', 'logout')} ${liveChip()}`,
-    title: 'Discharge Coordination',
-    subtitle: 'Patients ready to go home, and what is still pending.',
+    title: paperMode() ? 'IP Bill & Discharge' : 'Discharge Coordination',
+    subtitle: paperMode() ? 'Every in-patient with the running bill. Collect the balance, print the final bill, then press Discharge.' : 'Patients ready to go home, and what is still pending.',
     body: `
       <style>
       .paper-discharge [data-rows] td:nth-child(5),
@@ -107,7 +108,7 @@ function layout() {
       </style>
       ${kpiRow([], 4)}
       ${tableCard({
-        title: 'Discharge board', subtitle: 'A tick means that gate is closed',
+        title: paperMode() ? 'In-patients' : 'Discharge board', subtitle: paperMode() ? 'When the doctor has written the discharge on paper: collect what is due, then Discharge' : 'A tick means that gate is closed',
         actions: `<span class="font-data-mono text-body-sm text-on-surface-variant" data-count></span>`,
         maxHeight: '62vh',
         columns: [{ label: 'IP number', width: '130px' }, { label: 'Patient' }, { label: 'Ward / bed' },
@@ -154,7 +155,7 @@ function rowHTML(r) {
       ${r.balance > 0 && can('payment.collect') && r.financial_category !== 'aarogyasri' ? `<button class="btn-primary btn-xs" data-act="collect">Collect ${money(r.balance)}</button>` : ''}
       ${r.financial_category === 'aarogyasri' && r.balance > 0 ? `<span class="pill-info" title="Billed to Aarogyasri — the Insurance desk claims it">Due from Aarogyasri</span>` : ''}
       ${r.balance < -0.005 && !(r.open_due > 0.5) && can('payment.collect') ? `<button class="btn-secondary btn-xs" data-act="refund">Return ${money(-r.balance)}</button>` : ''}
-      ${can('ipd.discharge') ? `<button class="btn-primary btn-xs" data-act="discharge" ${r.ready ? '' : 'title="Some gates are still open"'}>Discharge</button>`
+      ${can('ipd.discharge') ? `<button class="btn-primary btn-xs" data-act="discharge" ${r.ready ? '' : `title="${paperMode() ? 'The bill still has a balance to collect' : 'Some gates are still open'}"`}>Discharge</button>`
         : r.ready ? '<span class="text-body-sm text-on-surface-variant">Ready — a user with Discharge rights completes it</span>' : ''}
     </td>`;
 }

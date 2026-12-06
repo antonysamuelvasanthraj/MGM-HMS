@@ -43,6 +43,7 @@ export async function mount(ctx) {
   bind(root, 'click', '[data-prev]', () => { f.offset = Math.max(0,f.offset-50); load(); });
   bind(root, 'click', '[data-next]', () => { f.offset += 50; load(); });
   bind(root, 'click', '[data-new]', () => newGRN(load));
+  if (ctx.query?.new === '1' && can('purchase.write')) newGRN(load);   // job "Receive stock (GRN)": the entry form opens straight away
   bind(root, 'click', '[data-scan-invoice]', () => scanInvoice());
   bind(root, 'click', '[data-export]', async () => {
     try {

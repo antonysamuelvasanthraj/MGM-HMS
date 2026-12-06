@@ -253,7 +253,10 @@ export function placeOrders(req, e, b, opts = {}) {
     });
     if (bill?.id && billNewToPayer(req, [bill.id]).length) bill = get('SELECT * FROM bills WHERE id=?', bill.id);
     if (bill?.id && applyPackage(req, activeAssignment({ encounterId: e.id }))) bill = get('SELECT * FROM bills WHERE id=?', bill.id);
-    return { encounter: view, orders: created.map((id) => get('SELECT * FROM orders WHERE id=?', id)), bill };
+    // what this slip itself added: on a running IP / ER bill the bill total is the whole stay, not these tests
+    const addedTotal = bill?.id && created.length
+      ? get(`SELECT coalesce(sum(amount),0) AS v FROM bill_items WHERE bill_id=? AND order_id IN (${created.map(() => '?').join(',')})`, bill.id, ...created).v : 0;
+    return { encounter: view, orders: created.map((id) => get('SELECT * FROM orders WHERE id=?', id)), bill, added_total: Math.round(addedTotal * 100) / 100 };
   });
 }
 

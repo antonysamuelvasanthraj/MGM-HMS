@@ -101,7 +101,8 @@
 </div>
 
 <!-- portals -->
-<div id="toasts" class="fixed top-3 left-3 right-3 md:top-auto md:left-auto md:bottom-5 md:right-5 z-[90] flex flex-col gap-2 items-stretch md:items-end pointer-events-none"></div>
+<!-- messages sit bottom-left on a desktop: a dialog's Save / Cancel buttons are bottom-right and must never be covered -->
+<div id="toasts" class="fixed top-3 left-3 right-3 md:top-auto md:right-auto md:bottom-5 md:left-5 z-[90] flex flex-col gap-2 items-stretch md:items-start pointer-events-none"></div>
 <div id="modal-root" class="fixed inset-0 z-[80] hidden"></div>
 <div id="drawer-root" class="fixed inset-0 z-[70] hidden"></div>
 <div id="menu-root" class="fixed inset-0 z-[85] hidden"></div>

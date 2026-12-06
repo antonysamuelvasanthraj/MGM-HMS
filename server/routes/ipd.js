@@ -699,6 +699,9 @@ ipd.post('/admissions/:id/charges/:cid/stop', requireAuth, h((req) => {
 
 ipd.get('/discharge/board', requirePerm('ipd.view'), h((req) => {
   accrueAll();
+  // Paper mode: nobody "starts" a discharge on screen — the doctor says so on paper and the desk settles the bill.
+  // So the board lists every in-patient, and only an unpaid bill holds a patient back (same rule as the discharge itself).
+  const paper = setting('workflow_doctor', 'portal') === 'manual';
   const rows = all(
     `SELECT a.*, p.uhid, p.name patient_name, p.gender, p.age_years, p.mobile, p.payer_type patient_payer_type, p.payer_name patient_payer_name,
             b.bed_no, w.name ward_name, u.name consultant_name,
@@ -718,8 +721,8 @@ ipd.get('/discharge/board', requirePerm('ipd.view'), h((req) => {
        LEFT JOIN beds b ON b.id=a.bed_id LEFT JOIN wards w ON w.id=b.ward_id
        LEFT JOIN users u ON u.id=a.consultant_id
       WHERE a.status IN ('discharge_initiated','clinically_cleared','financially_cleared')
-         OR (a.status='admitted' AND cast(julianday('now','localtime') - julianday(a.admitted_at) AS int) >= 5)
-      ORDER BY a.status DESC, a.admitted_at`);
+         OR (a.status='admitted' AND (? = 1 OR cast(julianday('now','localtime') - julianday(a.admitted_at) AS int) >= 5))
+      ORDER BY a.status DESC, a.admitted_at`, paper ? 1 : 0);
   for (const r of rows) {
     if (r.claim_status === 'rejected') {
       const claim = get('SELECT id,stage_note FROM insurance_claims WHERE admission_id=? ORDER BY id DESC LIMIT 1', r.id);
@@ -737,7 +740,7 @@ ipd.get('/discharge/board', requirePerm('ipd.view'), h((req) => {
       financial: r.open_due <= 0.5 || isApprovedStage(r.claim_status),
       insurance: ['self', 'credit'].includes(r.financial_category) || isApprovedStage(r.claim_status),
     };
-    r.ready = Object.values(r.checks).every(Boolean);
+    r.ready = paper ? r.checks.financial : Object.values(r.checks).every(Boolean);
     // payer details on the patient record, but the admission is billed self-pay: probably a missed conversion
     r.payer_warning = ['self', ''].includes(r.financial_category || 'self') && !['self', 'credit', '', null, undefined].includes(r.patient_payer_type)
       ? `Patient record names ${r.patient_payer_name || r.patient_payer_type}, but this admission is billed self-pay — change the payer before final settlement if it applies` : null;

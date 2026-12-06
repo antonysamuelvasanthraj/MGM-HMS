@@ -473,17 +473,23 @@ export async function admitPatient(after, presetBedId = null, { patientId = null
   const kindOf = (bedId) => beds.beds.find((b) => b.id === +bedId)?.ward_kind || 'general';
   const appliesIn = (c, kind) => !c.ward_kinds || String(c.ward_kinds).split(',').includes(kind);
   let picked = preset;
+  // the bed is a deliberate choice, never a silent first-in-list: ordinary wards and rooms first (cheapest first),
+  // then the special-care units (ICU, labour room, ER observation …), each with its free beds
+  const roomRank = (b) => (['general', 'semi_private', 'private', 'special', 'deluxe'].includes(b.ward_kind) ? 0 : 1);
+  const bedGroups = [...free.sort((x, y) => roomRank(x) - roomRank(y) || x.tariff - y.tariff || String(x.ward_name).localeCompare(String(y.ward_name)) || String(x.bed_no).localeCompare(String(y.bed_no), undefined, { numeric: true }))
+    .reduce((m, b) => m.set(b.ward_name, [...(m.get(b.ward_name) || []), b]), new Map())];
   modal({ inlineHost,
     title: 'Admit a patient', subtitle: 'Opens the IP encounter, allots the bed and starts the running IP bill', size: 'lg',
     body: `<form data-af class="space-y-3">
       <div><label class="field-label">Patient *</label>${preset ? `<div class="field flex items-center">${esc(preset.name)} · ${esc(preset.uhid)}</div>` : '<div data-picker></div>'}</div>
       <div class="grid grid-cols-2 gap-3">
         <div><label class="field-label">Bed *</label><select class="field" name="bed_id" required>
-          ${!free.length ? '<option value="">No vacant beds available</option>' : ''}
-          ${free.map((b) => `<option value="${b.id}" ${b.id === presetBedId ? 'selected' : ''}>${esc(b.ward_name)} · ${esc(b.bed_no)} — ${esc(b.class)} (${money(b.tariff)}/day)</option>`).join('')}
+          ${!free.length ? '<option value="">No vacant beds available</option>' : `<option value="">— choose the bed (${free.length} free) —</option>`}
+          ${bedGroups.map(([ward, list]) => `<optgroup label="${esc(ward)} — ${money(list[0].tariff)}/day · ${list.length} free">${list.map((b) => `<option value="${b.id}" ${b.id === presetBedId ? 'selected' : ''}>${esc(b.ward_name)} · ${esc(b.bed_no)} — ${esc(b.class)} (${money(b.tariff)}/day)</option>`).join('')}</optgroup>`).join('')}
         </select>${!free.length ? '<p class="text-body-sm text-danger mt-1" role="status">No vacant beds. Ask the ward team to mark a cleaned bed as vacant on the bed board, then reopen admission.</p>' : ''}</div>
-        <div><label class="field-label">Consultant *</label><select class="field" name="consultant_id" required>
-          ${doctorOptions(false).map((o) => `<option value="${o.value}">${esc(o.label)}</option>`).join('')}</select></div>
+        <div><label class="field-label">Consultant *</label><select class="field" name="consultant_id" required><option value="">— choose the doctor —</option>
+          ${doctorOptions(false).map((o) => `<option value="${o.value}">${esc(o.label)}</option>`).join('')}</select>
+          <p class="text-body-sm text-on-surface-variant mt-1 hidden" data-consultant-note>The doctor of this patient’s latest visit — change if another doctor is admitting.</p></div>
       </div>
       <div class="grid grid-cols-2 gap-3">
         <div><label class="field-label">Provisional diagnosis</label><input class="field" name="diagnosis"></div>
@@ -535,8 +541,20 @@ export async function admitPatient(after, presetBedId = null, { patientId = null
       };
       api.get('/payers').then((l) => { payerList = l; fillPayers(picked?.payer_id); }).catch(() => {});
       form0.financial_category.addEventListener('change', () => fillPayers(''));
+      // the admitting doctor is usually the one the patient has just seen: offer that doctor, shown and changeable
+      const note = root.querySelector('[data-consultant-note]');
+      const preferDoctor = async (pid) => {
+        try {
+          const list = await api.get(`/encounters?patient_id=${pid}&limit=5`);
+          const d = String((list.rows || list).find((x) => x.doctor_id)?.doctor_id || '');
+          if (d && !form0.consultant_id.value && [...form0.consultant_id.options].some((o) => o.value === d)) { form0.consultant_id.value = d; note.classList.remove('hidden'); }
+        } catch { /* the desk chooses the doctor */ }
+      };
+      form0.consultant_id.addEventListener('change', () => note.classList.add('hidden'));
+      if (preset) preferDoctor(preset.id);
       if (!preset) patientPicker(root.querySelector('[data-picker]'), (p) => {
         picked = p;
+        form0.consultant_id.value = ''; note.classList.add('hidden'); preferDoctor(p.id);
         if (p.payer_type && p.payer_type !== 'self') form0.financial_category.value = p.payer_type === 'scheme' ? 'aarogyasri' : p.payer_type;
         form0.policy_no.value = p.policy_no || '';
         form0.attendant_name.value = p.kin_name || ''; form0.attendant_relation.value = p.kin_relation || ''; form0.attendant_mobile.value = p.kin_mobile || '';
@@ -555,10 +573,26 @@ export async function admitPatient(after, presetBedId = null, { patientId = null
             payer_id: fd.get('payer_id') || undefined, policy_no: fd.get('policy_no') || undefined,
             admission_type: fd.get('admission_type'), attendant_name: fd.get('attendant_name') || undefined, attendant_relation: fd.get('attendant_relation') || undefined,
             attendant_mobile: fd.get('attendant_mobile') || undefined, mlc: fd.get('mlc') ? 1 : 0, mlc_no: fd.get('mlc_no') || undefined });
-          close(); after(); openAdmissionForms(a.id);
-          toast(`${picked.name} admitted as ${a.ip_no}`, 'success', { action: can('payment.collect') && a.ip_bill_id ? { label: 'Collect deposit', run: () => collectBill(a.ip_bill_id, after) } : undefined });
+          const bedText = form.bed_id.selectedOptions[0]?.textContent.trim() || '';
+          close(); after();
+          toast(`${picked.name} admitted as ${a.ip_no}`, 'success');
+          admittedWindow(a, picked, bedText, after);
         } catch (e) { apiError(e, 'Could not admit'); busy(actionButton, false); }
       };
     },
   });
+}
+
+/** After an admission: one window with the two things the desk does next — the advance and the forms to sign. */
+function admittedWindow(a, patient, bedText, after) {
+  const collect = can('payment.collect') && a.ip_bill_id;
+  modal({ title: `Admitted — ${a.ip_no}`, subtitle: `${esc(patient.name)} · ${esc(patient.uhid || '')}`, size: 'sm',
+    body: `<div class="text-center py-2"><span class="material-symbols-outlined text-[44px] text-success">task_alt</span>
+        <p class="font-title-md mt-1">${esc(a.ip_no)}</p><p class="text-body-md text-on-surface-variant">${esc(bedText)}</p></div>
+      <p class="text-body-md text-on-surface-variant border-t border-outline-variant pt-3">Next: ${collect ? 'take the admission advance, and ' : ''}print the admission forms for the attendant to sign. Both can also be done later from the admission.</p>`,
+    footer: `<button class="btn-secondary" data-close>Close</button><button class="${collect ? 'btn-secondary' : 'btn-primary'}" data-adm-forms>Admission forms</button>${collect ? '<button class="btn-primary" data-adm-advance>Collect advance</button>' : ''}`,
+    onMount(root, close) {
+      root.querySelector('[data-adm-forms]').onclick = () => { close(); openAdmissionForms(a.id); };
+      root.querySelector('[data-adm-advance]')?.addEventListener('click', () => { close(); collectBill(a.ip_bill_id, after); });
+    } });
 }

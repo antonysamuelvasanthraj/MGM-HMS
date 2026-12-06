@@ -147,7 +147,7 @@ export function openReport(orderId, after) {
           ${r.version_no ? `<span class="pill-neutral">Version ${r.version_no}</span>` : ''}
           ${o.templates.length ? `<select class="field field-sm w-auto ml-auto" data-tpl>
             <option value="">Insert a template…</option>
-            ${o.templates.map((t) => `<option value="${t.id}">${esc(t.name)}</option>`).join('')}</select>` : ''}
+            ${tplFirst(o).map((t) => `<option value="${t.id}">${esc(t.name)}</option>`).join('')}</select>` : ''}
         </div>
         ${signed ? `<div class="mb-3 p-2.5 rounded-lg bg-info-bg text-info text-body-md">Signed by ${esc(r.signed_by_name || '—')} · ${esc(r.signed_at || '—')}${r.amendment_reason ? `<br>Amendment reason: ${esc(r.amendment_reason)}` : ''}</div>` : ''}
         ${o.prior.length ? `<div class="mb-3 p-2.5 rounded-lg bg-surface-container-low text-body-md">
@@ -179,7 +179,15 @@ export function openReport(orderId, after) {
           busy(btn, true, 'Saving');
           try {
             await api.post(`/imaging/orders/${orderId}/report`, { ...body, status });
-            close(); toast(status === 'final' ? (amending ? 'Amendment saved with earlier version retained' : 'Report saved') : 'Report saved', 'success'); after?.();
+            close(); after?.();
+            if (status !== 'final') { toast('Draft saved — the study stays on the worklist until the report is signed', 'success'); return; }
+            toast(amending ? 'Amendment saved with earlier version retained' : 'Report saved', 'success');
+            // the signed study leaves the open worklist, so the print is offered here and now
+            modal({ title: 'Report saved', subtitle: `${esc(o.label)} · ${esc(o.patient_name)} · ${esc(o.uhid)}`, size: 'sm',
+              body: `<div class="text-center py-2"><span class="material-symbols-outlined text-[44px] text-success">task_alt</span>
+                <p class="text-body-md text-on-surface-variant mt-1">The report is signed and on the patient record. Print it now for the patient, or later from <b>Reported</b> on the worklist.</p></div>`,
+              footer: '<button class="btn-secondary" data-close>Close</button><button class="btn-primary" data-print-now>Print report</button>',
+              onMount(done) { done.querySelector('[data-print-now]').onclick = () => printImagingReport(orderId); } });
           } catch (e) { apiError(e, 'Could not save the report'); busy(btn, false); }
         };
         root.querySelector('[data-draft]')?.addEventListener('click', (e) => post('draft', e.currentTarget));
@@ -189,15 +197,17 @@ export function openReport(orderId, after) {
   })().catch((e) => apiError(e, 'Could not open imaging report'));
 }
 
+/** Templates for this kind of study first (a CT order lists the CT templates on top), then the rest. */
+const tplFirst = (o) => { const key = String(o.label || '').trim().split(/[\s-]+/)[0].toLowerCase(); return [...o.templates].sort((a, b) => (String(b.name).toLowerCase().startsWith(key) ? 1 : 0) - (String(a.name).toLowerCase().startsWith(key) ? 1 : 0)); };
+
 export async function printImagingReport(orderId) {
   const o = await api.get(`/imaging/orders/${orderId}`);
   const images = await printableImages('order', orderId);
-  const s = o.settings || {}, r = o.report || {};
+  const r = o.report || {};
   printDocument(`${o.label} — ${o.patient_name}`, `
     <div style="max-width:740px;margin:0 auto;font-family:Inter,Segoe UI,sans-serif;color:#172B4D">
       <div style="display:flex;justify-content:space-between;border-bottom:2px solid #881D2C;padding-bottom:8px">
-        <div><div style="font-size:18px;font-weight:700;color:#881D2C">${esc(s.hospital_name || '')}</div>
-          <div style="font-size:11px;color:#526176">${esc(s.address || '')}${s.phone ? `<br>Phone: ${esc(s.phone)}` : ''}<br>Department of Radiology & Imaging</div></div>
+        <div style="font-size:14px;font-weight:700;color:#881D2C;align-self:flex-end">Department of Radiology &amp; Imaging</div>
         <div style="text-align:right"><div style="font-size:13px;font-weight:700;letter-spacing:.08em">IMAGING REPORT${r.status === 'amended' ? ' — AMENDED' : ''}</div>
           <div style="font-size:11px;font-family:monospace">${esc(o.order_no)} · Version ${r.version_no || 1}</div>
           ${r.amendment_reason ? `<div style="font-size:10px;max-width:280px">Reason: ${esc(r.amendment_reason)}</div>` : ''}</div>

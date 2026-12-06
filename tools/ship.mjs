@@ -33,7 +33,9 @@ try {
   const pending = sh('git status --porcelain --untracked-files=no', { quiet: true }).trim();
   if (pending) {
     if (!message) throw new Error('There are changes to save. Give a short message: npm run ship -- "what changed"');
-    fs.writeFileSync(path.join(os.tmpdir(), 'ship-msg.txt'), `${message}\n\nCo-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>\n`);
+    // the co-author line names the assistant that prepared the change (SHIP_COAUTHOR), else the usual one
+    const coauthor = process.env.SHIP_COAUTHOR || 'Claude Sonnet 5.5 <noreply@anthropic.com>';
+    fs.writeFileSync(path.join(os.tmpdir(), 'ship-msg.txt'), `${message}\n\nCo-Authored-By: ${coauthor}\n`);
     sh(`git commit -q -F "${path.join(os.tmpdir(), 'ship-msg.txt')}"`);
   } else console.log('  nothing new to commit');
   sh('git push -q origin main');

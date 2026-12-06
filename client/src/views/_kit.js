@@ -303,7 +303,13 @@ export const optionList = (arr) => arr.map((v) => (typeof v === 'string' ? { val
 /** Open bills with money still due for this patient (earlier and current visits), shown when a patient is picked. */
 export async function showPendingDues(patient) {
   let rows = [];
-  try { const d = await api.get(`/bills?patient_id=${patient.id}`); rows = (d.rows || d).filter((b) => b.status !== 'cancelled' && (b.patient_due ?? b.balance) > 0.5); }
+  let stay = [];
+  try {
+    const d = await api.get(`/bills?patient_id=${patient.id}`);
+    const open = (d.rows || d).filter((b) => b.status !== 'cancelled' && (b.patient_due ?? b.balance) > 0.5);
+    // the running bill of a patient who is admitted now is not an overdue bill: it is settled at discharge, so it never raises this prompt by itself
+    stay = open.filter((b) => b.running_stay); rows = open.filter((b) => !b.running_stay);
+  }
   catch { return; }
   if (!rows.length) return;
   const total = rows.reduce((t, b) => t + (b.patient_due ?? b.balance), 0);
@@ -311,13 +317,15 @@ export async function showPendingDues(patient) {
     title: `Pending bills — ${esc(patient.name)}`, subtitle: `${rows.length} open bill${rows.length > 1 ? 's' : ''} · ₹${Math.round(total).toLocaleString('en-IN')} due`, size: 'md', stack: true,
     body: `<table class="tbl"><thead><tr><th>Bill</th><th>Date</th><th>Type</th><th class="num">Due</th><th></th></tr></thead><tbody>${rows.map((b) => `<tr><td class="font-data-mono">${esc(b.bill_no)}</td><td>${esc(b.bill_date || '')}</td><td>${esc(b.bill_type)}</td><td class="num font-semibold text-danger">₹${Math.round(b.patient_due ?? b.balance).toLocaleString('en-IN')}</td>
         <td class="text-right whitespace-nowrap">${can('payment.collect') && (b.bill_type !== 'PHARM' || can('pharmacy.dispense')) ? `<button class="btn-primary btn-xs" data-pd-collect="${b.id}">Collect</button> ` : ''}<a class="btn-secondary btn-xs" href="/bill/${b.id}" data-close>Bill details</a></td></tr>`).join('')}</tbody></table>
+      ${stay.length ? `<p class="text-body-sm mt-2"><b>Admitted now:</b> stay bill ${stay.map((b) => `${esc(b.bill_no)} is ₹${Math.round(b.patient_due ?? b.balance).toLocaleString('en-IN')} so far`).join(', ')} — settled at discharge (IP bill &amp; discharge), not listed above.</p>` : ''}
       <p class="text-body-sm text-on-surface-variant mt-2">Collect any of these here, one bill at a time — a patient can clear some now and the rest later.${can('pharmacy.dispense') ? '' : ' Pharmacy bills are collected at the pharmacy desk.'}</p>`,
     footer: '<button class="btn-secondary" data-close>Close</button>',
     onMount(el, close) {
       el.querySelectorAll('[data-pd-collect]').forEach((btn) => btn.addEventListener('click', async () => {
         const { collectBill } = await import('../collect.js');
         close();
-        await collectBill(+btn.dataset.pdCollect, () => showPendingDues(patient));   // reopen with what is still due
+        // on top of the form the patient was picked in: after the old due is paid the clerk carries on with that form
+        await collectBill(+btn.dataset.pdCollect, () => showPendingDues(patient), { stack: true });   // reopen with what is still due
       }));
     },
   });
@@ -333,37 +341,66 @@ export function patientPicker(container, onPick, { placeholder = 'Search UHID, n
   const input = node.querySelector('[data-pp-input]');
   const list = node.querySelector('[data-pp-list]');
   // 'Today' narrows the list to people active today; when nothing matches, the same search is offered across all patients
-  let widened = false;
-  const search = debounce(async () => {
-    const q = input.value.trim();
-    if (q.length < 2) { list.classList.add('hidden'); widened = false; return; }
+  let widened = false, shownFor = null, active = -1, seq = 0, picked = '';
+  const options = () => [...list.querySelectorAll('[data-id]')];
+  // keyboard and barcode-scanner use: the highlighted row is the one Enter will choose
+  const mark = (i) => {
+    const rows = options(); active = rows.length ? Math.max(0, Math.min(i, rows.length - 1)) : -1;
+    rows.forEach((b, n) => { const on = n === active; b.classList.toggle('pp-active', on); b.setAttribute('aria-selected', String(on)); b.querySelector('[data-pp-enter]')?.classList.toggle('hidden', !on); if (on) b.scrollIntoView({ block: 'nearest' }); });
+  };
+  const run = async () => {
+    const q = input.value.trim(), my = ++seq;
+    if (q.length < 2) { list.classList.add('hidden'); list.innerHTML = ''; widened = false; shownFor = null; active = -1; return; }
     const scope = todayOnly && !widened ? 'today' : undefined;
     const { rows } = await api.get(`/patients${qs({ q, limit: 10, activity: scope })}`);
+    if (my !== seq) return;   // a newer search has already replaced this one
+    shownFor = q;
     const offer = todayOnly && !widened && !rows.length ? `<button type="button" class="w-full text-left px-3 py-2.5 text-body-md text-primary hover:bg-surface-container-low" data-search-all>No patient active today matches “${esc(q)}”. Search all patients →</button>` : '';
     list.innerHTML = rows.length ? rows.map((p) => `
       <button type="button" class="w-full text-left px-3 py-2 hover:bg-surface-container-low border-b border-outline-variant/60 last:border-0" data-id="${p.id}">
         <div class="flex items-center justify-between gap-2">
           <span class="font-label-lg text-label-lg truncate">${esc(p.name)}</span>
-          <span class="font-data-mono text-label-sm text-on-surface-variant">${esc(p.uhid)}</span>
+          <span class="flex items-center gap-2 shrink-0"><span class="hidden pill-neutral !text-label-sm" data-pp-enter>Enter ↵</span><span class="font-data-mono text-label-sm text-on-surface-variant">${esc(p.uhid)}</span></span>
         </div>
         <div class="text-body-sm text-on-surface-variant">${p.age_years ?? '—'}y · ${esc(p.gender)} · ${esc(p.mobile || 'no mobile')}
           ${p.outstanding > 0 ? ` · <span class="text-danger">due ₹${p.outstanding}</span>` : ''}</div>
-      </button>`).join('')
+      </button>`).join('') + '<div class="px-3 py-1.5 text-label-sm text-on-surface-variant bg-surface-container-low">↑ ↓ to move · Enter to choose · or click a name</div>'
       : (offer || `<div class="px-3 py-3 text-body-md text-on-surface-variant">No patient matches “${esc(q)}”.</div>`);
     list.classList.remove('hidden');
-  }, 240);
+    mark(0);
+  };
+  const search = debounce(run, 240);
+  const pick = async (id) => {
+    const p = await api.get(`/patients/${id}`);
+    input.value = picked = `${p.name} — ${p.uhid}`;
+    list.classList.add('hidden'); list.innerHTML = ''; shownFor = null; active = -1; seq++;
+    onPick(p);
+    setTimeout(() => showPendingDues(p), 140);   // after the form has moved its cursor on, so closing the prompt puts the cursor back there
+  };
   input.addEventListener('input', () => { widened = false; search(); });
+  input.addEventListener('keydown', async (e) => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      if (!options().length || list.classList.contains('hidden')) return;
+      e.preventDefault(); mark(active + (e.key === 'ArrowDown' ? 1 : -1));
+    } else if (e.key === 'Enter') {
+      const q = input.value.trim();
+      if (q.length < 2) return;
+      e.preventDefault();   // never submit the surrounding form from the patient box
+      if (input.value === picked) return;   // the patient is already chosen
+      try {
+        if (shownFor !== q) await run();   // a scanner types and presses Enter before the list has loaded
+        const rows = options();
+        if (rows.length) await pick((rows[active] || rows[0]).dataset.id);
+        else if (list.querySelector('[data-search-all]')) { widened = true; await run(); if (options().length === 1) await pick(options()[0].dataset.id); }
+      } catch (err) { apiError(err); }
+    } else if (e.key === 'Escape' && !list.classList.contains('hidden')) { e.stopPropagation(); list.classList.add('hidden'); }
+  });
   list.addEventListener('click', (e) => { if (e.target.closest('[data-search-all]')) { widened = true; search(); input.focus(); } });
   input.addEventListener('blur', () => setTimeout(() => list.classList.add('hidden'), 180));
   input.addEventListener('focus', () => { if (list.innerHTML) list.classList.remove('hidden'); });
-  list.addEventListener('mousedown', async (e) => {
+  list.addEventListener('mousedown', (e) => {
     const b = e.target.closest('[data-id]');
-    if (!b) return;
-    const p = await api.get(`/patients/${b.dataset.id}`);
-    input.value = `${p.name} — ${p.uhid}`;
-    list.classList.add('hidden');
-    onPick(p);
-    showPendingDues(p);
+    if (b) pick(b.dataset.id).catch(apiError);
   });
   if (autofocus) setTimeout(() => input.focus(), 40);
   return { input, clear: () => { input.value = ''; list.innerHTML = ''; } };
@@ -383,7 +420,9 @@ export function live({ topics = [], events = [], load, interval = 0 }) {
   const refresh = async (context) => {
     if (disposed) return;
       const editing = document.activeElement;
-      if (!context?.first && (document.querySelector?.('[role="dialog"][aria-modal="true"]') || (editing?.closest?.('#view') && editing.matches?.('input,textarea,select,[contenteditable="true"]')))) {
+      // a list's filter bar is drawn once and never redrawn by load(): a cursor resting in Find (or a date / status box) must not freeze the list
+      const draft = editing?.closest?.('#view') && editing.matches?.('input,textarea,select,[contenteditable="true"]') && !editing.closest('[data-filters]');
+      if (!context?.first && (document.querySelector?.('[role="dialog"][aria-modal="true"]') || draft)) {
         pending = context;
         return;
       }

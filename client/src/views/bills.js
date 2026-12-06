@@ -30,6 +30,12 @@ export async function mount(ctx) {
   let overview=false;
   if(ctx.query.type==='PHARM')root.querySelectorAll('[data-new],[data-op-procedure],[data-new-op],[data-new-ip],[data-bill-view="ip"],[data-bill-view="pharmacy"],a[href="/collections"]').forEach(button=>button.remove());
   wireFilters(root, (v) => { f = { ...f, ...v }; load(); });
+  if (ctx.query.due) {   // the unpaid list itself is the job: no figure tiles above it, the cursor waits in Find
+    $('[data-kpis]', root)?.classList.add('hidden');
+    root.classList.add('bills-due');   // fewer columns, so the Collect button is on screen without scrolling sideways
+    root.querySelector('[data-bill-view="today"]')?.parentElement.insertAdjacentHTML('beforebegin', '<style>.bills-due table:has([data-rows]) th:nth-child(3),.bills-due [data-rows] td:nth-child(3),.bills-due table:has([data-rows]) th:nth-child(6),.bills-due [data-rows] td:nth-child(6),.bills-due table:has([data-rows]) th:nth-child(9),.bills-due [data-rows] td:nth-child(9),.bills-due table:has([data-rows]) th:nth-child(11),.bills-due [data-rows] td:nth-child(11){display:none}</style><div class="rounded-lg border border-primary bg-primary/5 px-4 py-2.5 text-body-lg" data-due-hint><b>Collect pending payment:</b> every bill with money still to collect, from any date. Type the patient’s name, mobile or bill number in <b>Find</b>, then click <b>Collect</b> on the row.</div>');
+    setTimeout(() => root.querySelector('[data-f="q"]')?.focus(), 80);
+  }
 
   async function load() {
     if(ctx.query.type==='PHARM')f.type='PHARM';
@@ -803,6 +809,7 @@ export async function newBill(after, opd = false, {patientId=null,encounterId=nu
 
       const selectPatient=async (p) => {
         picked = p;
+        setTimeout(() => root.querySelector('[data-service-search]')?.focus(), 80);   // patient chosen: the cursor goes to the service box
         if(can('ipd.view')){
           const data=await api.get(`/ipd/admissions${qs({q:p.uhid})}`);
           if(picked.id!==p.id)return;
@@ -846,7 +853,9 @@ export async function newBill(after, opd = false, {patientId=null,encounterId=nu
       };
 
       const svcInput = root.querySelector('[data-svc]'), qtyInput = root.querySelector('[data-newqty]'), preview = root.querySelector('[data-linepreview]');
-      const serviceLabel = s => `${s.name} — ${money(s.price,2)}`;
+      // a service with no rate in Fees & Tariffs is still offered (flagged): the desk types the rate on the line
+      const priced = s => Number(s.price) > 0;
+      const serviceLabel = s => priced(s) ? `${s.name} — ${money(s.price,2)}` : `${s.name} — rate not set (type the rate)`;
       const searchInput=root.querySelector('[data-service-search]');
       const suggestions=document.createElement('div');
       suggestions.className='hidden border border-outline-variant rounded-lg bg-white mb-2';
@@ -857,7 +866,7 @@ export async function newBill(after, opd = false, {patientId=null,encounterId=nu
       const fillList = () => {
         const selected=svcInput.value;
         const query=searchInput.value.trim().toLowerCase();
-        const matches=servicesFor(form.bill_type.value).filter(s=>Number(s.price)>0 && (!query || `${s.name} ${s.code||''}`.toLowerCase().includes(query)));
+        const matches=servicesFor(form.bill_type.value).filter(s=>(priced(s) || query) && (!query || `${s.name} ${s.code||''}`.toLowerCase().includes(query))).sort((a,b)=>priced(b)-priced(a));
         svcInput.innerHTML='<option value="">Choose a service…</option>'+matches.map(s=>`<option value="${s.id}">${esc(serviceLabel(s))}</option>`).join('');
         if(matches.some(s=>String(s.id)===selected))svcInput.value=selected;
         else if(matches.length===1)svcInput.value=String(matches[0].id);
@@ -917,7 +926,14 @@ export async function newBill(after, opd = false, {patientId=null,encounterId=nu
         fillList();
         suggestions.classList.add('hidden');
         qtyInput.value = '1';
-        showPreview(); total(); searchInput.focus();
+        showPreview(); total();
+        if (priced(sv)) { searchInput.focus(); return; }
+        // no rate in the master: the cursor waits in the Rate box of the new line; Enter goes back to the search
+        const rateBox = tr.querySelector('[data-r]');
+        rateBox.value = ''; rateBox.placeholder = 'Type rate'; rateBox.title = 'No rate is set for this service — type the amount to charge';
+        rateBox.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); searchInput.focus(); } });
+        rateBox.focus();
+        toast(`${sv.name} has no rate set — type the amount in its Rate box`, 'warning');
       };
       qtyInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); addLine(); } });
       svcInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); if (chosen()) qtyInput.select(); } });

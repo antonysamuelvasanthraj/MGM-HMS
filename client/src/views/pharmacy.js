@@ -210,6 +210,7 @@ function wireCounter(root, reload) {
     patient = p; ipMode = null; admissionLookupFailed = false;
     const input = $('[data-pp-input]', root); if (input) input.value = `${p.name} — ${p.uhid}`;
     showPatient(root); paintCart(root);
+    setTimeout(() => $('[data-msearch]', root)?.focus(), 80);   // customer chosen: the cursor goes to the medicine box
   };
   $('[data-quick-reg]', root).onclick = () => openNewPatient(async (p) => pickPatient(await api.get(`/patients/${p.id}`)));
   patientPicker($('[data-picker]', root), async (p) => {
@@ -225,7 +226,8 @@ function wireCounter(root, reload) {
     } catch(error) { if(patient?.id!==p.id)return;apiError(error,'Could not verify OP / IP stock source. Select the patient again.'); }
     if (cart.length && ipMode) { cart.length = 0; paintCart(root); toast('Cart cleared — this patient is admitted, so medicines come from the IP store', 'info'); }
     showPatient(root);
-  }, { placeholder: 'UHID, name or mobile — any patient' });
+    setTimeout(() => $('[data-msearch]', root)?.focus(), 80);   // customer chosen: the cursor goes to the medicine box
+  }, { placeholder: 'UHID, name or mobile — any patient', autofocus: manualRx() });   // paper counter opens with the cursor in Customer; with e-prescriptions the waiting list must keep updating, so nothing is focused
   root.addEventListener('change', (e) => {
     if (!e.target.matches('[data-ipmode]')) return;
     if (cart.length) { cart.length = 0; paintCart(root); }
@@ -438,11 +440,23 @@ function wireCounter(root, reload) {
         mode, collect: false,
         items: cart.map((i) => ({ medicine_id: i.medicine_id, qty: i.qty, rate: i.rate, batch_id: i.batch_id, prescription_item_id: i.prescription_item_id })),
       });
-      toast(`${r.bill.bill_no} · ${money(r.bill.total, 2)} dispensed`, 'success', {
+      if (ipMode) {
+        // An in-patient issue is a charge on the running IP bill, not a pharmacy sale: say what was issued (not the
+        // whole IP bill), and give the pharmacy its own paper — the IP bill itself belongs to the billing desk.
+        const lines = cart.map((i) => ({ description: i.name, qty: i.qty, rate: i.rate, batch_no: i.batch_no, expiry: i.expiry, amount: Math.round(i.qty * i.rate * 100) / 100 }));
+        const total = Math.round(lines.reduce((t, l) => t + l.amount, 0) * 100) / 100;
+        const slip = { name: patient.name, uhid: patient.uhid, ip_no: ipMode.ip_no, bill_no: r.bill.bill_no, lines, total, at: new Date().toLocaleString('en-IN'), by: state.user?.name || '' };
+        toast(`${money(total, 2)} of medicines added to in-patient bill ${r.bill.bill_no}. No money is taken at the pharmacy — it is settled at the billing desk.`, 'success', {
+          title: `Issued to ${patient.name} · ${ipMode.ip_no}`, timeout: 12000,
+          action: { label: 'Print issue slip', run: () => printIssueSlip(slip) },
+        });
+        // only a login that can open in-patient bills is offered the payment window (a pharmacy-only login cannot see them)
+        if (seesIpBills() && can('payment.collect') && (['self','credit'].includes(r.bill.payer_type || 'self') || r.bill.patient_due > 0)) collectBill(r.bill.id, reload, { current: { title: 'Medicines just issued', lines, total } });   // received now, or left due on the IP bill
+      } else toast(`${r.bill.bill_no} · ${money(r.bill.total, 2)} dispensed`, 'success', {
         title: 'Sale complete',
         action: { label: 'Print bill', run: () => printBill(r.bill.id) },   // the GST tax invoice is the pharmacy document; no separate receipt
       });
-      if (ipMode) { toast(`Charged to IP bill ${r.bill.bill_no}`, 'info'); if (can('payment.collect') && (['self','credit'].includes(r.bill.payer_type || 'self') || r.bill.patient_due > 0)) collectBill(r.bill.id, reload, { current: { title: 'Medicines just issued', lines: cart.map((i) => ({ description: i.name, qty: i.qty, amount: Math.round(i.qty * i.rate * 100) / 100 })), total: cart.reduce((t, i) => t + i.qty * i.rate, 0) } }); }   // received now, or left due on the IP bill
+      if (ipMode) { /* handled above */ }
       else if (r.bill.payer_type === 'self' && r.bill.balance > 0) collectBill(r.bill.id, reload, { mode: mode === 'card' ? 'debit_card' : mode }); // keep the counter's chosen mode
       else if (r.bill.deferred_collection) toast('Recorded against the patient and payer case / approved due. Collect only the patient share; payer settlement is recorded when received.', 'info');
       ipMode = null;
@@ -461,6 +475,24 @@ function wireCounter(root, reload) {
 
   paintCart(root);
   return offerSubstitutes;
+}
+
+/** Same rule as the server's bill visibility: a pharmacy-desk login sees pharmacy bills only, never the in-patient bill. */
+const seesIpBills = () => can('admin.view') || can('finance.view') || can('insurance.view') || can('dash.owner')
+  || (!['pharmacy', 'pharmacy_all', 'store', 'pharmacy_admin'].includes(state.user?.role) && can('op.collect'));
+
+/** The paper that goes to the ward with medicines issued to an in-patient. Not a receipt: the amount is on the IP bill. */
+function printIssueSlip(s) {
+  printDocument(`Medicine issue slip — ${s.name}`, `
+    <div style="display:flex;justify-content:space-between;align-items:flex-end;border-bottom:2px solid #881D2C;padding-bottom:6px">
+      <div style="font-size:16px;font-weight:700">Pharmacy — medicines issued to in-patient</div><div>${esc(s.at)}</div></div>
+    <p style="margin:10px 0"><b>${esc(s.name)}</b> · ${esc(s.uhid || '')} · ${esc(s.ip_no || '')} · added to in-patient bill <b>${esc(s.bill_no)}</b></p>
+    <table class="tbl"><thead><tr><th>#</th><th>Medicine</th><th>Batch</th><th>Expiry</th><th style="text-align:right">Qty</th><th style="text-align:right">Rate</th><th style="text-align:right">Amount</th></tr></thead>
+      <tbody>${s.lines.map((l, n) => `<tr><td>${n + 1}</td><td>${esc(l.description)}</td><td>${esc(l.batch_no || '—')}</td><td>${esc(String(l.expiry || '').slice(0, 7))}</td>
+        <td style="text-align:right">${l.qty}</td><td style="text-align:right">${money(l.rate, 2)}</td><td style="text-align:right">${money(l.amount, 2)}</td></tr>`).join('')}</tbody></table>
+    <p style="text-align:right;margin-top:8px"><b>Total added to the in-patient bill: ${money(s.total, 2)}</b></p>
+    <p style="margin-top:8px">This is not a receipt. No money is taken at the pharmacy for this issue; the amount is on the in-patient bill and is settled at the billing desk.</p>
+    <div style="display:flex;justify-content:space-between;margin-top:40px"><span>Issued by: ${esc(s.by)}</span><span>Received by (ward nurse): ______________________</span></div>`);
 }
 
 /** A small figure chip — the pharmacy counter needs the numbers, not big cards. */
@@ -496,7 +528,8 @@ function showPatient(root, adm = ipMode) {
   const note = $('[data-collection-note]', root);
   if (note) {
     note.classList.toggle('hidden', !deferred);
-    note.textContent = ipMode ? 'Added to the running IP bill. After issue, record any payment received now, or leave it due.' : 'Recorded as payer / approved due. Only self-pay is collected immediately; co-pay and exclusions are collected separately.';
+    note.textContent = ipMode ? (seesIpBills() ? 'Added to the running IP bill. After issue, record any payment received now, or leave it due.' : 'In-patient: the medicines are added to the running IP bill. No money is taken at the pharmacy — the bill is settled at the billing desk. Print the issue slip after issuing.')
+      : 'Recorded as payer / approved due. Only self-pay is collected immediately; co-pay and exclusions are collected separately.';
   }
   const el = $('[data-pat-name]', root);
   root.querySelector('[data-package-summary]')?.remove();

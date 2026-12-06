@@ -230,7 +230,8 @@ billing.get('/bills', requirePerm('billing.view'), h((req) => {
     `SELECT b.*, p.uhid, p.name patient_name, p.mobile,
             e.token_no, e.encounter_no, d.name doctor_name, c.name counter_name,
             (SELECT group_concat(DISTINCT i.category) FROM bill_items i WHERE i.bill_id=b.id) categories,
-            (SELECT coalesce(sum(i.discount),0) FROM bill_items i WHERE i.bill_id=b.id AND i.waiver_of IS NULL) line_discount
+            (SELECT coalesce(sum(i.discount),0) FROM bill_items i WHERE i.bill_id=b.id AND i.waiver_of IS NULL) line_discount,
+            (b.bill_type='IP' AND EXISTS(SELECT 1 FROM admissions a WHERE a.encounter_id=b.encounter_id AND a.status<>'discharged')) running_stay
        FROM bills b JOIN patients p ON p.id=b.patient_id
        LEFT JOIN encounters e ON e.id=b.encounter_id
        LEFT JOIN users d ON d.id=coalesce(b.doctor_id,e.doctor_id)
@@ -641,7 +642,7 @@ billing.get('/payments', requirePerm('billing.view'), h((req) => {
   else if (req.query.mode && req.query.mode !== 'all') { extra.push('pm.mode = ?'); args.push(req.query.mode); }
   if (req.query.counter_id && req.query.counter_id !== 'all') { extra.push('pm.counter_id = ?'); args.push(+req.query.counter_id); }
   if (req.query.user_id) { extra.push('pm.received_by = ?'); args.push(+req.query.user_id); }
-  if (req.query.q) { extra.push('(pm.receipt_no LIKE ? OR p.name LIKE ? OR p.uhid LIKE ?)'); const l = `%${req.query.q}%`; args.push(l, l, l); }
+  if (req.query.q) { extra.push('(pm.receipt_no LIKE ? OR p.name LIKE ? OR p.uhid LIKE ? OR p.mobile LIKE ? OR pm.bill_id IN (SELECT id FROM bills WHERE bill_no LIKE ?))'); const l = `%${req.query.q}%`; args.push(l, l, l, l, l); }
   // cancelled receipts stay on the ledger when asked for (struck through); totals never count them
   const wAll = extra.length ? `WHERE ${extra.join(' AND ')}` : '';
   extra.push('pm.cancelled = 0');

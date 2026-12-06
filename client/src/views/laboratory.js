@@ -236,6 +236,14 @@ function openResultEntry(orderId, after, readOnly = false) {
         root.querySelector('[data-record-outside]')?.addEventListener('click', () => {
           close(); recordReportDialog({ ...o, id: orderId, provider_name: o.provider_name || '' }, () => after?.());
         });
+        // keyboard entry down the column: Enter or ↓ goes to the next parameter, ↑ to the previous; after the last value Enter moves on
+        root.querySelector('[data-rt]')?.addEventListener('keydown', (e) => {
+          if (!e.target.matches('[data-v]') || !['Enter', 'ArrowDown', 'ArrowUp'].includes(e.key)) return;
+          e.preventDefault();
+          const boxes = [...root.querySelectorAll('[data-rt] [data-v]')], next = boxes[boxes.indexOf(e.target) + (e.key === 'ArrowUp' ? -1 : 1)];
+          if (next) { next.focus(); next.select(); }
+          else if (e.key === 'Enter') (root.querySelector('[data-remarks]') || root.querySelector('[data-save-verify]'))?.focus();
+        });
         // live flagging
         root.querySelectorAll('[data-v]').forEach((inp) => {
           inp.addEventListener('input', () => {

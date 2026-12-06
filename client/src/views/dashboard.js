@@ -12,6 +12,7 @@ import {
   compactMoney, fmtTime, fmtDate, fmtDateTime, ago, pill, priorityPill, setting, emptyState, todayISO, toast, apiError, confirmDialog, doctors, billStatus, payerPill, isPayer, remindBill,
 } from './_kit.js';
 import { chart } from '../charts.js';
+import { NAV } from '../shell/nav.js';
 import { collectBill } from '../collect.js';
 import { exportWorkbook } from '../excel.js';
 
@@ -94,7 +95,7 @@ export async function mount(ctx) {
   function renderHeader(d) {
     const tabs = root.querySelector('[data-views]');
     tabs.innerHTML = (d.available || []).length > 1 ? d.available.map((v) => `<button type="button" data-view="${v}" role="tab"
-      aria-selected="${v === d.view}" class="px-3 h-8 rounded font-label-md text-label-md ${v === d.view ? 'bg-white shadow-sm text-on-surface' : 'text-on-surface-variant hover:text-on-surface'}">${VIEW_LABEL[v]}</button>`).join('') : '';
+      aria-selected="${v === d.view}" class="px-3 h-8 rounded font-label-md text-label-md ${v === d.view ? 'bg-white shadow-sm text-on-surface' : 'text-on-surface-variant hover:text-on-surface'}">${v === 'lab' && d.category === 'imaging' ? 'Scans & X-ray' : VIEW_LABEL[v]}</button>`).join('') : '';
     tabs.classList.toggle('hidden', !((d.available || []).length > 1));
     const ctl = root.querySelector('[data-controls]');
     const isOwner = d.view === 'owner';
@@ -248,13 +249,14 @@ const JOBS = {
     ['payments', 'Collect pending payment', 'Every unpaid bill — click Collect on the row', '/bills?due=1', () => can('op.collect') || can('payment.collect')],
     ['bed', 'Admit a patient (IP)', 'Choose the bed and start the in-patient bill', '/bills?new=ip', () => can('ipd.admit')],
     ['logout', 'IP bill and discharge', 'Final bill, settle and send the patient home', '/discharge', () => can('ipd.view') || can('ipd.discharge')],
-    ['print', 'Reprint bill / receipt', 'Find any bill or receipt and print it again', '/billing-desk?desk=reception&tab=receipts', () => can('payment.view') || can('billing.view')],
+    ['print', 'Reprint bill / receipt', 'Find any bill or receipt and print it again', '/receipts', () => can('payment.view')],
     ['search', 'Find a patient', 'Visits, bills, reports and admissions in one place', '/patient-record', () => can('patient.view') || can('patient.create')],
     ['point_of_sale', 'Close my counter', 'Count the cash and hand over at shift end', '/day-report', () => can('payment.collect') || can('op.collect')],
   ],
   pharmacy: [
     ['shopping_cart', 'Sell medicines', 'Pick the patient, add medicines, take payment', '/billing-desk?desk=pharmacy', () => can('pharmacy.dispense')],
-    ['local_shipping', 'Receive stock (GRN)', 'Enter the supplier invoice into Central store', '/grn', () => can('inventory.write') || can('inventory.view')],
+    ['local_shipping', 'Receive stock (GRN)', 'Enter the supplier invoice into Central store', '/grn?new=1', () => can('purchase.write')],
+    ['receipt', 'Purchases received', 'Past supplier invoices (GRN) and payments', '/grn', () => !can('purchase.write') && can('purchase.view')],
     ['swap_horiz', 'Move stock to a counter', 'Central to OP, IP, ward or theatre', '/stock-transfers', () => can('inventory.write') || can('inventory.view')],
     ['assignment_return', 'Returns', 'Patient returns and returns to the supplier', '/returns', () => can('pharmacy.dispense') || can('inventory.write')],
     ['inventory_2', 'Check stock and expiry', 'Every medicine by store, batch and expiry', '/stock', () => can('inventory.view')],
@@ -264,7 +266,8 @@ const JOBS = {
   ],
   insurance: [
     ['add_moderator', 'New insurance / scheme case', 'Start a case for an insured, Aarogyasri or corporate patient', '/insurance', () => can('insurance.view')],
-    ['fact_check', 'Requests waiting for me', 'Payer changes, free and due approvals', '/approvals', () => can('insurance.view') || can('approval.view')],
+    ['fact_check', 'Requests waiting for me', 'Payer changes, free and due approvals', '/approvals', () => can('payment.approve_free')],
+    ['request_quote', 'Money owed by payers', 'Insurer, scheme and company dues by age', '/accounts?tab=receivables', () => can('finance.receivables') || can('finance.view')],
     ['handshake', 'Payers and agreed rates', 'Insurers, TPAs, corporates and their tariffs', '/payers', () => can('insurance.view')],
     ['inventory', 'Packages', 'Fixed-price packages and what they include', '/packages', () => can('insurance.view') || can('billing.view')],
     ['receipt_long', 'Patient bills', 'Open a bill to see what the payer and the patient owe', '/bills', () => can('billing.view')],
@@ -281,7 +284,8 @@ const JOBS = {
   nurse: [
     ['bed', 'Bed board', 'Who is in which bed, and free beds', '/admissions', () => can('ipd.view')],
     ['vaccines', 'Nursing charts', 'Vitals, medicines given and notes', '/nursing', () => !paperDoctors() && (can('nursing.view') || can('patient.clinical'))],
-    ['list_alt', 'Ask pharmacy for medicines', 'Ward request (indent) and ward stock', '/indents', () => can('ipd.indent') || can('ipd.view')],
+    ['list_alt', 'Ask pharmacy for medicines', 'Pick the in-patient and list what is needed', '/indents?new=1', () => can('ipd.indent') || can('nursing.write')],
+    ['inventory_2', 'Medicine requests sent', 'What the pharmacy has issued, and ward stock', '/indents', () => can('ipd.indent') || can('ipd.view')],
     ['assignment', 'Tests ordered', 'Lab and scan orders and their results', '/orders', () => can('order.view')],
     ['logout', 'Discharges', 'Patients going home and what is pending', '/discharge', () => can('ipd.view')],
     ['cleaning_services', 'Beds to clean', 'Beds waiting to be made ready', '/housekeeping', () => can('beds.clean') || can('ipd.manage')],
@@ -296,8 +300,14 @@ const JOBS = {
     ['search', 'Find a patient', 'Visits, reports and admissions in one place', '/patient-record', () => can('patient.view')],
   ],
 };
+/** A job is offered only when its screen will really open for this login (same rule as the router). */
+function routeOpen(route) {
+  const base = route.split('?')[0];
+  const entries = NAV.flatMap((g) => g.items).filter((i) => i.route.split('?')[0] === base);
+  return !entries.length || entries.some((i) => !i.perm || (Array.isArray(i.perm) ? i.perm.some(can) : can(i.perm)));
+}
 function taskPanel(view) {
-  const jobs = (JOBS[view] || []).filter((j) => { try { return j[4](); } catch { return false; } });
+  const jobs = (JOBS[view] || []).filter((j) => { try { return j[4]() && routeOpen(j[3]); } catch { return false; } });
   if (!jobs.length) return '';
   return `<div class="card p-4 print:hidden" data-jobs><div class="flex items-baseline flex-wrap gap-x-3 gap-y-1 mb-3"><h2 class="text-title-lg font-semibold text-on-surface">What do you want to do?</h2><p class="text-body-md text-on-surface-variant">Click the job — the right form opens.</p></div>
     <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-2.5">${jobs.map(([icon, label, hint, route], i) => `<button type="button" data-go="${route}" class="text-left rounded-lg border ${i === 0 ? 'border-primary bg-primary/5' : 'border-outline-variant bg-white'} hover:bg-surface-container-low hover:border-primary px-3 py-3 flex items-start gap-3 transition-colors">
@@ -409,7 +419,7 @@ function pharmacy(d, f) {
     ])}
     ${k.emergency_pending ? `<div class="rounded-lg border border-danger/40 bg-danger-bg px-4 py-3 text-body-md text-danger flex items-center gap-2"><span class="material-symbols-outlined">warning</span>
       ${k.emergency_pending} emergency stock move(s) are waiting for the in-charge's approval. <button class="btn-secondary btn-xs ml-auto" data-go="/stock-transfers">Open transfers</button></div>` : ''}
-    ${pharmQueue(d, f)}
+    ${setting('workflow_pharmacy', 'eprescription') === 'manual' ? '' : pharmQueue(d, f)}
     ${card({ title: 'Sales, collections, due and returns', subtitle: `${s.from === s.to ? fmtDate(s.to) : `${fmtDate(s.from)} – ${fmtDate(s.to)}`} · cancelled bills excluded`,
       actions: `${chips('data-graph', [['hourly', 'Hourly'], ['7d', '7 days'], ['30d', '30 days'], ['monthly', 'Monthly'], ['custom', 'Custom']], f.graph)}
         ${f.graph === 'custom' ? `<input type="date" class="field field-sm !h-8 !w-auto" data-gfrom value="${esc(f.gfrom || s.from)}" aria-label="Graph from"><input type="date" class="field field-sm !h-8 !w-auto" data-gto value="${esc(f.gto || s.to)}" aria-label="Graph to">` : ''}`,
@@ -541,8 +551,8 @@ function reception(d, f) {
       { label: 'Admissions', value: n0(k.admissions), sub: `${n0(k.in_house)} in house` },
       { label: 'Discharges', value: n0(k.discharges) },
       { label: 'Pending admissions', value: n0(k.pending_admissions), tone: k.pending_admissions ? 'warning' : '' },
-      { label: 'Vitals queue', value: n0(k.vitals_queue), tone: k.vitals_queue ? 'warning' : '' },
-      { label: 'Doctor queue', value: n0(k.doctor_queue) },
+      ...(paperDoctors() ? [] : [{ label: 'Vitals queue', value: n0(k.vitals_queue), tone: k.vitals_queue ? 'warning' : '' },
+        { label: 'Doctor queue', value: n0(k.doctor_queue) }]),   // paper mode: no on-screen vitals or doctor queue
       { label: 'Tests awaiting payment', value: n0((+k.lab_queue || 0) + (+k.imaging_queue || 0)), sub: `Lab ${n0(k.lab_queue)} · Imaging ${n0(k.imaging_queue)} · ${m2((+k.lab_queue_amount || 0) + (+k.imaging_queue_amount || 0))}`, tone: (k.lab_queue || k.imaging_queue) ? 'warning' : '', go: '/service-payments' },
       { label: 'Collected today', value: m2(k.collected), tone: 'success' },
       { label: 'Due today', value: m2(k.due_today), tone: k.due_today ? 'danger' : '', sub: 'Billed today, unpaid' },
@@ -566,7 +576,10 @@ function reception(d, f) {
       chartCard('Patient flow by hour', 'rflow', { sub: 'OP and ER registrations' }),
     )}
     ${grid2(
-      card({ title: 'Doctor queues', subtitle: 'Listed by name — a live picture, not a ranking', pad: false,
+      paperDoctors() ? card({ title: 'OP visits by doctor today', subtitle: 'Doctors see patients on paper — “Seen” is what the desk has marked', pad: false,
+        body: tbl([['Doctor'], ['Visits', 'r'], ['Marked seen', 'r']], d.doctors.map((x) => `<tr><td>${esc(x.doctor)}</td>
+          <td class="num">${n0((+x.waiting || 0) + (+x.completed || 0))}</td><td class="num">${n0(x.completed)}</td></tr>`), 'No OP visits today.') })
+      : card({ title: 'Doctor queues', subtitle: 'Listed by name — a live picture, not a ranking', pad: false,
         body: tbl([['Doctor'], ['Waiting', 'r'], ['Completed', 'r'], ['Now seeing'], ['Avg wait', 'r']], d.doctors.map((x) => `<tr><td>${esc(x.doctor)}</td>
           <td class="num">${n0(x.waiting)}</td><td class="num">${n0(x.completed)}</td><td class="font-data-mono">${x.current_token ?? '—'}</td><td class="num">${x.avg_wait != null ? `${x.avg_wait} min` : '—'}</td></tr>`), 'No OP visits today.') }),
       listCard(`Admitted patients (${d.inpatients.length}) — running IP bills`, d.inpatients, (a) => `<tr>
@@ -621,17 +634,17 @@ const payPill = (p) => {
 };
 
 function lab(d) {
-  const k = d.kpis;
+  const k = d.kpis, scan = d.category === 'imaging';   // the scan room has studies and reports, not samples
   return `
     ${tiles([
       { label: 'Awaiting payment', value: n0(k.awaiting_payment), sub: 'Blocked until paid or approved', icon: 'payments', tone: k.awaiting_payment ? 'warning' : 'neutral' },
       { label: 'Paid, not done', value: n0(k.paid), icon: 'verified', tone: 'success' },
       { label: 'Due approved', value: n0(k.due_approved), icon: 'approval', tone: 'info' },
-      { label: 'Samples pending', value: n0(k.samples_pending), icon: 'colorize', tone: k.samples_pending ? 'warning' : 'success' },
-      { label: 'Collected', value: n0(k.collected), icon: 'science' },
-      { label: 'Processing', value: n0(k.processing), icon: 'progress_activity' },
-      { label: 'To verify', value: n0(k.reports_pending), sub: `${n0(k.completed_today)} published today`, icon: 'fact_check', tone: k.reports_pending ? 'warning' : 'success' },
-      { label: 'Critical values', value: n0(k.critical), sub: `Revenue today ${compactMoney(k.revenue_today)}`, icon: 'warning', tone: k.critical ? 'danger' : 'success' },
+      { label: scan ? 'Studies to do' : 'Samples pending', value: n0(k.samples_pending), icon: scan ? 'radiology' : 'colorize', tone: k.samples_pending ? 'warning' : 'success' },
+      { label: scan ? 'Study done' : 'Collected', value: n0(k.collected), icon: scan ? 'task_alt' : 'science' },
+      { label: scan ? 'Report being typed' : 'Processing', value: n0(k.processing), icon: 'progress_activity' },
+      { label: scan ? 'Reports to sign' : 'To verify', value: n0(k.reports_pending), sub: `${n0(k.completed_today)} ${scan ? 'reported' : 'published'} today`, icon: 'fact_check', tone: k.reports_pending ? 'warning' : 'success' },
+      { label: scan ? 'Critical findings' : 'Critical values', value: n0(k.critical), sub: `Revenue today ${compactMoney(k.revenue_today)}`, icon: 'warning', tone: k.critical ? 'danger' : 'success' },
     ])}
     ${grid2(chartCard('Work by status', 'status', { sub: 'Open orders plus today’s published' }), chartCard('Orders — last 14 days', 'volume'))}
     ${listCard('Worklist', d.worklist, (o) => `<tr>
@@ -645,29 +658,30 @@ function lab(d) {
 /* ------------------------------------------------------------------ nurse */
 
 function nurse(d) {
-  const k = d.kpis;
+  const k = d.kpis, paper = paperDoctors();   // paper mode: charts, vitals and doctor orders are on paper — only beds and medicine requests are on screen
   return `
     ${tiles([
       { label: 'Admitted', value: n0(k.admitted), icon: 'hotel', tone: 'info' },
       { label: 'Beds', value: `${n0(k.beds_occupied)}/${n0(k.beds_total)}`, sub: `${k.occupancy}% occupied · ${n0(k.beds_vacant)} free`, icon: 'bed' },
-      { label: 'Medicines due (2h)', value: n0(k.meds_due), sub: `${n0(k.meds_overdue)} overdue`, icon: 'medication', tone: k.meds_overdue ? 'danger' : k.meds_due ? 'warning' : 'success' },
-      { label: 'Vitals due', value: n0(k.vitals_due), sub: 'None in 6 hours', icon: 'monitor_heart', tone: k.vitals_due ? 'warning' : 'success' },
-      { label: 'Doctor orders', value: n0(k.doctor_orders), sub: 'Pending on IP patients', icon: 'assignment' },
-      { label: 'Notes today', value: n0(k.notes_today), icon: 'edit_note' },
-      { label: 'Indents open', value: n0(k.indents_open), sub: `${n0(k.consumables_today)} consumable requests today`, icon: 'inventory' },
-      { label: 'Discharge requests', value: n0(k.discharge_requests), icon: 'logout', tone: k.discharge_requests ? 'warning' : 'neutral' },
+      ...(paper ? [] : [
+        { label: 'Medicines due (2h)', value: n0(k.meds_due), sub: `${n0(k.meds_overdue)} overdue`, icon: 'medication', tone: k.meds_overdue ? 'danger' : k.meds_due ? 'warning' : 'success' },
+        { label: 'Vitals due', value: n0(k.vitals_due), sub: 'None in 6 hours', icon: 'monitor_heart', tone: k.vitals_due ? 'warning' : 'success' },
+        { label: 'Doctor orders', value: n0(k.doctor_orders), sub: 'Pending on IP patients', icon: 'assignment' },
+        { label: 'Notes today', value: n0(k.notes_today), icon: 'edit_note' }]),
+      { label: paper ? 'Medicine requests open' : 'Indents open', value: n0(k.indents_open), sub: paper ? 'Asked from the pharmacy, not yet issued' : `${n0(k.consumables_today)} consumable requests today`, icon: 'inventory' },
+      ...(paper ? [] : [{ label: 'Discharge requests', value: n0(k.discharge_requests), icon: 'logout', tone: k.discharge_requests ? 'warning' : 'neutral' }]),
     ])}
-    ${listCard('Ward census', d.census, (a) => `<tr>
+    ${listCard(paper ? 'Patients in the ward' : 'Ward census', d.census, (a) => `<tr>
       <td class="font-data-mono">${esc(a.bed_no || '—')}</td>
       <td><div class="font-label-lg">${esc(a.patient_name)}</div><div class="text-body-sm text-on-surface-variant">${esc(a.ip_no)} · ${a.age_years ?? '—'}y · ${esc(a.consultant || '')}</div></td>
       <td>${pill(a.status)}</td><td class="text-body-sm">Day ${(a.days || 0) + 1}</td>
-      <td>${a.meds_due ? `<span class="pill-warning pill-dot">${a.meds_due} meds due</span>` : ''}</td>
-      <td class="text-body-sm ${!a.last_vitals ? 'text-danger' : 'text-on-surface-variant'}">${a.last_vitals ? `Vitals ${ago(a.last_vitals)}` : 'No vitals yet'}</td>
-      <td class="text-right">${go('/nursing', 'Chart')}</td></tr>`, { empty: 'No patients are admitted.', action: go('/indents', 'Indents') })}
-    ${grid2(
+      ${paper ? '' : `<td>${a.meds_due ? `<span class="pill-warning pill-dot">${a.meds_due} meds due</span>` : ''}</td>
+      <td class="text-body-sm ${!a.last_vitals ? 'text-danger' : 'text-on-surface-variant'}">${a.last_vitals ? `Vitals ${ago(a.last_vitals)}` : 'No vitals yet'}</td>`}
+      <td class="text-right">${paper ? go('/admissions', 'Bed board') : go('/nursing', 'Chart')}</td></tr>`, { empty: 'No patients are admitted.', action: go('/indents', paper ? 'Medicine requests' : 'Indents') })}
+    ${paper ? chartCard('Beds in use', 'wards', { sub: 'Occupied beds of the total in each ward' }) : grid2(
       listCard('Medicines due in the next two hours', d.meds, (m) => `<tr><td class="font-data-mono">${fmtTime(m.due_at)}</td><td>${esc(m.drug)} <span class="text-on-surface-variant">${esc(m.dose || '')} ${esc(m.route || '')}</span></td>
         <td>${esc(m.patient_name)} <span class="text-on-surface-variant">${esc(m.bed_no || '')}</span></td></tr>`, { empty: 'Nothing due.' }),
-      chartCard('Ward occupancy', 'wards', { sub: 'Occupied beds per ward' }),
+      chartCard('Ward occupancy', 'wards', { sub: 'Occupied beds of the total in each ward' }),
     )}`;
 }
 
@@ -907,7 +921,8 @@ const DRAW = {
     draw('[data-chart="status"]', { type: 'hbar', data: d.by_status, money: false, label: 'Orders by status' });
     draw('[data-chart="volume"]', { type: 'area', data: d.volume, x: 'd', series: [{ key: 'v', label: 'Orders' }], money: false, label: 'Orders per day', avg: true, peak: true, stats: true });
   },
-  nurse: (d, draw) => draw('[data-chart="wards"]', { type: 'hbar', data: d.wards.map((w) => ({ label: w.ward, value: w.occupied || 0 })), money: false, label: 'Occupied beds by ward', empty: 'No wards set up' }),
+  // each ward says "occupied of total"; no share-of-all-wards percentage (1 bed in use must not read as "100%")
+  nurse: (d, draw) => draw('[data-chart="wards"]', { type: 'hbar', share: false, data: d.wards.map((w) => ({ label: `${w.ward} — ${w.occupied || 0} of ${w.total || 0}`, value: w.occupied || 0 })), money: false, label: 'Occupied beds by ward', empty: 'No wards set up' }),
   owner: (d, draw) => {
     draw('[data-chart="odepts"]', { type: 'hbar', data: d.revenue.departments.map((x) => ({ label: x.label, value: x.net })), empty: 'No revenue in this period' });
     draw('[data-chart="otrend"]', { type: 'combo', data: d.trend, x: 'd', height: 250, stats: true, avg: true, label: 'Revenue, collection and expense by day',

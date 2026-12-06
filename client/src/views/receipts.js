@@ -35,6 +35,7 @@ export async function mount(ctx) {
   }
 
   bind(root, 'click', '[data-print]', async (e, b) => printReceipt(await api.get(`/payments/${b.dataset.print}/receipt`)));
+  bind(root, 'click', '[data-print-bill]', async (e, b) => { try { (await import('./bills.js')).printBill(+b.dataset.printBill); } catch (err) { apiError(err); } });
   bind(root, 'click', '[data-cancel]', async (e, b) => {
     const r = await confirmDialog({ title: 'Cancel this receipt?', message: 'The amount leaves the day’s collection and the bill balance reopens.', confirmLabel: 'Cancel receipt', tone: 'danger', requireReason: true });
     if (!r) return;
@@ -56,7 +57,7 @@ function layout() {
     body: `
       ${kpiRow([], 4)}
       ${filterBar([
-        { type: 'search', key: 'q', label: 'Find', placeholder: 'Receipt, patient or UHID' },
+        { type: 'search', key: 'q', label: 'Find', placeholder: 'Receipt no, bill no, patient, UHID or mobile' },
         { type: 'date', key: 'from', label: 'From', value: f.from, width: 'w-[150px]' },
         { type: 'date', key: 'to', label: 'To', value: f.to, width: 'w-[150px]' },
         { type: 'select', key: 'mode', label: 'Mode', value: f.mode, options: [
@@ -71,7 +72,7 @@ function layout() {
           title: 'Receipts', actions: `<span class="font-data-mono text-body-sm text-on-surface-variant" data-count></span>`,
           maxHeight: '60vh',
           columns: [{ label: 'Receipt', width: '150px' }, { label: 'Patient' }, { label: 'Bill' },
-            { label: 'Mode' }, { label: 'Amount', cls: 'text-right' }, { label: 'Counter / by' }, { label: '', width: '110px' }],
+            { label: 'Mode' }, { label: 'Amount', cls: 'text-right' }, { label: 'Counter / by' }, { label: 'Print again', width: '250px' }],
         })}
         ${card({ title: 'Refunds', pad: false,
           body: `<div class="overflow-auto" style="max-height:60vh"><table class="tbl">
@@ -95,7 +96,8 @@ function rowHTML(p) {
     <td><div class="text-body-md">${esc(p.counter_name || '—')}</div>
       <div class="text-label-sm text-on-surface-variant">${esc(p.received_by_name || '')}</div></td>
     <td class="text-right whitespace-nowrap">
-      <button class="btn-ghost btn-xs" data-print="${p.id}" title="Print"><span class="material-symbols-outlined text-[15px]">print</span></button>
+      <button class="btn-secondary btn-xs" data-print="${p.id}" title="Print this receipt again"><span class="material-symbols-outlined text-[15px]">print</span> Receipt</button>
+      ${p.bill_id ? `<button class="btn-secondary btn-xs" data-print-bill="${p.bill_id}" title="Print the bill ${esc(p.bill_no || '')} again"><span class="material-symbols-outlined text-[15px]">receipt_long</span> Bill</button>` : ''}
       ${can('payment.refund') && p.amount > 0 && !p.cancelled ? `<button class="btn-ghost btn-xs" data-refund="${p.id}" title="Refund">
         <span class="material-symbols-outlined text-[15px]">undo</span></button>` : ''}
       ${can('payment.cancel') && p.amount > 0 && !p.cancelled ? `<button class="btn-ghost btn-xs" data-cancel="${p.id}" title="Cancel">

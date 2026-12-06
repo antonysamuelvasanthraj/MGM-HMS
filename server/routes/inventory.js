@@ -325,7 +325,7 @@ inventory.post('/indents/:id/dispense', requirePerm('pharmacy.dispense'), h((req
   emit(req, { topics: [...topics, 'ipd', 'billing'], event: 'indent.dispensed', data: { indent_id: ind.id, bill: r.bill },
     action: 'indent.dispense', entity: 'ward_indents', entityId: ind.id,
     detail: { after: { bill_no: r.bill.bill_no, lines: items.map((i) => ({ medicine_id: i.medicine_id, qty: i.qty })) } } });
-  return { indent: get('SELECT * FROM ward_indents WHERE id=?', ind.id), bill: r.bill };
+  return { indent: get('SELECT * FROM ward_indents WHERE id=?', ind.id), bill: r.bill, issued: r.issued, issued_total: r.issued_total };
 })));
 
 inventory.post('/indents/:id/cancel', requireAuth, h((req) => {

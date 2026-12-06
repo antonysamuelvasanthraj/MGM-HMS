@@ -414,6 +414,7 @@ export function dispense(req, b = {}) {
   }
 
   return tx(() => {
+    const lastItemBefore = one('SELECT coalesce(max(id),0) FROM bill_items');   // lines above this id are the ones this issue adds
     // Recheck current allergies in the write transaction, including held/Rx/ward flows.
     const conflicts=allergyConflicts(patientId,items);
     if(conflicts.length)fail(409,'medicine_allergy_conflict',{conflicts});
@@ -502,13 +503,16 @@ export function dispense(req, b = {}) {
     }
     const view = get('SELECT * FROM bills WHERE id=?', bid);
     view.items = all('SELECT * FROM bill_items WHERE bill_id=?', bid);
+    // what this issue added (an in-patient bill carries every earlier charge too): for the issue slip and the on-screen amount
+    const issued = all(`SELECT bi.id, bi.description, bi.qty, bi.rate, bi.amount, sb.batch_no, sb.expiry FROM bill_items bi
+      LEFT JOIN medicine_batches sb ON sb.id=bi.batch_id WHERE bi.bill_id=? AND bi.id>? ORDER BY bi.id`, bid, lastItemBefore);
     emit(req, {
       topics: [...TOPICS, 'billing', 'accounts', `patient:${patientId}`], event: 'pharmacy.dispensed',
       data: { bill: view, payment },
       action: 'pharmacy.dispense', entity: 'bills', entityId: bid,
       detail: { bill_no: view.bill_no, total: view.total, lines: items.length, after: { notes: note || null, location, admission_id: b.admission_id || null, rx_note: view.rx_note || null } },
     });
-    return { bill: view, payment };
+    return { bill: view, payment, issued, issued_total: money(issued.reduce((t, l) => t + l.amount, 0)) };
   });
 }
 pharmacy.post('/dispense', requirePerm('pharmacy.dispense'), h((req) => {
