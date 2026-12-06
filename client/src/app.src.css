@@ -267,6 +267,10 @@
 .counter-options[open]>summary { margin-bottom:12px; }
 @media(max-width:600px){.counter-identity{flex-direction:column;align-items:stretch}.counter-identity select{min-width:0}}
 .billing-workspace [data-desk-content] .page-head > div:first-child { display:none; }
+/* inside a desk the screen title is the desk tab, so the head is only a plain row of that screen's actions */
+.billing-workspace [data-desk-content] .page-head { background:none; border:0; box-shadow:none; padding:0; border-radius:0; }
+.billing-workspace [data-desk-content] .page-head::before { display:none; }
+.billing-workspace [data-desk-content] .page-head > div { max-width:none; justify-content:flex-start; }
 .billing-workspace [data-desk-content] .view-root > div { padding:0; }
 #app-shell.collapsed { grid-template-columns: var(--sidebar-w-collapsed) 1fr; }
 #app-shell.collapsed .nav-label,
@@ -590,7 +594,8 @@ html[data-theme="calm"] #topbar #user-initials { background: rgb(var(--c-accent)
 .session-loading > .page-skeleton { padding-top: clamp(24px,8vh,90px); max-width: 1200px; }
 
 /* Keep area navigation on one row and make every permitted screen searchable. */
-.section-tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: thin; }
+.section-tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+.section-tabs::-webkit-scrollbar { display: none; }   /* scrolls by wheel, touch and keyboard; the open screen is always scrolled into view */
 .nav-screen-finder { width: calc(100% - 12px); border: 1px solid currentColor; margin-bottom: 12px; text-align: left; }
 .screen-finder-results { max-height: min(58vh,520px); overflow-y: auto; }
 .screen-finder-result { width: 100%; display: grid; grid-template-columns: 24px 1fr 20px; align-items: center; gap: 12px; padding: 12px; border-bottom: 1px solid #e2e8f0; text-align: left; }

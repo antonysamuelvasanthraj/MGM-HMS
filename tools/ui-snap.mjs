@@ -63,7 +63,11 @@ for (const user of users) {
       const known = new Set([...document.querySelectorAll('aside a[href^="/"]')].map(a => a.getAttribute('href').split('?')[0]));
       const links = [...document.querySelectorAll('main a[href^="/"]')].map(a => a.getAttribute('href'));
       return { title: document.title, text: (document.querySelector('main')?.innerText || '').slice(0, 160).replace(/\\n+/g, ' | '),
-        buttons: document.querySelectorAll('main button').length, links: [...new Set(links)].slice(0, 40), panelError: /Could not load/.test(document.querySelector('main')?.innerText || '') };
+        buttons: document.querySelectorAll('main button').length, links: [...new Set(links)].slice(0, 40), panelError: /Could not load/.test(document.querySelector('main')?.innerText || ''),
+        shape: (() => { const m = document.querySelector('main'); if (!m) return null; const t = m.innerText || ''; const h = m.querySelector('.page-head');
+          return { head: !!h, h1: m.querySelectorAll('h1').length, eyebrow: !!(h && h.querySelector('.page-eyebrow, [class*=eyebrow]')), overflowX: document.documentElement.scrollWidth > window.innerWidth + 4 ? document.documentElement.scrollWidth + "/" + window.innerWidth + " " + [...document.querySelectorAll("body *")].filter((e) => e.getBoundingClientRect().right > window.innerWidth + 8).slice(0, 3).map((e) => e.tagName + "." + String(e.className).slice(0, 50)).join(" ~ ") : false,
+            wide: [...m.querySelectorAll('*')].filter((e) => e.getBoundingClientRect().right > window.innerWidth + 8 && !e.closest('[class*=overflow-x], .table-wrap, [class*=overflow-auto]')).length,
+            junk: t.split(/[^A-Za-z]+/).filter((w) => w === 'undefined' || w === 'NaN').slice(0, 5).concat(t.includes('[object Object]') ? ['[object Object]'] : []), empty: t.trim().length < 40, cards: m.querySelectorAll('.card').length }; })() };
     })()`);
     const errs = events.filter((e) => e.method === 'Runtime.exceptionThrown').map((e) => e.params.exceptionDetails?.exception?.description?.split('\n')[0] || e.params.exceptionDetails?.text)
       .concat(events.filter((e) => e.method === 'Network.responseReceived' && e.params.response.status >= 400 && e.params.response.url.includes('/api/')).map((e) => `${e.params.response.status} ${e.params.response.url.replace(base, '')}`));

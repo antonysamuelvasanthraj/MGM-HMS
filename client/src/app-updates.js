@@ -13,7 +13,7 @@ export function watchAppUpdates() {
       const current = (await response.json()).revision;
       if (!current) return;
       if (!revision) { revision = current; return; }
-      if (revision === current || document.getElementById('app-update-notice')) return;
+      if (revision === current || document.getElementById('app-update-notice') || document.getElementById('update-bar')) return;   // one update notice at a time
       const notice = document.createElement('div');
       notice.id = 'app-update-notice';
       notice.setAttribute('role', 'status');

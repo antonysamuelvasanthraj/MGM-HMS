@@ -10,7 +10,7 @@ export async function mount(ctx){
     ['receipts','Receipts & refunds','receipts','payment.view']
   ];
   const allowed=tabs.filter(tab=>can(tab[3]));
-  const root=mountPage(ctx,`<div class="billing-workspace p-4 space-y-3"><header><h1 class="text-headline-md">${pharmacy?'Pharmacy Billing':'Reception Billing'}</h1><p class="text-body-sm">Today’s work by default. Use date filters or patient records for older activity.</p></header><nav class="flex flex-wrap gap-2" data-desk-tabs>${allowed.map(([key,label])=>`<button class="btn-secondary" data-desk-tab="${key}">${esc(label)}</button>`).join('')}</nav><div data-desk-content></div></div>`);
+  const root=mountPage(ctx,`<div class="billing-workspace p-4 space-y-3"><nav class="flex flex-wrap gap-2" data-desk-tabs>${allowed.map(([key,label])=>`<button class="btn-secondary" data-desk-tab="${key}">${esc(label)}</button>`).join('')}</nav><div data-desk-content></div></div>`);
   let dispose=null,active=null,disposed=false,busy=false;
   const host=root.querySelector('[data-desk-content]');
   async function select(key){
@@ -18,7 +18,7 @@ export async function mount(ctx){
     if(host.dataset.dirty==='1'&&!window.confirm('Leave this billing form? Unsaved entries will be lost.'))return;
     const tab=allowed.find(t=>t[0]===key);if(!tab)return;
     busy=true;dispose?.();dispose=null;active=key;host.dataset.dirty='';
-    root.querySelectorAll('[data-desk-tab]').forEach(button=>{button.classList.toggle('btn-primary',button.dataset.deskTab===key);button.setAttribute('aria-pressed',String(button.dataset.deskTab===key));});
+    root.querySelectorAll('[data-desk-tab]').forEach(button=>{button.classList.toggle('btn-primary',button.dataset.deskTab===key);button.classList.toggle('btn-secondary',button.dataset.deskTab!==key);button.setAttribute('aria-pressed',String(button.dataset.deskTab===key));});
     history.replaceState({},'',`/billing-desk?desk=${pharmacy?'pharmacy':'reception'}&tab=${key}`);
     try{const view=await import(`./${tab[2]}.js`);if(disposed)return;host.innerHTML='<div class="view-root"></div>';const cleanup=await view.mount({...ctx,host,root:host.firstElementChild,query:pharmacy&&key==='bills'?{type:'PHARM'}:{}});if(disposed)cleanup?.();else {dispose=cleanup;if(cleanup?.ready)await cleanup.ready;}}
     catch(error){active=null;if(!disposed){host.textContent='Could not load this billing section. Select the tab to retry.';apiError(error);}}

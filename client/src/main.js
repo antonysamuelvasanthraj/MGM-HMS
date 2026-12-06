@@ -302,8 +302,19 @@ function initTopbar() {
     ].filter((a) => a[3]);
     const host = $('#quick-actions');
     if (host) {
-      host.innerHTML = acts.map(([label, icon, to, , primary]) => `<a href="${to}" data-route="${to}" class="${primary ? 'btn-primary' : 'btn-secondary'} !h-9 !px-2.5 text-body-sm whitespace-nowrap"><span class="material-symbols-outlined text-[16px]">${icon}</span>${label}</a>`).join('');
+      host.innerHTML = acts.map(([label, icon, to, , primary]) => `<a href="${to}" data-route="${to}" class="${primary ? 'btn-primary' : 'btn-secondary'} !h-9 !px-2.5 text-body-sm whitespace-nowrap" title="${label}" aria-label="${label}"><span class="material-symbols-outlined text-[16px]">${icon}</span><span data-qa-label>${label}</span></a>`).join('');
       host.onclick = (e) => { const a = e.target.closest('a[data-route]'); if (a) { e.preventDefault(); navigate(a.dataset.route); } };
+      // the top bar never runs wider than the screen: quick actions shorten to icons (last first), then the demo badge goes
+      const fit = () => {
+        const bar = document.querySelector('#topbar > div'), env = document.getElementById('env-badge');
+        if (!bar) return;
+        const labels = [...host.querySelectorAll('[data-qa-label]')];
+        labels.forEach((l) => l.classList.remove('hidden')); env?.classList.remove('!hidden');
+        const over = () => bar.scrollWidth > bar.clientWidth + 1 || ($('#global-search')?.offsetWidth || 999) < 220;
+        for (let i = labels.length - 1; i >= 0 && over(); i--) labels[i].classList.add('hidden');
+        if (over()) env?.classList.add('!hidden');
+      };
+      fit(); setTimeout(fit, 700); window.addEventListener('resize', fit);
     }
   }
 
@@ -314,7 +325,7 @@ function initTopbar() {
       try {
         const { v } = await (await fetch('/api/app-version', { cache: 'no-store' })).json();
         if (seen === null) { seen = v; document.body.insertAdjacentHTML('beforeend', `<div id="build-stamp" title="The version of the screens this tab loaded" style="position:fixed;bottom:2px;right:6px;z-index:5;font:10px monospace;color:#8a94a3">build ${String(v).slice(-5)}</div>`); return; }
-        if (v !== seen && !document.getElementById('update-bar')) {
+        if (v !== seen && !document.getElementById('update-bar') && !document.getElementById('app-update-notice')) {
           document.body.insertAdjacentHTML('afterbegin', '<div id="update-bar" role="status" style="position:fixed;z-index:200;left:0;right:0;top:0;display:flex;gap:12px;justify-content:center;align-items:center;padding:8px;background:#0b3d6b;color:#fff;font-size:14px">A new version of MGM HMS is ready. <button id="update-reload" style="background:#fff;color:#0b3d6b;border:0;border-radius:6px;padding:4px 12px;font-weight:600;cursor:pointer">Reload now</button></div>');
           document.getElementById('update-reload').onclick = () => location.reload();
         }

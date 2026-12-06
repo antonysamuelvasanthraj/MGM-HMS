@@ -21,12 +21,12 @@ export function page({ eyebrow, title, subtitle, actions = '', meta = '', body =
   return `
   <div class="p-6 space-y-5 ${wide ? '' : 'max-w-content'} mx-auto w-full">
     <div class="page-head flex flex-col xl:flex-row xl:items-center justify-between gap-4">
-      <div class="min-w-0">
+      <div class="min-w-0 xl:min-w-[340px] xl:flex-1">
         ${eyebrow ? `<div class="flex items-center gap-2 flex-wrap">${eyebrow}</div>` : ''}
         <h1 class="font-headline-lg text-headline-lg text-on-surface mt-1">${esc(title)}<span class="head-count" data-head-count></span></h1>
         ${subtitle ? `<p class="text-body-lg text-on-surface-variant mt-1 max-w-3xl">${subtitle}</p>` : ''}
       </div>
-      ${actions ? `<div class="flex flex-wrap items-center gap-2 shrink-0">${actions}</div>` : ''}
+      ${actions ? `<div class="flex flex-wrap items-center xl:justify-end gap-2 xl:max-w-[62%]">${actions}</div>` : ''}
     </div>
     ${meta ? `<div class="flex flex-wrap items-center gap-2">${meta}</div>` : ''}
     ${body}
