@@ -242,7 +242,7 @@ function roleIntro(d) {
 const JOBS = {
   reception: [
     ['person_add', 'New patient', 'First time here — create the hospital number', '/patient-record?new=1', () => can('patient.create')],
-    ['stethoscope', 'Doctor visit (OP)', 'Pick the patient, choose the doctor, take the fee', '/patient-record?visit=1', () => can('op.register')],
+    ['stethoscope', 'OP visit / consultation fee', 'Pick the patient, choose the doctor, take the fee', '/patient-record?visit=1', () => can('op.register')],
     ['science', 'Lab / scan tests', 'Bill the tests written on the doctor slip', '/investigations?paper=1', () => can('billing.create')],
     ['healing', 'Procedure / other charge', 'Dressing, injection, ECG and other OP charges', '/bills?new=proc', () => can('billing.create') || can('op.collect')],
     ['payments', 'Collect pending payment', 'Every unpaid bill — click Collect on the row', '/bills?due=1', () => can('op.collect') || can('payment.collect')],
@@ -268,6 +268,32 @@ const JOBS = {
     ['handshake', 'Payers and agreed rates', 'Insurers, TPAs, corporates and their tariffs', '/payers', () => can('insurance.view')],
     ['inventory', 'Packages', 'Fixed-price packages and what they include', '/packages', () => can('insurance.view') || can('billing.view')],
     ['receipt_long', 'Patient bills', 'Open a bill to see what the payer and the patient owe', '/bills', () => can('billing.view')],
+  ],
+  lab: [
+    ['science', 'Lab work for today', 'Collect samples, enter results, release reports', '/laboratory', () => can('lab.view')],
+    ['radiology', 'Scans and X-rays', 'Do the study and type the report', '/imaging', () => can('imaging.view')],
+    ['pregnant_woman', 'Ultrasound reporting', 'USG report with ready templates', '/usg-reporting', () => can('imaging.report')],
+    ['crisis_alert', 'Critical results', 'Dangerous values the doctor must be told about', '/critical-results', () => can('lab.view')],
+    ['local_shipping', 'Tests sent outside', 'Samples sent to outside labs and their reports', '/outsourcing', () => can('lab.view')],
+    ['inventory_2', 'Lab store', 'Reagents and consumables in the lab', '/lab-store', () => can('lab.view')],
+    ['search', 'Find a patient', 'All the reports of one patient', '/patient-record', () => can('patient.view')],
+  ],
+  nurse: [
+    ['bed', 'Bed board', 'Who is in which bed, and free beds', '/admissions', () => can('ipd.view')],
+    ['vaccines', 'Nursing charts', 'Vitals, medicines given and notes', '/nursing', () => !paperDoctors() && (can('nursing.view') || can('patient.clinical'))],
+    ['list_alt', 'Ask pharmacy for medicines', 'Ward request (indent) and ward stock', '/indents', () => can('ipd.indent') || can('ipd.view')],
+    ['assignment', 'Tests ordered', 'Lab and scan orders and their results', '/orders', () => can('order.view')],
+    ['logout', 'Discharges', 'Patients going home and what is pending', '/discharge', () => can('ipd.view')],
+    ['cleaning_services', 'Beds to clean', 'Beds waiting to be made ready', '/housekeeping', () => can('beds.clean') || can('ipd.manage')],
+    ['e911_emergency', 'Emergency desk', 'Arrivals, triage and observation beds', '/emergency', () => can('emergency.view')],
+  ],
+  doctor: [
+    ['groups', 'My patient queue', 'Patients waiting to see you', '/doctor-queue', () => !paperDoctors() && (can('consult.write') || can('queue.manage'))],
+    ['stethoscope', 'Consultation', 'Notes, prescription and orders', '/consultation', () => !paperDoctors() && can('consult.write')],
+    ['assignment', 'Test results', 'Lab and scan results of your patients', '/orders', () => can('order.view')],
+    ['crisis_alert', 'Critical results', 'Dangerous values waiting for your acknowledgement', '/critical-results', () => can('lab.view') || can('consult.write')],
+    ['bed', 'My in-patients', 'Bed board and each admission', '/admissions', () => can('ipd.view')],
+    ['search', 'Find a patient', 'Visits, reports and admissions in one place', '/patient-record', () => can('patient.view')],
   ],
 };
 function taskPanel(view) {
@@ -296,7 +322,7 @@ const listCard = (title, rows, render, { empty = 'Nothing here', action = '', su
 });
 /** Paper mode: doctors write on paper and the doctor queue screen is hidden. */
 const paperDoctors = () => setting('workflow_doctor', 'portal') === 'manual';
-const go = (route, label) => route === '/doctor-queue' && paperDoctors() ? '' : `<button class="btn-ghost btn-sm" data-go="${route}">${esc(label)}<span class="material-symbols-outlined text-[16px]">chevron_right</span></button>`;
+const go = (route, label) => ['/doctor-queue', '/nursing'].includes(route) && paperDoctors() ? '' : `<button class="btn-ghost btn-sm" data-go="${route}">${esc(label)}<span class="material-symbols-outlined text-[16px]">chevron_right</span></button>`;
 /** A table with a header row; cols = [label, align?]. */
 const tbl = (cols, rows, empty = 'Nothing to show', max = '460px') => `<div class="overflow-auto" style="max-height:${max}"><table class="tbl"><thead><tr>${cols.map(([l, a]) => `<th class="${a === 'r' ? 'num' : ''}">${l}</th>`).join('')}</tr></thead>
   <tbody>${rows.length ? rows.join('') : `<tr><td colspan="${cols.length}" class="text-center py-8 text-on-surface-variant">${esc(empty)}</td></tr>`}</tbody></table></div>`;
