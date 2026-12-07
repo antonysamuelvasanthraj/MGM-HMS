@@ -368,7 +368,9 @@ export async function newGRN(after, existing = null, scanned = null) {
         if (!form.reportValidity()) return;
         const btn = e.currentTarget;
         const tally = totals();
+        let confirmMismatch = false;
         if (tally.printed !== null && Math.abs(tally.diff) >= 1) {
+          confirmMismatch = true;
           const ok = await confirmDialog({ title: 'Invoice amount does not tally', message: `The items add up to <b>${money(tally.payable, 2)}</b> but the bill says <b>${money(tally.printed, 2)}</b>. Check quantities, rates and tax. Save anyway?`, confirmLabel: 'Save anyway', tone: 'danger' });
           if (!ok) return;
         }
@@ -385,6 +387,7 @@ export async function newGRN(after, existing = null, scanned = null) {
             ...fd, supplier_id: +fd.supplier_id, round_off: !!form.round_off.checked, items,
             delivery_charge: footer.delivery, credit_note: footer.credit,
             invoice_amount: fd.invoice_amount === '' ? undefined : +fd.invoice_amount,
+            confirm_mismatch: confirmMismatch,
           });
           close(); toast(`${r.grn_no} received into Central — payable ${money(r.total, 2)}`, 'success'); after?.();
           if (btn.hasAttribute('data-save-next')) await newGRN(after);

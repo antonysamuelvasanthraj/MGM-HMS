@@ -2,7 +2,7 @@ import { Router } from 'express';
 import {
   h, fail, all, get, one, insert, update, run, today, where, emit, num, patientCard, tx,
   nowIso, requireOrderClearance, notifyResultPublished,
-  REQUESTED_BY_SQL,
+  REQUESTED_BY_SQL, stampField,
 } from '../lib.js';
 import { requireAuth, requirePerm, can } from '../auth.js';
 import { closeEncounterIfDone } from './clinical.js';
@@ -102,6 +102,10 @@ diagnostics.get('/imaging/worklist', requirePerm('imaging.view'), h((req) => {
 
 /* ------------------------------------------------------------ lab results */
 
+/** Released = verified (or completed). Until then the values belong to the lab desk that types and releases them. */
+const labReleased = (o) => ['verified', 'completed'].includes(o.status);
+const insideLab = (u) => can(u, 'lab.result') || can(u, 'lab.verify');
+
 diagnostics.get('/lab/orders/:id', requirePerm('lab.view'), h((req) => {
   const id = +req.params.id;
   const o = get(
@@ -115,10 +119,16 @@ diagnostics.get('/lab/orders/:id', requirePerm('lab.view'), h((req) => {
   if (!o) fail(404, 'order_not_found');
   o.params = all('SELECT * FROM lab_params WHERE service_id=? AND active=1 ORDER BY seq', o.service_id);
   o.results = all('SELECT r.*,u.name technician,lp.result_type param_type FROM lab_results r LEFT JOIN users u ON u.id=r.entered_by LEFT JOIN lab_params lp ON lp.id=r.param_id WHERE r.order_id=? ORDER BY coalesce(lp.seq, 100000), r.id', id);
+  // values not yet released are for the people who type and release them
+  if (!labReleased(o) && !insideLab(req.user)) o.results = [];
   o.patient = patientCard(o.patient_id);
   o.params = o.params.map(p => { const range = rangeFor(p, o.patient); return {...p, ref_low: range.low, ref_high: range.high, ref_text: range.text || p.ref_text}; });
   // report header and footer only — never gateway keys
   o.settings = Object.fromEntries(all("SELECT key,value FROM settings WHERE key NOT LIKE 'sms_gateway%' AND key NOT LIKE '%secret%' AND key NOT LIKE '%token%' AND key NOT LIKE '%password%'").map((r) => [r.key, r.value]));
+  o.versions = all(`SELECT v.version_no, v.results, v.remarks, v.verified_at, v.amendment_reason, v.superseded_at, vb.name verified_by_name, sb.name superseded_by_name
+      FROM lab_report_versions v LEFT JOIN users vb ON vb.id=v.verified_by LEFT JOIN users sb ON sb.id=v.superseded_by
+     WHERE v.order_id=? ORDER BY v.version_no DESC`, id).map((v) => ({ ...v, results: JSON.parse(v.results || '[]') }));
+  o.can_amend = can(req.user, 'lab.verify');
   o.history = all(
     `SELECT r.name, r.value, r.unit, r.flag, o2.completed_at FROM lab_results r
        JOIN orders o2 ON o2.id=r.order_id
@@ -167,26 +177,86 @@ export function rangeFor(p, pt = {}) {
   return { low: low ?? null, high: high ?? null, text };
 }
 
+/** A parameter with numeric limits is flagged by comparing numbers, so its result must be one (a leading < or > is allowed). */
+const hasNumericLimits = (p) => ['ref_low', 'ref_high', 'ref_low_m', 'ref_high_m', 'ref_low_f', 'ref_high_f', 'ref_low_child', 'ref_high_child', 'crit_low', 'crit_high']
+  .some((k) => p[k] !== null && p[k] !== undefined);
+const NUMBER_RESULT = /^\s*(?:[<>]=?|[≤≥])?\s*[-+]?\d+(?:\.\d+)?\s*$/;
+
+/**
+ * Save lab results. Saving releases the report in one step (no second check). Two cases stand apart:
+ *   part: true              — some values are still to come: saved, not released, nothing sent to the patient or doctor
+ *   release_incomplete      — the desk was told N values are blank and chose to release anyway
+ * A report already released is changed only as an amendment: the in-charge's right (lab.verify), a reason,
+ * the earlier version kept in lab_report_versions, and the print marked as amended.
+ */
 diagnostics.post('/lab/orders/:id/results', requirePerm('lab.result'), h((req) => {
-  req.body.verify = true;   // one step: saving results releases the report (no second check)
   const id = +req.params.id;
   const o = get('SELECT * FROM orders WHERE id=?', id);
   if (!o) fail(404, 'order_not_found');
   requireOrderClearance(o);
-  if (o.category !== 'lab' || !['collected','in_progress','reported'].includes(o.status)) fail(409, 'lab_result_state_invalid');
-  const results = req.body.results || [];
-  if (!results.length) fail(400, 'results_required');
+  const b = req.body || {};
+  const amending = o.category === 'lab' && o.status === 'verified';
+  const amendReason = String(b.amend_reason || '').trim().slice(0, 500);
+  if (amending) {
+    if (!can(req.user, 'lab.verify')) fail(403, 'forbidden', { need: 'lab.verify', hint: 'amend_released_report' });
+    if (amendReason.length < 5) fail(400, 'amendment_reason_required');
+  }
+  if (o.category !== 'lab' || !(amending || ['collected', 'in_progress', 'reported'].includes(o.status))) fail(409, 'lab_result_state_invalid');
+  const results = Array.isArray(b.results) ? b.results : [];
+  if (!results.length || results.length > 500) fail(400, 'results_required');
+  const release = !(b.part && !amending);
+  const pt = get('SELECT gender, age_years, pregnant FROM patients WHERE id=?', o.patient_id) || {};
+  // everything is checked before anything is replaced
+  const blank = (v) => String(v ?? '').trim() === '';
+  const rows = [], notNumbers = [];
+  for (const r of results) {
+    if (!r || typeof r !== 'object') fail(400, 'results_required');
+    const p = r.param_id ? get('SELECT * FROM lab_params WHERE id=?', num(r.param_id)) : null;
+    if (r?.param_id && (!p || p.service_id !== o.service_id)) fail(400, 'lab_parameter_service_mismatch');
+    if (!p && blank(r?.name)) fail(400, 'result_name_required');
+    if (!['', 'low', 'high', 'critical'].includes(r.flag ?? '')) fail(400, 'result_flag_invalid');
+    if (p && (p.result_type || 'numeric') === 'numeric' && hasNumericLimits(p) && !blank(r.value) && !NUMBER_RESULT.test(String(r.value))) notNumbers.push(p.name);
+    rows.push({ r, p });
+  }
+  if (notNumbers.length) fail(400, 'result_not_a_number', { fields: notNumbers });
+  // an amendment may send only the values that change: every other value of the released report is kept, in its place
+  if (amending) {
+    const key = ({ r, p }) => (p ? `p${p.id}` : `n${String(r.name || '').trim().toLowerCase()}`);
+    const sent = new Map(rows.map((x) => [key(x), x]));
+    const merged = [];
+    for (const old of all('SELECT * FROM lab_results WHERE order_id=? ORDER BY id', id)) {
+      const p = old.param_id ? get('SELECT * FROM lab_params WHERE id=?', old.param_id) : null;
+      const k = key({ r: old, p });
+      if (sent.has(k)) { merged.push(sent.get(k)); sent.delete(k); }
+      else merged.push({ r: { name: old.name, value: old.value, unit: old.unit, ref_range: old.ref_range, flag: old.flag || '' }, p, kept: old });
+    }
+    rows.length = 0;
+    rows.push(...merged, ...sent.values());
+  }
+  const filledRows = rows.filter(({ r, p }) => p?.result_type !== 'heading' && !blank(r.value));
+  if (!filledRows.length) fail(400, 'results_required');
+  const expected = all("SELECT id, name FROM lab_params WHERE service_id=? AND active=1 AND coalesce(result_type,'numeric')<>'heading' ORDER BY seq, id", o.service_id);
+  const filledIds = new Set(filledRows.filter(({ p }) => p).map(({ p }) => p.id));
+  const missing = expected.filter((p) => !filledIds.has(p.id));
+  if (release && missing.length && !b.release_incomplete) {
+    fail(409, 'results_incomplete', { missing: missing.length, total: expected.length, names: missing.slice(0, 8).map((p) => p.name) });
+  }
   return tx(() => {
+    if (amending) {
+      insert('lab_report_versions', {
+        order_id: id, version_no: o.lab_version_no || 1,
+        results: JSON.stringify(all('SELECT param_id, name, value, unit, ref_range, flag, entered_by, entered_at FROM lab_results WHERE order_id=? ORDER BY id', id)),
+        remarks: o.lab_remarks, verified_by: o.verified_by, verified_at: o.verified_at, amendment_reason: o.lab_amend_reason,
+        superseded_by: req.user.id, superseded_at: nowIso(),
+      });
+    }
+    const beforeValues = amending ? Object.fromEntries(all('SELECT name, value FROM lab_results WHERE order_id=?', id).map((x) => [x.name, x.value])) : null;
     run('DELETE FROM lab_results WHERE order_id=?', id);
     let critical = 0;
-    const pt = get('SELECT gender, age_years, pregnant FROM patients WHERE id=?', o.patient_id) || {};
-    for (const r of results) {
-      const p = r.param_id ? get('SELECT * FROM lab_params WHERE id=?', num(r.param_id)) : null;
-      if (r.param_id && (!p || p.service_id !== o.service_id)) fail(400,'lab_parameter_service_mismatch');
+    for (const { r, p, kept } of rows) {
       // a sub-heading carries no value: it is stored only so the report keeps its place in the print order
       if (p?.result_type === 'heading') { insert('lab_results', { order_id: id, param_id: p.id, name: p.name, value: '', flag: '', entered_by: req.user.id }); continue; }
       let flag = r.flag ?? '';
-      if (!['','low','high','critical'].includes(flag)) fail(400,'result_flag_invalid');
       const range = p ? rangeFor(p, pt) : null;
       if (!r.flag && p && p.result_type !== 'text' && String(r.value ?? '').trim() !== '' && Number.isFinite(+r.value)) {
         const v = +r.value;
@@ -197,35 +267,44 @@ diagnostics.post('/lab/orders/:id/results', requirePerm('lab.result'), h((req) =
       }
       if (flag === 'critical') critical++;
       insert('lab_results', {
-        order_id: id, param_id: p?.id || null, name: r.name || p?.name,
-        value: String(r.value ?? ''), unit: r.unit ?? p?.unit,
+        order_id: id, param_id: p?.id || null, name: String(r.name || p?.name).slice(0, 200),
+        value: String(r.value ?? '').slice(0, 4000), unit: r.unit ?? p?.unit,
         ref_range: p ? (range?.text || p.ref_text) : r.ref_range, flag,
-        entered_by: req.user.id,
+        entered_by: kept?.entered_by || req.user.id, ...(kept?.entered_at ? { entered_at: kept.entered_at } : {}),
         method: p?.method || null, interpretation: p?.interpretation || null,
       });
     }
-    const status = req.body.verify ? 'verified' : 'reported';
-    const processing = consumeForOrder(req, o, 'processing');
+    const status = release ? 'verified' : 'reported';
+    const processing = amending ? { cost: 0, short: [] } : consumeForOrder(req, o, 'processing');
+    const at = nowIso();
     update('orders', id, {
       status,
       lab_description: get('SELECT description FROM services WHERE id=?', o.service_id)?.description || '',
       // the interpretation printed with this report is the one current when it was resulted
       lab_comment: get('SELECT report_comment FROM services WHERE id=?', o.service_id)?.report_comment || '',
       lab_comment_title: get('SELECT report_comment_title FROM services WHERE id=?', o.service_id)?.report_comment_title || '',
-      ...('remarks' in req.body ? { lab_remarks: String(req.body.remarks || '').trim().slice(0, 4000) || null } : {}),
-      completed_at: nowIso(),
-      ...(req.body.verify ? { verified_by: req.user.id, verified_at: nowIso() } : {}),
+      ...('remarks' in b ? { lab_remarks: String(b.remarks || '').trim().slice(0, 4000) || null } : {}),
+      completed_at: amending ? (o.completed_at || at) : at,
+      ...(release ? { verified_by: req.user.id, verified_at: at } : {}),
+      ...(amending ? { lab_version_no: (o.lab_version_no || 1) + 1, lab_amend_reason: amendReason, lab_amended_at: at, lab_amended_by: req.user.id, result_stage: 'amended' } : {}),
     });
     closeEncounterIfDone(o.encounter_id);
     const row = get('SELECT * FROM orders WHERE id=?', id);
-    if (req.body.verify) notifyResultPublished(row, 'lab');
+    if (release && !amending) notifyResultPublished(row, 'lab');
+    if (amending && o.ordered_by && get('SELECT id FROM users WHERE id=? AND active=1', o.ordered_by)) {
+      insert('notifications', { user_id: o.ordered_by, level: 'warning', title: `Lab report amended — ${row.label}`,
+        body: `${get('SELECT name FROM patients WHERE id=?', o.patient_id)?.name || ''} · ${row.order_no} · ${amendReason}`.slice(0, 300), link: `/laboratory/order/${id}` });
+    }
     row.results = all('SELECT * FROM lab_results WHERE order_id=?', id);
+    row.missing = missing.length;
     emit(req, {
       topics: [...LAB_TOPICS, `encounter:${o.encounter_id}`, `patient:${o.patient_id}`],
       event: critical ? 'lab.critical' : 'lab.reported',
       data: { order: row, critical },
-      action: req.body.verify ? 'lab.verify' : 'lab.result', entity: 'orders', entityId: id,
-      detail: { params: results.length, critical, reagents_cost: processing.cost, short: processing.short },
+      action: amending ? 'lab.amend' : release ? 'lab.verify' : 'lab.result', entity: 'orders', entityId: id,
+      detail: { params: filledRows.length, missing: missing.length, critical, reagents_cost: processing.cost, short: processing.short,
+        ...(release && missing.length ? { released_incomplete: missing.map((p) => p.name).slice(0, 40) } : {}),
+        ...(amending ? { before: beforeValues, after: Object.fromEntries(row.results.map((x) => [x.name, x.value])), reason: amendReason, version: row.lab_version_no } : {}) },
     });
     if (critical) {
       // one alert per doctor, so a colleague reading theirs never clears the ordering doctor's;
@@ -269,10 +348,10 @@ diagnostics.post('/lab/orders/:id/verify', requirePerm('lab.verify'), h((req) =>
   return row;
 }));
 
-/** The reported lab tests of one visit, for printing them together as one report. */
+/** The released lab tests of one visit, for printing them together as one report. A part result is not among them. */
 diagnostics.get('/lab/encounter/:id/reports', requirePerm('lab.view'), h((req) => all(
   `SELECT o.id, o.label, o.status, s.lab_section FROM orders o LEFT JOIN services s ON s.id=o.service_id
-    WHERE o.encounter_id=? AND o.category='lab' AND o.status IN ('reported','verified','completed') ORDER BY o.id`, +req.params.id)));
+    WHERE o.encounter_id=? AND o.category='lab' AND o.status IN ('verified','completed') ORDER BY o.id`, +req.params.id)));
 
 /** Everything one lab report prints: patient, test, results in template order, comments and the hospital header. */
 export function buildLabReport(id) {
@@ -295,7 +374,11 @@ export function buildLabReport(id) {
   o.settings = Object.fromEntries(all("SELECT key,value FROM settings WHERE key IN ('hospital_name','address','phone','email','nabh_no','gstin','website','lab_report_disclaimer','lab_head_name')").map((r) => [r.key, r.value]));
   return o;
 }
-diagnostics.get('/lab/report/:id', requirePerm('lab.view'), h((req) => buildLabReport(+req.params.id)));
+diagnostics.get('/lab/report/:id', requirePerm('lab.view'), h((req) => {
+  const o = get('SELECT status FROM orders WHERE id=?', +req.params.id);
+  if (o && !labReleased(o) && !insideLab(req.user)) fail(409, 'report_not_released');
+  return buildLabReport(+req.params.id);
+}));
 
 /* ------------------------------------------------------- imaging reports */
 
@@ -334,6 +417,9 @@ diagnostics.post('/imaging/orders/:id/report', requirePerm('imaging.report'), h(
   if (o.category !== 'imaging') fail(409, 'imaging_order_required');
   const b = req.body || {};
   const sign = b.status === 'final';
+  for (const k of ['technique', 'findings', 'impression', 'advice']) if (b[k] !== undefined && b[k] !== null) b[k] = String(b[k]).slice(0, 40000);
+  // a final report says something: findings or an impression
+  if (sign && !String(b.findings || '').trim() && !String(b.impression || '').trim()) fail(400, 'report_text_required');
   // Save is one step: the saved report is the released report (no draft, no second signature)
   return tx(() => {
     const rep = get('SELECT * FROM reports WHERE order_id=? ORDER BY id DESC LIMIT 1', id);
@@ -378,11 +464,19 @@ diagnostics.post('/imaging/orders/:id/report', requirePerm('imaging.report'), h(
 
 diagnostics.post('/imaging/orders/:id/schedule', requirePerm('imaging.schedule'), h((req) => {
   const id = +req.params.id;
-  requireOrderClearance(get('SELECT * FROM orders WHERE id=?', id));
-  update('orders', id, { status: 'scheduled', scheduled_at: req.body.scheduled_at, room: req.body.room });
+  const o = get('SELECT * FROM orders WHERE id=?', id);
+  requireOrderClearance(o);
+  // only a scan still waiting is scheduled: work that is under way or reported is never set back
+  if (o.category !== 'imaging') fail(409, 'imaging_order_required');
+  if (!['ordered', 'scheduled'].includes(o.status)) fail(409, 'order_not_schedulable', { status: o.status });
+  const b = req.body || {};
+  const when = stampField(b.scheduled_at, { code: 'schedule_time_invalid' });
+  const room = b.room === undefined || b.room === null ? null : String(b.room).trim().slice(0, 60) || null;
+  update('orders', id, { status: 'scheduled', scheduled_at: when, room });
   const row = get('SELECT * FROM orders WHERE id=?', id);
   emit(req, { topics: IMG_TOPICS, event: 'order.updated', data: row,
-    action: 'imaging.schedule', entity: 'orders', entityId: id, detail: req.body });
+    action: 'imaging.schedule', entity: 'orders', entityId: id,
+    detail: { before: { status: o.status, scheduled_at: o.scheduled_at, room: o.room }, after: { status: 'scheduled', scheduled_at: when, room } } });
   return row;
 }));
 
@@ -528,14 +622,18 @@ diagnostics.get('/lab/stats', requirePerm('lab.view'), h((req) => {
  * Anyone who can order or act on diagnostics may read the list; only an
  * administrator may change who the hospital deals with.
  */
+const READS_CENTRES = ['order.view', 'order.create', 'lab.view', 'imaging.view', 'billing.view', 'billing.create', 'op.register', 'finance.view', 'admin.view', 'tariff.write'];
+const changesCentres = (u) => can(u, 'admin.write') || can(u, 'tariff.write');
 diagnostics.get('/diagnostic-providers', requireAuth, h((req) => {
+  if (!READS_CENTRES.some((p) => can(req.user, p))) fail(403, 'forbidden', { need: 'order.view' });
   const w = ['1=1'], a = [];
   if (req.query.kind) { w.push('kind=?'); a.push(req.query.kind); }
   if (req.query.active !== 'all') w.push('active=1');
   return all(`SELECT * FROM diagnostic_providers WHERE ${w.join(' AND ')} ORDER BY kind, name`, ...a);
 }));
 
-diagnostics.post('/diagnostic-providers', requirePerm('admin.view'), h((req) => {
+diagnostics.post('/diagnostic-providers', requireAuth, h((req) => {
+  if (!changesCentres(req.user)) fail(403, 'forbidden', { need: 'tariff.write' });
   const b = req.body || {};
   const name = String(b.name || '').trim();
   if (!name) fail(400, 'name_required');
@@ -551,7 +649,8 @@ diagnostics.post('/diagnostic-providers', requirePerm('admin.view'), h((req) => 
   return row;
 }));
 
-diagnostics.patch('/diagnostic-providers/:id', requirePerm('admin.view'), h((req) => {
+diagnostics.patch('/diagnostic-providers/:id', requireAuth, h((req) => {
+  if (!changesCentres(req.user)) fail(403, 'forbidden', { need: 'tariff.write' });
   const before = get('SELECT * FROM diagnostic_providers WHERE id=?', +req.params.id) || fail(404, 'provider_not_found');
   const b = req.body || {}, patch = {};
   for (const k of ['name', 'contact_person', 'phone', 'address', 'notes']) if (k in b) patch[k] = String(b[k] || '').trim() || null;

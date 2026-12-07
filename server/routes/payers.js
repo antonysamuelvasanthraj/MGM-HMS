@@ -104,6 +104,7 @@ payers.put('/payers/:id/rates', requireAuth, need(canEdit), h((req) => {
 
 /** Agreed rates that apply to one patient (their payer), for order screens. */
 payers.get('/payer-rates/patient/:id', requireAuth, h((req) => {
+  if (!can(req.user, 'patient.view') && !canView(req.user)) fail(403, 'forbidden', { need: 'patient.view' });
   const p = get('SELECT payer_id, payer_type, payer_name FROM patients WHERE id=?', +req.params.id) || fail(404, 'patient_not_found');
   if (!p.payer_id || p.payer_type === 'self') return { payer_name: null, rates: {} };
   return { payer_name: p.payer_name, rates: Object.fromEntries(all('SELECT service_id, price FROM service_rates WHERE payer_id=?', p.payer_id).map((r) => [r.service_id, r.price])) };
@@ -160,7 +161,7 @@ const packageView = (id) => {
   return p;
 };
 
-payers.post('/payer-packages', requireAuth, need((u) => canEdit(u) || can(u, 'admin.view')), h((req) => tx(() => {
+payers.post('/payer-packages', requireAuth, need((u) => canEdit(u) || can(u, 'tariff.write')), h((req) => tx(() => {
   const row = cleanPackage(req.body || {});
   if (get('SELECT 1 FROM packages WHERE code=?', row.code)) fail(409, 'package_code_exists');
   validatePackageAgreement(row);
@@ -171,7 +172,7 @@ payers.post('/payer-packages', requireAuth, need((u) => canEdit(u) || can(u, 'ad
   return p;
 })));
 
-payers.patch('/payer-packages/:id', requireAuth, need((u) => canEdit(u) || can(u, 'admin.view')), h((req) => tx(() => {
+payers.patch('/payer-packages/:id', requireAuth, need((u) => canEdit(u) || can(u, 'tariff.write')), h((req) => tx(() => {
   const before = packageView(+req.params.id) || fail(404, 'package_not_found');
   const row = cleanPackage(req.body || {}, true);
   if (row.code && get('SELECT 1 FROM packages WHERE code=? AND id<>?', row.code, before.id)) fail(409, 'package_code_exists');
@@ -185,4 +186,5 @@ payers.patch('/payer-packages/:id', requireAuth, need((u) => canEdit(u) || can(u
   return p;
 })));
 
-payers.get('/payer-packages/:id', requireAuth, h((req) => packageView(+req.params.id) || fail(404, 'package_not_found')));
+payers.get('/payer-packages/:id', requireAuth, need((u) => canView(u) || ['ipd.view', 'finance.view', 'tariff.write', 'op.register'].some((p) => can(u, p))),
+  h((req) => packageView(+req.params.id) || fail(404, 'package_not_found')));

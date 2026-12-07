@@ -1,23 +1,17 @@
 import { Router } from 'express';
 import { collectionPolicy } from '../collection-policy.js';
-import {itemMoney,isClosed} from '../accounting.js';
+import {itemMoney,isClosed,lastClosedDate,accountBalance} from '../accounting.js';
 import {requireSchemeAdmission} from '../scheme-scope.js';
 import {
   h, fail, all, get, one, insert, update, run, nextNo, today, where, emit, num, money,
   setting, nowIso, dateAgo, tx, recalcBill,
-  settingInt,
+  settingInt, dateField, oneOf,
 } from '../lib.js';
+import { checkPassword, cleanUsername } from '../password-policy.js';
 import { syncClaimToBills, releaseApprovedOrders, isApprovedStage } from '../payer-cases.js';
 import { billCaseToPayer, reversePayerBilling } from '../payer-billing.js';
 import { ROLE_DEPARTMENTS, STAFF_TEAMS, requireAuth, requirePerm, hashPassword, publicUser, ROLE_PERMS, can, DEFAULT_ROLE_PERMS, ROLE_LABELS, PERMISSION_CATALOG, loadRolePermissions } from '../auth.js';
 import { postExpenseAccrual, postExpensePayment, reverseSource } from '../accounting.js';
-
-/** Settings → Security: a password is required for a new login and must meet the minimum length. */
-function checkPassword(pw, required = false) {
-  const min = settingInt('password_min_length', 6, 4, 64);
-  if (!pw) { if (required) fail(400, 'password_required', { min }); return; }
-  if (String(pw).length < min) fail(400, 'password_too_short', { min });
-}
 
 export const backoffice = Router();
 
@@ -45,9 +39,12 @@ backoffice.post('/admin/clinic-sessions',requirePerm('admin.write'),h(req=>tx(()
 backoffice.patch('/admin/clinic-sessions/:id',requirePerm('admin.write'),h(req=>tx(()=>saveClinicSession(req))));
 
 const range = (req) => ({
-  from: req.query.from || dateAgo(29),
-  to: req.query.to || today(),
+  from: dateField(req.query.from, { fallback: dateAgo(29), code: 'report_date_invalid' }),
+  to: dateField(req.query.to, { fallback: today(), code: 'report_date_invalid' }),
 });
+const trimmed = (v, max) => (v === undefined || v === null ? null : String(v).trim().slice(0, max) || null);
+/** Settings → Billing → "Second person above": money entries above it need someone other than the person who made them. */
+const secondPersonAbove = () => settingInt('second_person_above', 25000, 0, 1000000000);
 
 /* ----------------------------------------------------------------- finance */
 
@@ -121,16 +118,19 @@ backoffice.get('/finance/expenses', requirePerm('expense.view'), h((req) => {
 backoffice.post('/finance/expenses', requirePerm('expense.write'), h((req) => {
   const b = req.body || {};
   const amount = money(num(b.amount));
-  if (!(amount > 0)) fail(400, 'amount_invalid');
+  if (!(amount > 0) || amount > 1000000000) fail(400, 'amount_invalid');
   if (!String(b.head || '').trim() && !b.account_id) fail(400, 'head_required');
+  const spentOn = dateField(b.spent_on, { fallback: today(), code: 'expense_date_invalid', future: false });
+  // a closed day stays closed for expenses too (reopening it is the administrator's, with a reason)
+  if (isClosed(spentOn)) fail(409, 'period_closed', { closed_through: lastClosedDate() });
   const account = b.account_id ? get("SELECT * FROM accounts WHERE id=? AND type IN ('expense','asset') AND is_group=0", num(b.account_id)) : null;
   if (b.account_id && !account) fail(400, 'expense_account_invalid');
   if (b.mode && !EXPENSE_MODES.includes(b.mode)) fail(400, 'payment_mode_invalid');
   const id = insert('expenses', {
-    voucher_no: nextNo('voucher'), head: String(b.head || account?.name).trim(), vendor: b.vendor,
-    account_id: account?.id || null, department: b.department || null, reference: b.reference || null,
-    amount, mode: b.mode || 'cash', spent_on: b.spent_on || today(),
-    status: 'pending', created_by: req.user.id, remarks: b.remarks,
+    voucher_no: nextNo('voucher'), head: String(b.head || account?.name).trim().slice(0, 120), vendor: trimmed(b.vendor, 120),
+    account_id: account?.id || null, department: trimmed(b.department, 60), reference: trimmed(b.reference, 80),
+    amount, mode: b.mode || 'cash', spent_on: spentOn,
+    status: 'pending', created_by: req.user.id, remarks: trimmed(b.remarks, 500),
   });
   const row = get('SELECT * FROM expenses WHERE id=?', id);
   emit(req, { topics: ['finance', 'dashboard'], event: 'expense.created', data: row,
@@ -153,14 +153,42 @@ backoffice.patch('/finance/expenses/:id', requirePerm('expense.write'), h((req) 
   if (before.status !== 'pending' && Object.keys(patch).some((k) => ['amount', 'account_id', 'head', 'spent_on'].includes(k))) {
     fail(409, 'approved_expense_is_locked');
   }
-  if ('amount' in patch) { patch.amount = money(num(patch.amount)); if (!(patch.amount > 0)) fail(400, 'amount_invalid'); }
+  if ('amount' in patch) { patch.amount = money(num(patch.amount)); if (!(patch.amount > 0) || patch.amount > 1000000000) fail(400, 'amount_invalid'); }
   if (patch.mode && !EXPENSE_MODES.includes(patch.mode)) fail(400, 'payment_mode_invalid');
+  if ('spent_on' in patch) {
+    patch.spent_on = dateField(patch.spent_on, { fallback: before.spent_on, code: 'expense_date_invalid', future: false });
+    if (patch.spent_on !== before.spent_on && isClosed(patch.spent_on)) fail(409, 'period_closed', { closed_through: lastClosedDate() });
+  }
+  if ('head' in patch) { patch.head = String(patch.head ?? '').trim().slice(0, 120); if (!patch.head) fail(400, 'head_required'); }
+  for (const [k, max] of [['vendor', 120], ['remarks', 500], ['department', 60], ['reference', 80]]) if (k in patch) patch[k] = trimmed(patch[k], max);
+  if ('account_id' in patch && patch.account_id) {
+    patch.account_id = get("SELECT id FROM accounts WHERE id=? AND type IN ('expense','asset') AND is_group=0", num(patch.account_id))?.id || fail(400, 'expense_account_invalid');
+  }
   const to = req.body.status;
   const reason = String(req.body.reason || '').trim();
   if (to && !['approved', 'paid', 'rejected', 'cancelled'].includes(to)) fail(400, 'status_invalid');
   if (to && to !== before.status) {
     if (['approved', 'paid'].includes(to) && !can(req.user, 'expense.approve') && !can(req.user, 'finance.write')) fail(403, 'forbidden', { need: 'expense.approve' });
     if (['rejected', 'cancelled'].includes(to) && !reason) fail(400, 'reason_required');
+    if (['approved', 'paid'].includes(to)) {
+      // approving and paying post to today's books
+      if (isClosed(today())) fail(409, 'books_closed_today', { date: today() });
+      const amount = patch.amount ?? before.amount, limit = secondPersonAbove();
+      const approver = before.approved_by || req.user.id;
+      // above the limit the person who entered an expense does not also approve it (an administrator or owner may)
+      if (limit > 0 && amount > limit && approver === before.created_by && !can(req.user, 'books.reopen')) {
+        fail(403, 'second_person_needed', { limit, need: 'expense.approve',
+          detail: `An expense above ${limit} is approved by someone other than the person who entered it.` });
+      }
+      // cash cannot leave a drawer that does not hold it; an administrator or owner may confirm (cash brought in but not yet entered)
+      if (to === 'paid' && (patch.mode ?? before.mode) === 'cash') {
+        const inHand = accountBalance('cash');
+        if (amount > inHand + 0.005 && !(can(req.user, 'books.reopen') && req.body.confirm_cash_short)) {
+          fail(409, 'cash_short', { cash_in_hand: inHand, amount, may_confirm: can(req.user, 'books.reopen'),
+            detail: `The books show ${inHand.toFixed(2)} cash in hand; this payment is ${Number(amount).toFixed(2)}.` });
+        }
+      }
+    }
     patch.status = to;
     if (to === 'approved' || to === 'paid') patch.approved_by = before.approved_by || req.user.id;
   }
@@ -173,6 +201,26 @@ backoffice.patch('/finance/expenses/:id', requirePerm('expense.write'), h((req) 
   emit(req, { topics: ['finance', 'accounts', 'dashboard'], event: 'expense.updated', data: row,
     action: patch.status ? `expense.${patch.status}` : 'expense.update', entity: 'expenses', entityId: id,
     detail: { before: Object.fromEntries(Object.keys(patch).map((k) => [k, before[k]])), after: patch, reason } });
+  return row;
+})));
+
+/**
+ * A paid expense entered wrongly is reversed, never edited: both of its vouchers are mirrored on today's
+ * date and the expense is marked cancelled with the reason. The correct expense is then entered afresh.
+ */
+backoffice.post('/finance/expenses/:id/reverse', requirePerm('expense.approve'), h((req) => tx(() => {
+  const before = get('SELECT * FROM expenses WHERE id=?', +req.params.id) || fail(404, 'expense_not_found');
+  if (before.status !== 'paid') fail(409, 'expense_not_paid');
+  const reason = String(req.body?.reason || '').trim();
+  if (reason.length < 5) fail(400, 'reason_required');
+  if (isClosed(today())) fail(409, 'books_closed_today', { date: today() });
+  reverseSource('expense_payment', before.id, reason);
+  reverseSource('expense', before.id, reason);
+  update('expenses', before.id, { status: 'cancelled', remarks: [before.remarks, `Reversed: ${reason}`].filter(Boolean).join(' · ').slice(0, 500) });
+  const row = get('SELECT * FROM expenses WHERE id=?', before.id);
+  emit(req, { topics: ['finance', 'accounts', 'dashboard'], event: 'expense.updated', data: row,
+    action: 'expense.reverse', entity: 'expenses', entityId: before.id,
+    detail: { before: { status: before.status, amount: before.amount, mode: before.mode }, after: { status: 'cancelled' }, reason } });
   return row;
 })));
 
@@ -242,10 +290,29 @@ function resolveCasePackage(packageId, payerId) {
   return agreement?.id || packageId;
 }
 
+const CLAIM_STATUSES = ['draft', 'preauth_pending', 'preauth_approved', 'query', 'claim_submitted', 'settled', 'rejected', 'cancelled'];
+const CLAIM_TYPES = ['cashless', 'reimbursement', 'scheme', 'corporate', 'trust', 'credit'];
+const CASE_PAYER_TYPES = ['insurance', 'aarogyasri', 'scheme', 'corporate', 'trust', 'credit'];
+/** A case amount as typed: empty stays empty, anything else is a number from zero up. */
+function caseAmount(v, code) {
+  if (v === undefined || v === null || v === '') return null;
+  const n = Number(v);
+  if (!Number.isFinite(n) || n < 0 || n > 1000000000) fail(400, code);
+  return money(n);
+}
+
 backoffice.post('/insurance/claims', requirePerm('insurance.write'), h((req) => {
-  const b = req.body;
+  const b = req.body || {};
   if(b.status==='settled')fail(409,'settlement_requires_recorded_payments');
   if(!get('SELECT id FROM patients WHERE id=?',num(b.patient_id)))fail(400,'patient_required');
+  oneOf(b.status, CLAIM_STATUSES, { code: 'claim_status_invalid' });
+  oneOf(b.claim_type, CLAIM_TYPES, { code: 'claim_type_invalid' });
+  if (!b.payer_id) oneOf(b.payer_type, CASE_PAYER_TYPES, { code: 'payer_type_invalid' });
+  b.estimate = caseAmount(b.estimate, 'estimate_invalid') ?? 0;
+  for (const k of ['encounter_id', 'admission_id']) {
+    if (!b[k]) { b[k] = null; continue; }
+    b[k] = get(`SELECT id FROM ${k === 'encounter_id' ? 'encounters' : 'admissions'} WHERE id=? AND patient_id=?`, num(b[k], -1), num(b.patient_id))?.id || fail(400, 'visit_patient_mismatch');
+  }
   if(b.payer_id){const payer=get('SELECT * FROM payers WHERE id=? AND active=1',num(b.payer_id));if(!payer)fail(400,'payer_invalid');b.payer_type=payer.payer_type==='tpa'?'insurance':payer.payer_type;b.tpa=payer.name;}
   if (b.package_id) b.package_id = resolveCasePackage(b.package_id, b.payer_id);
   requireSchemeAdmission(b.payer_type,num(b.patient_id),b.encounter_id,b.admission_id);
@@ -253,13 +320,18 @@ backoffice.post('/insurance/claims', requirePerm('insurance.write'), h((req) => 
   if (b.payer_id) { const py = get('SELECT name FROM payers WHERE id=?', num(b.payer_id)); if (py) b.tpa = py.name; }
   if (b.package_id && !(num(b.estimate, 0) > 0)) { const pk = get('SELECT price FROM packages WHERE id=?', num(b.package_id)); if (pk) b.estimate = pk.price; }
   if (!String(b.tpa || '').trim()) fail(400, 'payer_required');
+  // one open case per patient, visit and payer: a second one splits the same bills between two cases
+  const twin = get(`SELECT claim_no FROM insurance_claims WHERE patient_id=? AND status NOT IN ('settled','rejected','cancelled')
+      AND coalesce(encounter_id,0)=? AND coalesce(admission_id,0)=? AND (coalesce(payer_id,0)=? OR lower(tpa)=lower(?))`,
+    num(b.patient_id), b.encounter_id || 0, b.admission_id || 0, b.payer_id ? num(b.payer_id) : -1, String(b.tpa).trim());
+  if (twin) fail(409, 'open_case_exists', { claim_no: twin.claim_no, detail: `Case ${twin.claim_no} is already open for this patient, visit and payer.` });
   const id = insert('insurance_claims', {
     claim_no: nextNo('claim'), patient_id: num(b.patient_id), encounter_id: b.encounter_id || null,
-    admission_id: b.admission_id || null, tpa: b.tpa, policy_no: b.policy_no, payer_type: b.payer_type || 'insurance',
+    admission_id: b.admission_id || null, tpa: String(b.tpa).trim().slice(0, 120), policy_no: trimmed(b.policy_no, 80), payer_type: b.payer_type || 'insurance',
     payer_id: b.payer_id ? num(b.payer_id) : null, package_id: b.package_id ? num(b.package_id) : null,
     claim_type: b.claim_type || 'cashless', estimate: money(num(b.estimate, 0)),
-    status: b.status || 'preauth_pending', stage_note: b.stage_note,
-    documents: JSON.stringify(b.documents || []),
+    status: b.status || 'preauth_pending', stage_note: trimmed(b.stage_note, 1000),
+    documents: JSON.stringify(Array.isArray(b.documents) ? b.documents : []),
   });
   const row = get('SELECT * FROM insurance_claims WHERE id=?', id);
   emit(req, { topics: ['insurance', 'dashboard'], event: 'claim.created', data: row,
@@ -334,6 +406,13 @@ backoffice.patch('/insurance/claims/:id', requirePerm('insurance.write'), h((req
   for (const k of ['status', 'estimate', 'approved', 'settled', 'disallowed', 'stage_note', 'tpa', 'policy_no', 'claim_type', 'payer_type', 'payer_id', 'package_id', 'copay_amount',
     'scheme_card_no', 'eligibility_proof', 'eligibility_verified', 'preauth_no',
     'deductible_amount', 'copay_pct', 'room_rent_limit', 'proportional_deduction', 'sub_limits', 'policy_notes']) if (k in req.body) patch[k] = req.body[k];
+  if ('status' in patch) oneOf(patch.status, CLAIM_STATUSES, { code: 'claim_status_invalid' }) ?? fail(400, 'claim_status_invalid');
+  if ('claim_type' in patch) oneOf(patch.claim_type, CLAIM_TYPES, { code: 'claim_type_invalid' }) ?? fail(400, 'claim_type_invalid');
+  if ('payer_type' in patch && !patch.payer_id) oneOf(patch.payer_type, CASE_PAYER_TYPES, { code: 'payer_type_invalid' }) ?? fail(400, 'payer_type_invalid');
+  if ('estimate' in patch) patch.estimate = caseAmount(patch.estimate, 'estimate_invalid') ?? 0;
+  if ('approved' in patch) patch.approved = caseAmount(patch.approved, 'approved_invalid') ?? 0;
+  for (const [k, max] of [['stage_note', 1000], ['tpa', 120], ['policy_no', 80], ['scheme_card_no', 80], ['eligibility_proof', 200], ['preauth_no', 80], ['policy_notes', 2000]]) if (k in patch) patch[k] = trimmed(patch[k], max);
+  if ('tpa' in patch && !patch.tpa) fail(400, 'payer_required');
   for (const k of ['deductible_amount', 'room_rent_limit']) if (k in patch) { if (!Number.isFinite(+patch[k]) || +patch[k] < 0) fail(400, k + '_invalid'); patch[k] = money(+patch[k]); }
   if ('copay_pct' in patch) { if (!Number.isFinite(+patch.copay_pct) || +patch.copay_pct < 0 || +patch.copay_pct > 100) fail(400, 'copay_pct_invalid'); patch.copay_pct = +patch.copay_pct; }
   if ('proportional_deduction' in patch) patch.proportional_deduction = [false, 0, '0', 'false'].includes(patch.proportional_deduction) ? 0 : 1;
@@ -353,6 +432,14 @@ backoffice.patch('/insurance/claims/:id', requirePerm('insurance.write'), h((req
   if (patch.status === 'settled') patch.settled_at = nowIso();
   patch.updated_at = nowIso();
   const before = get('SELECT * FROM insurance_claims WHERE id=?', id) || fail(404, 'claim_not_found');
+  // an approval above the estimate is usually a slipped digit: the desk confirms it (or corrects the estimate first)
+  if ('approved' in patch && patch.approved !== money(before.approved || 0)) {
+    const estimate = 'estimate' in patch ? patch.estimate : money(before.estimate || 0);
+    if (estimate > 0 && patch.approved > estimate + 0.005 && !req.body.confirm_over_estimate) {
+      fail(409, 'approved_exceeds_estimate', { estimate, approved: patch.approved,
+        detail: `Approved ${patch.approved.toFixed(2)} is more than the estimate ${estimate.toFixed(2)}.` });
+    }
+  }
   // an approved amount entered on a case still "pending" is the approval: move the stage so bills, gates and discharge follow
   if (num(patch.approved, 0) > 0 && ['draft', 'preauth_pending'].includes(patch.status ?? before.status)) {
     patch.status = 'preauth_approved';
@@ -459,11 +546,13 @@ backoffice.post('/admin/users', requireAuth, h((req) => {
   staffAccess(req, true, null, b.role || 'reception');
   validateStaffFees(b);
   b.department_id = validateStaffDepartment(b.role || 'reception', b.department_id);
-  if (!b.username || !b.name) fail(400, 'username_and_name_required');
-  if (get('SELECT 1 FROM users WHERE lower(username)=lower(?)', b.username)) fail(409, 'username_taken');
+  if (!String(b.username ?? '').trim() || !String(b.name ?? '').trim()) fail(400, 'username_and_name_required');
+  b.username = cleanUsername(b.username);
+  b.name = String(b.name).trim().slice(0, 120);
+  if (get('SELECT 1 FROM users WHERE lower(trim(username))=lower(?)', b.username)) fail(409, 'username_taken');
   if (b.role && !ROLE_PERMS[b.role]) fail(400, 'role_unknown');
   if (b.role === 'admin' && req.user.role !== 'admin') fail(403, 'only_admin_can_create_admin');
-  checkPassword(b.password, true);
+  checkPassword(b.password, { required: true, username: b.username });
   const id = insert('users', {
     staff_code: b.staff_code || `STF${Date.now().toString().slice(-5)}`,
     username: b.username, password_hash: hashPassword(b.password),
@@ -483,16 +572,22 @@ backoffice.patch('/admin/users/:id', requireAuth, h((req) => {
   const existing = get('SELECT * FROM users WHERE id=?', id);
   if (!existing) fail(404, 'user_not_found');
   staffAccess(req, true, existing, req.body.role || existing.role);
+  // an administrator login (its password, role, active state or anything else) is changed only by an administrator
+  if (existing.role === 'admin' && req.user.role !== 'admin') fail(403, 'only_admin_changes_admin');
   if ('role' in req.body || 'department_id' in req.body) req.body.department_id = validateStaffDepartment(req.body.role || existing.role, req.body.department_id ?? (req.body.role && req.body.role !== existing.role ? null : existing.department_id));
   const patch = {};
   for (const k of ['name', 'role', 'designation', 'qualification', 'department_id', 'reg_no',
     'op_fee', 'followup_fee', 'followup_days', 'mobile', 'email', 'active']) if (k in req.body) patch[k] = req.body[k];
   validateStaffFees(patch);
-  if (req.body.password) { checkPassword(req.body.password); patch.password_hash = hashPassword(req.body.password); }
+  if (req.body.password) { checkPassword(req.body.password, { username: existing.username }); patch.password_hash = hashPassword(req.body.password); }
+  if ('name' in patch) { patch.name = String(patch.name ?? '').trim().slice(0, 120); if (!patch.name) fail(400, 'username_and_name_required'); }
+  if ('active' in patch) patch.active = [false, 0, '0', 'false'].includes(patch.active) ? 0 : 1;
   if (patch.role && !ROLE_PERMS[patch.role]) fail(400, 'role_unknown');
   if (patch.role === 'admin' && req.user.role !== 'admin') fail(403, 'only_admin_can_create_admin');
-  if (id === req.user.id && ('role' in patch || patch.active === 0 || patch.active === false)) fail(409, 'cannot_change_own_role_or_disable_self');
+  if (id === req.user.id && ('role' in patch || patch.active === 0)) fail(409, 'cannot_change_own_role_or_disable_self');
   update('users', id, patch);
+  // a new password (or a switched-off login) ends that person's open sessions; the one making the change stays signed in
+  if (patch.password_hash || patch.active === 0) run('DELETE FROM sessions WHERE user_id=? AND token<>?', id, req.token || '');
   const row = get('SELECT * FROM users WHERE id=?', id);
   emit(req, { topics: ['admin', 'system'], event: 'user.saved', data: publicUser(row),
     action: 'user.update', entity: 'users', entityId: id,
@@ -655,7 +750,8 @@ backoffice.get('/admin/roster', requireAuth, h((req) => {
   const attendance = all(`SELECT a.*, u.name, u.role, dp.name dept_name FROM attendance a JOIN users u ON u.id=a.user_id
       LEFT JOIN departments dp ON dp.id=u.department_id
      WHERE a.duty_date BETWEEN ? AND ? ${only('a.user_id')} ORDER BY a.duty_date DESC, u.name`, from, to, ...ids)
-    .map((r) => (seesNote(r.user_id) ? r : Object.assign({}, r, { note: null })));
+    .map((r) => (seesNote(r.user_id) ? r : Object.assign({}, r, { note: null })))
+    .filter((r) => sc.level !== 'self' || r.user_id === req.user.id);
   const rosterToday = new Map(all(`SELECT * FROM roster WHERE duty_date=? ${only('user_id')}`, d, ...ids).map((r) => [r.user_id, r]));
   const dayToday = new Map(all(`SELECT * FROM attendance WHERE duty_date=? ${only('user_id')}`, d, ...ids).map((r) => [r.user_id, r]));
   return {
@@ -808,7 +904,7 @@ backoffice.patch('/quality/:id', requirePerm('quality.write'), h((req) => {
 
 /* -------------------------------------------------------------- local sync */
 
-backoffice.get('/sync', requireAuth, h((req) => ({
+backoffice.get('/sync', requirePerm('admin.view'), h((req) => ({
   rows: all(`SELECT * FROM sync_queue ORDER BY id DESC LIMIT 200`),
   counts: {
     queued: one("SELECT count(*) FROM sync_queue WHERE status='queued'") || 0,
@@ -826,11 +922,11 @@ backoffice.get('/sync', requireAuth, h((req) => ({
 })));
 
 /** A cloud receiver is not bundled. Never claim local records were delivered. */
-backoffice.post('/sync/flush', requirePerm('admin.view'), h(() => {
+backoffice.post('/sync/flush', requirePerm('admin.write'), h(() => {
   fail(503, 'cloud_sync_unavailable', { detail: 'Cloud delivery is not configured in this local model. Records remain queued; export the queue for review.' });
 }));
 
-backoffice.post('/sync/retry/:id', requirePerm('admin.view'), h((req) => {
+backoffice.post('/sync/retry/:id', requirePerm('admin.write'), h((req) => {
   const id = +req.params.id;
   const existing = get('SELECT * FROM sync_queue WHERE id=?', id);
   if (!existing) fail(404, 'sync_record_not_found');

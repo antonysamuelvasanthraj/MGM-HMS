@@ -138,11 +138,11 @@ function bookAppt(after) {
       <div><label class="field-label">Existing patient</label><div data-picker></div>
         <p class="text-body-sm text-on-surface-variant mt-1">Leave blank and type the name below for a first-time caller.</p></div>
       <div class="grid grid-cols-2 gap-3">
-        <div><label class="field-label">Name</label><input class="field" name="patient_name"></div>
+        <div><label class="field-label">Name *</label><input class="field" name="patient_name" required maxlength="120"></div>
         <div><label class="field-label">Mobile</label><input class="field" name="mobile" inputmode="tel" pattern="(\+?91[ \-]?|0)?[6-9][0-9]{4}[ \-]?[0-9]{5}" title="10-digit mobile number, e.g. 98765 43210"></div>
         <div><label class="field-label">Doctor *</label><select class="field" name="doctor_id" required>
           ${doctorOptions(false).map((o) => `<option value="${o.value}">${esc(o.label)}</option>`).join('')}</select></div>
-        <div><label class="field-label">Slot *</label><input class="field" type="datetime-local" name="slot_start" required></div>
+        <div><label class="field-label">Slot *</label><input class="field" type="datetime-local" name="slot_start" required min="${todayISO()}T00:00"></div>
         <div><label class="field-label">Channel</label><select class="field" name="channel">
           <option value="phone">Phone</option><option value="online">Online</option>
           <option value="walkin">Walk-in</option><option value="referral">Referral</option></select></div>

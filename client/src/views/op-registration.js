@@ -15,7 +15,7 @@ import {
   patientPicker, doctorOptions, doctorSetupNotice, deptOptions, counterOptions, apiError, busy,
   api, qs, state, can, navigate, on,
   $, $$, esc, el, bind, toast, modal, confirmDialog, renderRows, pill, priorityPill,
-  money, fmtTime, todayISO, ago, spinner, emptyState, setting, kpi, payerFieldsHTML, wirePayerFields, printDocument, modeLabel, headCount,
+  money, fmtTime, todayISO, ago, spinner, emptyState, setting, kpi, payerFieldsHTML, wirePayerFields, printDocument, modeLabel, headCount, withConfirm,
 } from './_kit.js';
 
 let f = { date: todayISO(), doctor_id: '', stage: '', q: '' };
@@ -62,10 +62,23 @@ export async function mount(ctx) {
       catch (err) { apiError(err, 'Could not close the visit'); }
     }
     if (b.dataset.act === 'cancel') {
-      const r = await confirmDialog({ title: 'Cancel this visit?', message: 'The token is released and the visit is closed. Any unpaid consultation bill stays for review.', confirmLabel: 'Cancel visit', tone: 'danger', requireReason: true });
+      // what was already paid is said before the visit is cancelled: cancelling returns no money by itself
+      let v = null;
+      try { v = await api.get(`/encounters/${id}`); } catch { /* ask without the money lines */ }
+      const bills = (v?.bills || []).filter((x) => x.status !== 'cancelled');
+      const paidBill = bills.find((x) => x.paid > 0.005), received = bills.reduce((s, x) => s + (x.paid || 0), 0);
+      const openBill = bills.find((x) => x.balance > 0.005);
+      const r = await confirmDialog({ title: 'Cancel this visit?', confirmLabel: 'Cancel visit', tone: 'danger', requireReason: true, reasonLabel: 'Why is the visit cancelled?',
+        message: `<p>The ${manualDoctor() ? 'visit number' : 'token'} is released and the visit is closed. A cancelled visit cannot be opened again.</p>
+          ${received > 0.005 ? `<p class="mt-2 text-on-surface"><b>${money(received, 2)} has already been received</b> for this visit (bill ${esc(paidBill.bill_no)}). Cancelling the visit does not give it back — refund it from the bill afterwards, or leave it if the patient will be seen another day.</p>` : ''}
+          ${openBill ? `<p class="mt-2">Bill ${esc(openBill.bill_no)} still shows ${money(openBill.balance, 2)} to pay. It stays open for review — cancel the bill itself if nothing is owed.</p>` : ''}` });
       if (!r) return;
-      await api.post(`/encounters/${id}/stage`, { stage: 'cancelled', reason: r.reason });
-      toast('Visit cancelled', 'success');
+      try {
+        await api.post(`/encounters/${id}/stage`, { stage: 'cancelled', reason: r.reason });
+        const follow = paidBill || openBill;
+        toast(received > 0.005 ? `Visit cancelled — ${money(received, 2)} is still held on the bill` : 'Visit cancelled', received > 0.005 ? 'warning' : 'success',
+          follow ? { title: v?.patient_name || '', action: { label: received > 0.005 ? 'Open bill to refund' : 'Open bill', run: () => navigate(`/bill/${follow.id}`) } } : undefined);
+      } catch (err) { apiError(err, 'Visit not cancelled'); }
       load();
     }
   });
@@ -380,7 +393,9 @@ function wireForm(root, appointmentId = null, after = null) {
       };
       if (payMode === 'pay') body.collect = false;
       if (payMode === 'free') { body.payment_status = 'free'; body.free_reason = form.free_reason.value; }
-      const r = await api.post('/encounters', body);
+      // a second visit to the same doctor on the same day raises a second fee: the desk is asked first
+      const r = await withConfirm((flags) => api.post('/encounters', { ...body, ...flags }));
+      if (!r) return;
       appointmentId = null;
       const chosen = { mode: mode === 'card' ? 'debit_card' : mode, reference: form.reference.value.trim() };
       const e2 = r.encounter;
@@ -496,7 +511,7 @@ export function openNewPatient(onCreated, prefill = {}) {
         <div><label class="field-label">Age (years) *</label><input class="field" name="age_years" type="number" min="0" max="120" required>
           <p class="text-body-sm text-on-surface-variant mt-1">0 for a baby under one year — add months</p></div>
         <div><label class="field-label">Months</label><input class="field" name="age_months" type="number" min="0" max="11" placeholder="infants"></div>
-        <div><label class="field-label">Date of birth</label><input class="field" name="dob" type="date" max="${new Date().toISOString().slice(0, 10)}"></div>
+        <div><label class="field-label">Date of birth</label><input class="field" name="dob" type="date" max="${todayISO()}"></div>
         <div><label class="field-label">Blood group</label><select class="field" name="blood_group">
           ${['', 'A+', 'A-', 'B+', 'B-', 'O+', 'O-', 'AB+', 'AB-'].map((t) => `<option>${t}</option>`).join('')}</select></div>
         <div><label class="field-label">Mobile *</label><input class="field" name="mobile" value="${esc(prefill.mobile || '')}" required inputmode="tel" pattern="(\+?91[ \-]?|0)?[6-9][0-9]{4}[ \-]?[0-9]{5}" title="10-digit mobile number, e.g. 98765 43210" placeholder="98765 43210"></div>

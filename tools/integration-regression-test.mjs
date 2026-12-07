@@ -38,7 +38,8 @@ try {
   const p = await api('/patients', { name: 'Regression patient A', gender: 'Female', age_years: 40 });
   const other = await api('/patients', { name: 'Regression patient B', gender: 'Male', age_years: 35 });
   const bed = (await api('/ipd/beds')).beds.find(b => b.status === 'vacant');
-  const a = await api('/ipd/admissions', { patient_id: p.id, bed_id: bed.id, diagnosis: 'PRIVATE-DIAGNOSIS' });
+  const consultant = (await api('/meta')).doctors[0];
+  const a = await api('/ipd/admissions', { patient_id: p.id, bed_id: bed.id, consultant_id: consultant.id, diagnosis: 'PRIVATE-DIAGNOSIS' });
   await api('/ipd/nursing/notes', { admission_id: a.id, body: 'PRIVATE-NURSING-NOTE' });
   await api('/ipd/nursing/mar', { admission_id: a.id, drug: 'PRIVATE-MEDICATION', dose: 'test', due_at: '2026-10-05 10:00:00' });
   await api(`/ipd/admissions/${a.id}`, { status: 'clinically_cleared', discharge_summary: 'PRIVATE-SUMMARY' }, 'PATCH');
@@ -334,7 +335,7 @@ try {
   const describedOrder = (await api('/orders', { encounter_id: describedVisit.id, items: [{ service_id: labTest.id }] })).orders[0];
   await login('lab_test_admin');
   await api(`/lab/orders/${describedOrder.id}/collect`, {});
-  await api(`/lab/orders/${describedOrder.id}/results`, { results: [{ param_id: firstFields[0].id, value: '5' }], verify: true });
+  await api(`/lab/orders/${describedOrder.id}/results`, { results: [{ param_id: firstFields[0].id, value: '5' }], verify: true, release_incomplete: true });
   await api(`/lab/tests/${labTest.id}`, { description: 'Changed for future reports', lab_section: 'Other', price: 999 }, 'PATCH');
   const describedReport = await api(`/lab/report/${describedOrder.id}`);
   check('printed report receives this test description snapshot', () => assert.equal(describedReport.test_description, testDescription));

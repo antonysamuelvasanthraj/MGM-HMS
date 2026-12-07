@@ -35,7 +35,7 @@ labops.post('/lab/manual/:number/interpretation',requireAuth,h(req=>{
     return {ok:true};
   });
 }));
-const canMasterLab = (u) => can(u, 'admin.view') || (can(u, 'staff.manage') && can(u, 'lab.verify'));
+const canMasterLab = (u) => can(u, 'admin.write') || (can(u, 'staff.manage') && can(u, 'lab.verify'));
 
 /* ---------------------------------------------------------- test-wise consumables */
 

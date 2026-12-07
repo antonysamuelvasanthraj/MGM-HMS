@@ -5,13 +5,13 @@ import { invoiceOCR } from '../local-invoice-ocr.js';
 import {visitBillingCategory} from '../payer-context.js';
 import {
   h, fail, all, get, one, insert, update, run, nextNo, today, where, emit, num, money,
-  recalcBill, tx, dateAgo, nowIso, patientCard, setting,
+  recalcBill, tx, dateAgo, nowIso, patientCard, setting, settingInt, isDate,
 } from '../lib.js';
 import { recordPriceAlerts } from './price-alerts.js';
 import { billNewToPayer } from '../payer-billing.js';
 import { activeAssignment, applyPackage, packageUsage } from '../packages.js';
 import { collectionPolicy } from '../collection-policy.js';
-import { requireAuth, requirePerm, can } from '../auth.js';
+import { requireAuth, requirePerm, requireAnyPerm, can } from '../auth.js';
 import { takePayment } from '../payments.js';
 import { postPurchase, postCostOfSale, postStockAdjustment, reverseSource } from '../accounting.js';
 
@@ -80,7 +80,9 @@ pharmacy.get('/patient-package/:patientId', requireAuth, h(req => {
 
 /* -------------------------------------------------------------- catalogue */
 
+const READS_DRUG_LIST = ['patient.view', 'pharmacy.view', 'inventory.view', 'stores.view', 'purchase.view', 'admin.view', 'tariff.write'];
 pharmacy.get('/medicines', requireAuth, h((req) => {
+  if (!READS_DRUG_LIST.some((p) => can(req.user, p))) fail(403, 'forbidden', { need: 'pharmacy.view' });
   const extra = [], args = [];
   if (req.query.q) {
     // starts-with matches rank first, so typing one letter lists the right drugs on top
@@ -121,6 +123,7 @@ export function equivalenceKey(m) {
 
 /** In-stock brands with the same composition and form, for when the asked brand is out at this store. */
 pharmacy.get('/medicines/:id/alternatives', requireAuth, h((req) => {
+  if (!READS_DRUG_LIST.some((p) => can(req.user, p))) fail(403, 'forbidden', { need: 'pharmacy.view' });
   const m = get('SELECT * FROM medicines WHERE id=?', +req.params.id) || fail(404, 'medicine_not_found');
   const key = equivalenceKey(m);
   if (!key) return { key: null, rows: [] };
@@ -135,6 +138,7 @@ pharmacy.get('/medicines/:id/alternatives', requireAuth, h((req) => {
 }));
 
 pharmacy.get('/medicines/:id', requireAuth, h((req) => {
+  if (!['pharmacy.view', 'inventory.view', 'purchase.view', 'admin.view'].some((p) => can(req.user, p))) fail(403, 'forbidden', { need: 'pharmacy.view' });
   const m = get('SELECT * FROM medicines WHERE id=?', +req.params.id);
   if (!m) fail(404, 'medicine_not_found');
   m.batches = all('SELECT b.*, s.name supplier_name FROM medicine_batches b LEFT JOIN suppliers s ON s.id=b.supplier_id WHERE b.medicine_id=? ORDER BY b.expiry', m.id);
@@ -227,7 +231,7 @@ pharmacy.get('/supplier-stock-summary', requirePerm('inventory.view'), h(() => a
   GROUP BY s.id ORDER BY s.name
 `)));
 
-pharmacy.get('/stock', requireAuth, h((req) => {
+pharmacy.get('/stock', requireAnyPerm('inventory.view', 'pharmacy.view', 'purchase.view'), h((req) => {
   const extra = [], args = [];
   if (req.query.location) { extra.push('b.location=?'); args.push(req.query.location); }
   if (req.query.q) { extra.push('(m.name LIKE ? OR b.batch_no LIKE ?)'); const l = `%${req.query.q}%`; args.push(l, l); }
@@ -286,6 +290,13 @@ pharmacy.post('/stock/adjust', requirePerm('inventory.write'), h((req) => {
   if (!['adjust','expiry','damage','disposal','loss'].includes(b.move_type || 'adjust') || (delta>0 && (b.move_type || 'adjust')!=='adjust')) fail(400,'stock_adjustment_type_invalid');
   const after = batch.qty + delta;
   if (after < 0) fail(400, 'insufficient_stock');
+  if (Math.abs(delta) > 1e7) fail(400, 'quantity_and_reason_required');
+  // stock that appears from nowhere is the risky correction: above a small value it is the in-charge's to post
+  const gainLimit = settingInt('stock_gain_limit', 500, 0, 1e9);
+  const gainValue = money(delta * (batch.purchase_rate || 0));
+  if (delta > 0 && gainValue > gainLimit + 0.005 && !can(req.user, 'inventory.approve'))
+    fail(403, 'stock_gain_needs_incharge', { need: 'inventory.approve', limit: gainLimit,
+      detail: `This adds stock worth ${gainValue.toFixed(2)} at purchase rate. Above ${gainLimit} the store in-charge posts the correction.` });
   tx(() => {
     update('medicine_batches', batch.id, { qty: after });
     const moveId = insert('stock_moves', {
@@ -375,7 +386,7 @@ pharmacy.get('/dispense/queue', requirePerm('pharmacy.view'), h((req) => {
   };
 }));
 
-pharmacy.get('/batches', requireAuth, h((req) => all(
+pharmacy.get('/batches', requireAnyPerm('pharmacy.view', 'inventory.view'), h((req) => all(
   `SELECT b.*, m.name medicine_name, m.gst_pct,
           cast(julianday(b.expiry) - julianday('now','localtime') AS int) days_to_expiry
      FROM medicine_batches b JOIN medicines m ON m.id=b.medicine_id
@@ -399,8 +410,15 @@ export function dispense(req, b = {}) {
   if (Number(b.discount || 0) !== 0 || Number(b.discount_pct || 0) !== 0 || items.some(it => Number(it.discount || 0) !== 0 || Number(it.discount_pct || 0) !== 0)) fail(400, 'pharmacy_discounts_disabled');
   if (!items.length) fail(400, 'items_required');
   if (items.some(it => !Number.isFinite(Number(it.qty)) || Number(it.qty) <= 0)) fail(400, 'positive_quantity_required');
+  // stock is kept in whole dispensing units (a tablet, a vial, a strip sold as one)
+  if (items.some(it => !Number.isInteger(Number(it.qty)))) fail(400, 'whole_units_only');
+  if (items.some(it => Number(it.qty) > 100000)) fail(400, 'quantity_too_large', { max: 100000 });
   const patientId = num(b.patient_id, null);
-  if (!patientId) fail(400, 'patient_required');
+  if (!patientId || !get('SELECT id FROM patients WHERE id=?', patientId)) fail(400, 'patient_required');
+  // the visit, the stay and the prescription must all be this patient's: medicine never lands on someone else's bill
+  if (b.admission_id && !get('SELECT id FROM admissions WHERE id=? AND patient_id=?', num(b.admission_id), patientId)) fail(400, 'admission_patient_mismatch');
+  if (b.encounter_id && !get('SELECT id FROM encounters WHERE id=? AND patient_id=?', num(b.encounter_id), patientId)) fail(400, 'encounter_patient_mismatch');
+  if (b.prescription_id && !get('SELECT id FROM prescriptions WHERE id=? AND patient_id=?', num(b.prescription_id), patientId)) fail(400, 'prescription_patient_mismatch');
   // Drugs & Cosmetics Rules: Schedule H / H1 / X medicines are sold only against a prescription.
   // A counter sale needs the e-prescription, the prescribing doctor, or the paper prescription reference;
   // inpatient issues (doctor-ordered, on the IP bill) and emergency visits already have one. An OP visit
@@ -498,7 +516,10 @@ export function dispense(req, b = {}) {
     }
     let payment = null;
     if (!ipBill && bill.payer_type === 'self' && b.collect !== false && b.mode) {
-      const r = takePayment(req, { bill_id: bid, amount: b.amount ?? bill.total, mode: b.mode, reference: b.reference });
+      // the counter collects the sale, in full unless a smaller amount is named — never a minus amount, never more than the bill
+      const typed = b.amount === undefined || b.amount === null || b.amount === '' ? null : Number(b.amount);
+      if (typed !== null && (!Number.isFinite(typed) || typed <= 0 || typed > bill.total + 0.005)) fail(400, 'amount_invalid', { balance: bill.total });
+      const r = takePayment(req, { bill_id: bid, amount: typed ?? bill.total, mode: b.mode, reference: b.reference });
       payment = r.payment;
     }
     const view = get('SELECT * FROM bills WHERE id=?', bid);
@@ -642,7 +663,7 @@ pharmacy.get('/purchases', requirePerm('purchase.view'), h((req) => {
   };
 }));
 
-pharmacy.get('/purchases/:id', requireAuth, h((req) => {
+pharmacy.get('/purchases/:id', requireAnyPerm('purchase.view', 'inventory.view', 'finance.view'), h((req) => {
   const p = get(`SELECT p.*, s.name supplier_name, s.gstin, s.address FROM purchases p
                    JOIN suppliers s ON s.id=p.supplier_id WHERE p.id=?`, +req.params.id);
   if (!p) fail(404, 'grn_not_found');
@@ -663,9 +684,16 @@ pharmacy.post('/purchases', requirePerm('purchase.write'), h((req) => receivePur
 function receivePurchase(req) {
   const b = req.body || {};
   if (!get('SELECT id FROM suppliers WHERE id=? AND active=1', num(b.supplier_id))) fail(400, 'supplier_required');
+  // the supplier's bill number is what stops the same bill being received twice
+  if (!String(b.invoice_no || '').trim()) fail(400, 'invoice_no_required');
+  if (String(b.invoice_no).trim().length > 60) fail(400, 'invoice_no_invalid');
   if (b.invoice_no && get("SELECT id FROM purchases WHERE supplier_id=? AND invoice_no=? AND status<>'corrected'",num(b.supplier_id),String(b.invoice_no).trim())) fail(409,'supplier_invoice_exists');
-  const items = b.items || [];
+  if (b.invoice_date !== undefined && b.invoice_date !== null && b.invoice_date !== '' && (!isDate(b.invoice_date) || b.invoice_date > today())) fail(400, 'invoice_date_invalid');
+  if (b.due_date !== undefined && b.due_date !== null && b.due_date !== '' && !isDate(b.due_date)) fail(400, 'due_date_invalid');
+  if (b.invoice_amount !== undefined && b.invoice_amount !== null && b.invoice_amount !== '' && (!Number.isFinite(Number(b.invoice_amount)) || Number(b.invoice_amount) < 0 || Number(b.invoice_amount) > 1e10)) fail(400, 'invoice_amount_invalid');
+  const items = Array.isArray(b.items) ? b.items : [];
   if (!items.length) fail(400, 'items_required');
+  if (items.length > 500) fail(400, 'too_many_lines');
   // expiry may come as the printed MM/YYYY ("2028-06"): a month means its last day
   for (const it of items) if (/^\d{4}-\d{2}$/.test(it.expiry || '')) {
     const [y, m] = it.expiry.split('-').map(Number);
@@ -702,6 +730,15 @@ function receivePurchase(req) {
       const sgst_pct = gstMode === 'inter' ? 0 : Number(it.sgst_pct ?? rateGst / 2);
       const igst_pct = gstMode === 'inter' ? Number(it.igst_pct ?? rateGst) : 0;
       if (![qty,free,rate,pack_size,units_per_pack,discount_pct,cgst_pct,sgst_pct,igst_pct].every(Number.isFinite) || qty<=0 || free<0 || rate<0 || pack_size<=0 || units_per_pack<=0 || discount_pct<0 || discount_pct>100 || [cgst_pct,sgst_pct,igst_pct].some(v=>v<0||v>100) || (igst_pct>0&&(cgst_pct>0||sgst_pct>0))) fail(400,'purchase_values_invalid');
+      // sizes no real invoice has: a slipped decimal point must not post crores to the supplier
+      if (qty > 1e6 || free > 1e6 || rate > 1e7 || pack_size > 1e5 || units_per_pack > 1e5) fail(400, 'purchase_values_too_large', { medicine: med.name });
+      // GST on goods never passes the top slab; the split must add up to one rate
+      if (cgst_pct + sgst_pct + igst_pct > 40.001) fail(400, 'gst_rate_invalid', { medicine: med.name });
+      // MRP is printed on every pack: it is what the batch sells at, and it can never be below what was paid
+      const mrpPack = Number(it.mrp), sellPack = it.selling_price === undefined || it.selling_price === null || it.selling_price === '' ? mrpPack : Number(it.selling_price);
+      if (!Number.isFinite(mrpPack) || mrpPack <= 0 || mrpPack > 1e7) fail(400, 'mrp_required', { medicine: med.name });
+      if (mrpPack < rate - 0.005) fail(400, 'mrp_below_purchase_rate', { medicine: med.name, detail: `${med.name}: MRP ${mrpPack} is below the purchase rate ${rate}` });
+      if (!Number.isFinite(sellPack) || sellPack <= 0 || sellPack > mrpPack + 0.005) fail(400, 'selling_price_above_mrp', { medicine: med.name, detail: `${med.name}: selling price ${sellPack} against MRP ${mrpPack}` });
       if (!it.batch_no || !/^\d{4}-\d{2}-\d{2}$/.test(it.expiry||'') || it.expiry<=today() || (it.manufacturing_date && it.manufacturing_date>=it.expiry)) fail(400,'batch_dates_invalid');
       const amount=money(qty*rate*(1-discount_pct/100)-num(it.discount,0));
       if(amount<0)fail(400,'discount_exceeds_value');
@@ -764,6 +801,12 @@ function receivePurchase(req) {
     }
     const exact = gross + tax + adjust;
     const roundOff = b.round_off ? money(Math.round(exact) - exact) : 0;
+    if (exact > 1e10) fail(400, 'purchase_values_too_large');
+    // the amount printed on the supplier's bill must tally with the lines, unless the person saving says "save anyway"
+    const printed = b.invoice_amount === undefined || b.invoice_amount === null || b.invoice_amount === '' ? null : money(num(b.invoice_amount));
+    if (printed !== null && Math.abs(money(exact + roundOff) - printed) >= 1 && !b.confirm_mismatch)
+      fail(409, 'invoice_total_mismatch', { computed: money(exact + roundOff), invoice_amount: printed,
+        detail: `The lines add up to ${money(exact + roundOff).toFixed(2)} but the bill says ${printed.toFixed(2)}` });
     update('purchases', pid, { gross: money(gross), tax: money(tax), cgst: money(cg), sgst: money(sg), igst: money(ig),
       round_off: roundOff, total: money(exact + roundOff) });
     const row = get('SELECT * FROM purchases WHERE id=?', pid);

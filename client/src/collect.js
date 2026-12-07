@@ -9,7 +9,7 @@
  * enforces every rule shown here; this dialog only makes them visible.
  */
 import { api } from './api.js';
-import { modal, esc, money, toast, printDocument, uid, pill } from './ui.js';
+import { modal, esc, money, toast, printDocument, uid, pill, confirmDialog } from './ui.js';
 import { busy, apiError } from './views/_kit.js';
 import { can, setting, state, vitalsStation } from './store.js';
 import { openPayerChange, canChangePayer } from './payer-change.js';
@@ -492,13 +492,16 @@ export function discountWindow(bill, item, done) {
   const current = item ? (item.discount || 0) : (bill.discount || 0);
   const was = splitDiscountReason(item ? item.discount_reason : bill.discount_reason);
   const staff = (state.meta?.staff || []).map((s) => s.name).filter(Boolean);
+  const deskLimit = Math.min(100, Math.max(0, parseInt(setting('discount_limit_pct', '25'), 10) || 0));
   const pctOf = (rs) => (gross > 0 ? Math.round(rs / gross * 10000) / 100 : 0);
-  modal({ title: item ? `Discount — ${esc(item.description)}` : 'Overall bill discount', size: 'sm', stack: true,
+  modal({ title: item ? `Discount — ${item.description}` : 'Overall bill discount', size: 'sm', stack: true,
     body: `<p class="text-body-sm text-on-surface-variant mb-2">${item ? `Line value ${money(gross, 2)} · current discount ${money(current, 2)}` : `Bill ${esc(bill.bill_no)} · current bill discount ${money(current, 2)} · outstanding ${money(bill.balance, 2)}`}. Enter 0 to remove it.</p>
       <div class="grid grid-cols-2 gap-3">
         <div><label class="field-label">Discount in rupees (₹)</label><input class="field text-right font-data-mono" type="number" min="0" step="0.01" data-d-amt value="${current || ''}"></div>
         <div><label class="field-label">or in percent (%)</label><input class="field text-right font-data-mono" type="number" min="0" max="100" step="0.01" data-d-pct value="${current ? pctOf(current) : ''}"></div></div>
       <p class="text-body-md mt-2 rounded-lg bg-surface-container-low px-3 py-2" data-d-hint aria-live="polite"></p>
+      ${!item && bill.approval_request === 'discount' ? `<p class="text-body-sm text-warning mt-2">A bill discount of <b>${money(bill.approval_amount, 2)}</b> is waiting for approval${bill.approval_reason ? ` — ${esc(bill.approval_reason)}` : ''}. Saving a new one here replaces that request.</p>` : ''}
+      ${deskLimit < 100 && !can('billing.discount_over') ? `<p class="text-body-sm text-on-surface-variant mt-2">This desk may give up to ${deskLimit}% of the bill; a larger overall discount is sent for approval.</p>` : ''}
       <label class="field-label mt-2">Reason *</label><input class="field" data-d-reason value="${esc(was.reason)}" placeholder="e.g. senior citizen, staff family, doctor concession">
       <label class="field-label mt-2">Approved by *</label><input class="field" data-d-by list="disc-approvers" value="${esc(was.by)}" placeholder="Name of the person approving"><datalist id="disc-approvers">${staff.map((n) => `<option value="${esc(n)}">`).join('')}</datalist>`,
     footer: '<button class="btn-secondary" data-close>Cancel</button><button class="btn-primary" data-d-save>Save discount</button>',
@@ -526,16 +529,31 @@ export function discountWindow(bill, item, done) {
       });
       setTimeout(() => { amt.focus(); amt.select(); }, 60);
       q('[data-d-save]').onclick = async (ev) => {
+        const btn = ev.currentTarget;
         const amount = rupees(), typed = q('[data-d-reason]').value.trim(), by = q('[data-d-by]').value.trim();
         if (amount > gross + 0.005) { toast(`The discount cannot be more than ${money(gross, 2)}`, 'warning'); return; }
         const reason = typed && byPercent && amount > 0 ? `${typed} (${+pct.value}%)` : typed;
         if (amount > 0 && (!reason || !by)) { toast('Reason and approver are required for a discount', 'warning'); (typed ? q('[data-d-by]') : q('[data-d-reason]')).focus(); return; }
-        busy(ev.currentTarget, true, 'Saving');
+        busy(btn, true, 'Saving');
         try {
           if (item) await api.patch(`/bills/${bill.id}/items/${item.id}/discount`, { discount: amount, reason, approved_by: by });
           else await api.patch(`/bills/${bill.id}`, { discount: amount, discount_reason: amount > 0 ? [reason, by && `approved by ${by}`].filter(Boolean).join(' — ') : (reason || 'Bill discount removed') });
           close(); toast(amount > 0 ? `Discount ${money(amount, 2)} saved` : 'Discount removed', 'success'); done?.();
-        } catch (err) { apiError(err, 'Discount not saved'); busy(ev.currentTarget, false); }
+        } catch (err) {
+          busy(btn, false);
+          const p = err?.payload || {};
+          if (p.error !== 'discount_above_limit' || !p.may_request) { apiError(err, 'Discount not saved'); return; }
+          // above the desk's own limit: the discount is not refused for good, it goes to Approvals
+          if (item) { toast(`This desk may give up to ${p.limit_pct}% (${money(p.max, 2)} on this bill). For more, give it as the overall bill discount — it is then sent for approval.`, 'warning', { title: 'Above what this desk may give' }); return; }
+          const ok = await confirmDialog({ title: 'Send this discount for approval?', confirmLabel: 'Send for approval',
+            message: `This desk may give up to <b>${esc(String(p.limit_pct))}%</b> — ${money(p.max, 2)} on this bill. <b>${money(amount, 2)}</b> is more than that.<br><br>Send it to Approvals? The bill stays as it is until the owner, manager or administrator approves it.` });
+          if (!ok) return;
+          busy(btn, true, 'Sending');
+          try {
+            await api.post('/approvals/request', { kind: 'discount', bill_id: bill.id, amount, reason: [typed, by && `as said by ${by}`].filter(Boolean).join(' — ') });
+            close(); toast(`Discount of ${money(amount, 2)} sent for approval — the bill is unchanged until it is approved`, 'success', { title: 'Sent to Approvals' }); done?.();
+          } catch (e2) { busy(btn, false); apiError(e2, 'Request not sent'); }
+        }
       };
     } });
 }

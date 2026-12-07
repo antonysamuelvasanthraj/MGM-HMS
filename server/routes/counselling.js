@@ -218,7 +218,7 @@ counselling.patch('/counselling/:id/summary', requireAuth, h((req) => {
 counselling.post('/counselling/:id/review', requireAuth, h((req) => {
   const s = get('SELECT * FROM counselling_sessions WHERE id=?', +req.params.id) || fail(404, 'session_not_found');
   if (!canReview(req.user)) fail(403, 'forbidden', { need: 'counsel.review' });
-  if (s.doctor_id && s.doctor_id !== req.user.id && !can(req.user, 'admin.view')) fail(403, 'not_the_reviewing_doctor');
+  if (s.doctor_id && s.doctor_id !== req.user.id && !can(req.user, 'admin.write')) fail(403, 'not_the_reviewing_doctor');
   if (s.status === 'reviewed') fail(409, 'already_reviewed');
   const summary = req.body?.summary && typeof req.body.summary === 'object' ? req.body.summary : JSON.parse(s.summary_json || 'null') || fail(400, 'summary_required');
   const clean = Object.fromEntries(['explained', 'risks', 'alternatives', 'questions', 'decision', 'follow_up', 'notes'].map((k) => [k, String(summary[k] || '').trim()]));

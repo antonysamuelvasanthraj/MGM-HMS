@@ -159,7 +159,7 @@ function rowHTML(r) {
       <div class="text-label-sm text-on-surface-variant">${esc(r.sample_type || '')}</div></td>
     <td>${priorityPill(r.priority)}</td>
     <td>${clearancePill(r.clearance, r)}</td>
-    <td>${pill(r.status)}
+    <td>${r.status === 'reported' ? '<span class="pill-warning" title="Some values are still to come: nothing has gone to the patient or the doctor">Part result — not released</span>' : pill(r.status)}
       ${r.critical_count ? `<span class="pill-danger pill-dot">${r.critical_count} critical</span>` : ''}
       ${!r.critical_count && r.abnormal_count ? `<span class="pill-warning pill-dot">${r.abnormal_count} abnormal</span>` : ''}</td>
     <td><div class="font-data-mono text-body-sm ${r.tat_breached ? 'text-danger font-bold' : ''}">${mins(r.age_minutes)}</div>
@@ -167,36 +167,78 @@ function rowHTML(r) {
     <td class="text-right whitespace-nowrap">
       ${['unpaid', 'part_paid'].includes(r.clearance) && !['verified'].includes(r.status) ? `<span class="text-body-sm ${startNow() ? 'text-on-surface-variant' : 'text-danger'}">${startNow() ? 'Patient pays at reception' : 'Send to reception'}</span>` : ''}
       ${r.status === 'ordered' && can('lab.collect') && (startNow() || !['unpaid', 'part_paid'].includes(r.clearance)) ? `<button class="btn-primary btn-xs" data-act="collect">Collect</button>` : ''}
-      ${['reported', 'verified', 'completed'].includes(r.status) && r.encounter_id ? `<button class="btn-ghost btn-xs" data-act="visitreport" data-enc="${r.encounter_id}" title="Print every reported test of this visit on one report, by category"><span class="material-symbols-outlined text-[15px]">print</span> Print all on one paper</button>` : ''}
+      ${['verified', 'completed'].includes(r.status) && r.encounter_id ? `<button class="btn-ghost btn-xs" data-act="visitreport" data-enc="${r.encounter_id}" title="Print every reported test of this visit on one report, by category"><span class="material-symbols-outlined text-[15px]">print</span> Print all on one paper</button>` : ''}
       ${['ordered', 'collected', 'in_progress'].includes(r.status) && can('lab.collect') ? `<button class="btn-ghost btn-xs" data-act="label" title="Print the tube label"><span class="material-symbols-outlined text-[15px]">barcode</span></button>` : ''}
       ${['collected', 'in_progress'].includes(r.status) && can('lab.collect') ? `<button class="btn-ghost btn-xs" data-act="recollect" title="Sample rejected — collect again">Recollect</button>` : ''}
       ${r.status === 'collected' && can('lab.result') ? `<button class="btn-secondary btn-xs" data-act="start">Start</button>` : ''}
       ${['collected', 'in_progress'].includes(r.status) && can('lab.result') ? `<button class="btn-primary btn-xs" data-act="enter">Enter results</button>` : ''}
-      ${r.status === 'reported' ? `<button class="btn-secondary btn-xs" data-act="enter">Edit</button>` : ''}
+      ${r.status === 'reported' && can('lab.result') ? `<button class="btn-primary btn-xs" data-act="enter">Finish results</button>` : ''}
       ${r.status === 'verified' ? `<button class="btn-primary btn-xs" data-act="report">Report / Print</button>
         <button class="btn-ghost btn-xs" data-act="view"><span class="material-symbols-outlined text-[15px]">visibility</span></button>` : ''}
     </td>`;
 }
 
+/** Some values are blank: the desk chooses what that means. Resolves 'part', 'release' or null (go back and type them). */
+function askIncomplete(p, amend) {
+  return new Promise((resolve) => {
+    let answer = null;
+    const names = (p.names || []).map((n) => esc(n)).join(', ');
+    modal({
+      title: `${p.missing} of ${p.total} values are blank`, size: 'sm', stack: true,
+      body: `<p class="text-body-lg text-on-surface-variant">Still blank: <span class="text-on-surface">${names}${p.missing > (p.names || []).length ? ' …' : ''}</span></p>
+        <p class="text-body-md text-on-surface-variant mt-2">${amend ? 'An amended report is released as it is typed.' : 'A part result is saved and waits here: nothing goes to the patient or the doctor until the rest is typed.'}</p>`,
+      footer: `<button class="btn-secondary" data-back>Go back</button>
+        ${amend ? '' : '<button class="btn-secondary" data-part>Save as part result (not released)</button>'}
+        <button class="btn-primary" data-release>${amend ? 'Save' : 'Release'} with ${p.missing} blank</button>`,
+      onMount(root, done) {
+        const pick = (v) => { answer = v; done(); };
+        root.querySelector('[data-back]').onclick = () => pick(null);
+        root.querySelector('[data-part]')?.addEventListener('click', () => pick('part'));
+        root.querySelector('[data-release]').onclick = () => pick('release');
+      },
+      onClose() { resolve(answer); },
+    });
+  });
+}
+
 /* -------------------------------------------------------- result entry */
 
-function openResultEntry(orderId, after, readOnly = false) {
+function openResultEntry(orderId, after, readOnly = false, amend = false) {
   (async () => {
     const o = await api.get(`/lab/orders/${orderId}`);
     const byParam = new Map(o.results.map((r) => [r.param_id ?? r.name, r]));
     const params = o.params.length ? o.params
       : o.results.map((r) => ({ id: r.param_id, name: r.name, unit: r.unit, ref_text: r.ref_range }));
     const priorFor = (name) => o.history.filter((h) => h.name === name).slice(0, 3);
+    const version = o.lab_version_no || 1;
+    // what an earlier version said where it differs from the one after it
+    const changed = (older, newer) => {
+      const now = new Map(newer.map((r) => [r.name, r.value ?? '']));
+      const was = older.filter((r) => String(r.value ?? '') !== String(now.get(r.name) ?? '')).map((r) => `${esc(r.name)}: ${esc(r.value || 'blank')} → ${esc(now.get(r.name) || 'blank')}`);
+      const added = newer.filter((r) => !older.some((x) => x.name === r.name) && String(r.value ?? '') !== '').map((r) => `${esc(r.name)}: blank → ${esc(r.value)}`);
+      return [...was, ...added].join(' · ') || 'remarks only';
+    };
+    const versions = (o.versions || []).map((v, i, list) => ({ ...v, diff: changed(v.results || [], i === 0 ? o.results : list[i - 1].results || []) }));
 
     modal({
-      title: o.label,
+      title: amend ? `Amend report — ${o.label}` : o.label,
       subtitle: `${esc(o.patient_name)} · ${esc(o.uhid)} · ${o.age_years ?? '—'}y ${esc(o.gender || '')} · sample ${esc(o.sample_id || '—')}`,
       size: 'lg',
       body: `
         <div class="flex flex-wrap items-center gap-2 mb-3">
-          ${pill(o.status)} ${priorityPill(o.priority)}
+          ${o.status === 'reported' ? '<span class="pill-warning">Part result — not released</span>' : pill(o.status)} ${priorityPill(o.priority)}
+          ${version > 1 ? `<span class="pill-warning">Amended — version ${version}</span>` : ''}
           <span class="text-body-sm text-on-surface-variant">Requested by ${esc(o.requested_by_name || o.ordered_by_name || '—')}${o.requested_by_name && o.requested_by_name !== o.ordered_by_name && o.ordered_by_name ? ` · entered by ${esc(o.ordered_by_name)}` : ''} · ${fmtDateTime(o.ordered_at)}</span>
         </div>
+        ${amend ? `<div class="mb-3 p-3 rounded-lg bg-warning-bg">
+          <div class="text-body-md"><b>This report is already released.</b> Correct the values below. The released version is kept, the report prints as “Amended report (version ${version + 1})”, and the doctor who ordered it is told.</div>
+          <label class="field-label mt-2">Why is it being amended? *</label>
+          <input class="field" data-amend-reason maxlength="300" placeholder="e.g. typing mistake in haemoglobin; value re-checked on the analyser"></div>` : ''}
+        ${!amend && version > 1 ? `<div class="mb-3 p-2 rounded bg-surface-container-low text-body-sm">
+          <b>Amended report (version ${version})</b>${o.lab_amend_reason ? ` — ${esc(o.lab_amend_reason)}` : ''}${o.lab_amended_at ? ` · ${fmtDateTime(o.lab_amended_at)}` : ''}
+          <details class="mt-1"><summary class="cursor-pointer text-primary">Earlier versions (${versions.length})</summary>
+            ${versions.map((v) => `<div class="mt-1.5"><b>Version ${v.version_no}</b> — released ${v.verified_at ? fmtDateTime(v.verified_at) : ''}${v.verified_by_name ? ` by ${esc(v.verified_by_name)}` : ''}; replaced ${v.superseded_at ? fmtDateTime(v.superseded_at) : ''}${v.superseded_by_name ? ` by ${esc(v.superseded_by_name)}` : ''}
+              <div class="text-on-surface-variant">${v.diff}</div></div>`).join('')}</details></div>` : ''}
         ${(o.patient?.allergies || []).length ? `<div class="mb-3 p-2 rounded bg-danger-bg text-danger text-body-md">
           Allergies: ${o.patient.allergies.map((a) => esc(a.substance)).join(', ')}</div>` : ''}
         <table class="tbl" data-rt>
@@ -225,17 +267,22 @@ function openResultEntry(orderId, after, readOnly = false) {
         ${o.provider_id ? '<div class="mt-3 p-2 rounded bg-info-bg text-body-md">Sent to an outside laboratory. The sample was collected here, so there are no results to type — attach the report they send back and record it. A signatory then checks and accepts it on the Outsourcing desk; it is always shown as their report.</div>' : ''}
         <div class="mt-4 pt-3 border-t border-outline-variant" data-attach></div>`,
       footer: readOnly
-        ? `<button class="btn-secondary" data-close>Close</button><button class="btn-primary" data-print>Print report</button>`
+        ? `<button class="btn-secondary" data-close>Close</button>
+           ${o.status === 'verified' && !o.provider_id ? (o.can_amend ? '<button class="btn-secondary" data-amend>Amend report</button>'
+             : '<span class="text-body-sm text-on-surface-variant mr-auto order-first">A released report is corrected by the lab in-charge (Amend report).</span>') : ''}
+           <button class="btn-primary" data-print>Print report</button>`
         : o.provider_id
           ? `<button class="btn-secondary" data-close>Close</button>
              ${can('lab.result') ? '<button class="btn-primary" data-record-outside>Record outside report</button>' : ''}`
         : `<button class="btn-secondary" data-close>Cancel</button>
-           <button class="btn-primary" data-save-verify>Save & release report</button>`,
+           <button class="btn-primary" data-save-verify>${amend ? `Save amendment (version ${version + 1})` : 'Save & release report'}</button>`,
       onMount(root, close) {
         mountAttachments(root.querySelector('[data-attach]'), 'order', orderId, { canEdit: !readOnly && can('lab.result') });
         root.querySelector('[data-record-outside]')?.addEventListener('click', () => {
           close(); recordReportDialog({ ...o, id: orderId, provider_name: o.provider_name || '' }, () => after?.());
         });
+        root.querySelector('[data-amend]')?.addEventListener('click', () => { close(); openResultEntry(orderId, after, false, true); });
+        if (amend) setTimeout(() => root.querySelector('[data-amend-reason]')?.focus(), 60);
         // keyboard entry down the column: Enter or ↓ goes to the next parameter, ↑ to the previous; after the last value Enter moves on
         root.querySelector('[data-rt]')?.addEventListener('keydown', (e) => {
           if (!e.target.matches('[data-v]') || !['Enter', 'ArrowDown', 'ArrowUp'].includes(e.key)) return;
@@ -259,17 +306,31 @@ function openResultEntry(orderId, after, readOnly = false) {
             inp.classList.toggle('field-error', flag === 'critical');
           });
         });
+        // an amendment sends every row, blanks too: a value cleared on purpose must not come back from the old version
         const collect = () => [...root.querySelectorAll('[data-rt] tbody tr')].map((tr) => ({
           param_id: tr.dataset.p || null, name: tr.dataset.name, heading: !!tr.dataset.heading,
-          value: tr.dataset.heading ? '' : tr.querySelector('[data-v]').value,
-        })).filter((r) => r.heading || r.value !== '');
+          value: tr.dataset.heading ? '' : tr.querySelector('[data-v]').value.trim(),
+        })).filter((r) => amend || r.heading || r.value !== '');
         const post = async (verify, btn) => {
+          const why = amend ? root.querySelector('[data-amend-reason]').value.trim() : '';
+          if (amend && why.length < 5) { toast('Say why the report is being amended', 'warning'); root.querySelector('[data-amend-reason]').focus(); return; }
+          if (!collect().some((r) => !r.heading && r.value !== '')) { toast('Type at least one result', 'warning'); root.querySelector('[data-v]')?.focus(); return; }
+          const send = (flags) => api.post(`/lab/orders/${orderId}/results`, { results: collect(), verify, remarks: root.querySelector('[data-remarks]')?.value ?? '', ...(amend ? { amend_reason: why } : {}), ...flags });
           busy(btn, true, 'Saving');
           try {
-            await api.post(`/lab/orders/${orderId}/results`, { results: collect(), verify, remarks: root.querySelector('[data-remarks]')?.value ?? '' });
-            close(); toast('Results saved and report released', 'success');
+            let saved, part = false;
+            try { saved = await send({}); }
+            catch (e) {
+              if (e?.payload?.error !== 'results_incomplete') throw e;
+              const choice = await askIncomplete(e.payload, amend);
+              if (!choice) { busy(btn, false); return; }
+              part = choice === 'part';
+              saved = await send(part ? { part: true } : { release_incomplete: true });
+            }
+            close();
+            toast(part ? 'Saved as a part result — not released. Use Finish results in the list to complete it.' : amend ? `Report amended — version ${saved?.lab_version_no || version + 1}` : 'Results saved and report released', part ? 'info' : 'success');
             after?.();
-            if(verify) openResultEntry(orderId,after,true);
+            if (verify && !part) openResultEntry(orderId, after, true);
           } catch (e) { apiError(e, 'Could not save results'); busy(btn, false); }
         };
         root.querySelector('[data-save]')?.addEventListener('click', (e) => post(false, e.currentTarget));
@@ -320,6 +381,7 @@ export async function printReports(orderIds) {
   const block = (t) => `
     <div style="margin-top:12px;page-break-inside:auto">
       <div style="font-size:13px;font-weight:700">${esc(t.service_name || t.label)}<span style="font-weight:400;color:#526176;font-size:11px"> · ${esc(t.order_no)}</span></div>
+      ${t.lab_version_no > 1 ? `<div style="margin-top:3px;font-size:11px"><b>Amended report (version ${esc(String(t.lab_version_no))})</b>${t.lab_amend_reason ? ` — ${esc(t.lab_amend_reason)}` : ''}${t.lab_amended_at ? ` — ${fmtDateTime(t.lab_amended_at)}` : ''}. It replaces the report released earlier.</div>` : ''}
       ${t.sample_type ? `<div style="margin-top:3px;font-size:11px"><b>Sample type:</b> ${esc(t.sample_type)}</div>` : ''}
       <table class="lab-res" style="width:100%;border-collapse:collapse;font-size:12px;margin-top:4px">
         <thead><tr style="background:#F5F7FA">

@@ -97,7 +97,9 @@ function salesReturn(after) {
             ${items.map((i) => `<tr><td>${esc(i.description)}</td><td class="num">${i.qty}</td><td class="num">${i.returned_qty || 0}</td><td class="num">${money(i.rate, 2)}</td>
               <td class="num"><input class="field field-sm !h-8 !w-20 text-right" type="number" min="0" max="${i.qty - (i.returned_qty || 0)}" value="0" data-item="${i.id}" aria-label="Return quantity"></td></tr>`).join('')}</tbody></table>
             <div class="grid grid-cols-2 gap-3 mt-3"><div><label class="field-label">Reason</label><input class="field" data-reason required></div>
-            <div><label class="field-label">Refund excess by</label><select class="field" data-mode>${Object.entries(MODES).filter(([, m]) => m.group === 'money').map(([mode, m]) => `<option value="${mode}" ${mode === originalMode ? 'selected' : ''}>${m.label}</option>`).join('')}</select><p class="text-body-sm text-on-surface-variant">Defaults to the original receipt mode. For split receipts, review the mode before refunding.</p></div></div>
+            ${bill.bill_type === 'IP'
+              ? `<div><label class="field-label">Money back</label><p class="text-body-md">None now. The value of the return comes off the stay bill; anything owed to the patient is settled at discharge.</p></div></div>`
+              : `<div><label class="field-label">Refund excess by</label><select class="field" data-mode>${Object.entries(MODES).filter(([, m]) => m.group === 'money').map(([mode, m]) => `<option value="${mode}" ${mode === originalMode ? 'selected' : ''}>${m.label}</option>`).join('')}</select><p class="text-body-sm text-on-surface-variant">Only the value of what comes back is refunded, and only if the bill is then overpaid. Defaults to the original receipt mode.</p></div></div>`}
             <button class="btn-primary mt-3" data-save>Accept return</button>` : '<p class="text-body-md text-on-surface-variant">Nothing returnable on this bill.</p>';
           const first = res.querySelector('[data-item]');
           if (first) { first.focus(); first.select(); }   // the cursor goes to the first quantity
@@ -115,7 +117,7 @@ function salesReturn(after) {
           try {
             let refunded = 0;
             for (const l of lines) {
-              const r = await api.post('/pharmacy/sales-returns', { bill_item_id: l.id, qty: l.qty, reason, refund_mode: res.querySelector('[data-mode]').value });
+              const r = await api.post('/pharmacy/sales-returns', { bill_item_id: l.id, qty: l.qty, reason, refund_mode: res.querySelector('[data-mode]')?.value || 'cash' });
               refunded += r.refund?.amount || 0;
             }
             close();

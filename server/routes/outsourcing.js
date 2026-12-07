@@ -13,9 +13,10 @@
 import { Router } from 'express';
 import {
   h, fail, all, get, one, insert, update, run, emit, num, tx, nowIso, today, nextNo, requireOrderClearance, notifyResultPublished,
+  dateField, stampField,
 } from '../lib.js';
 import { requireAuth, requirePerm, can } from '../auth.js';
-import { postOutsourceInvoice, postOutsourcePayment } from '../accounting.js';
+import { postOutsourceInvoice, postOutsourcePayment, accountBalance } from '../accounting.js';
 import { closeEncounterIfDone } from './clinical.js';
 
 export const outsourcing = Router();
@@ -23,7 +24,7 @@ const r2 = (v) => Math.round((+v + Number.EPSILON) * 100) / 100;
 const TOPICS = ['lab', 'imaging', 'clinical', 'outsourcing'];
 const canWork = (u, kind) => can(u, kind === 'imaging' ? 'imaging.schedule' : 'lab.collect');
 const canSign = (u, kind) => can(u, kind === 'imaging' ? 'imaging.report' : 'lab.verify');
-const canMaster = (u) => can(u, 'admin.view') || (can(u, 'staff.manage') && (can(u, 'lab.verify') || can(u, 'imaging.report')));
+const canMaster = (u) => can(u, 'admin.write') || can(u, 'tariff.write') || (can(u, 'staff.manage') && (can(u, 'lab.verify') || can(u, 'imaging.report')));
 const addHours = (stamp, h) => { const d = new Date(String(stamp).replace(' ', 'T')); d.setHours(d.getHours() + (+h || 48)); return d.toLocaleString('sv-SE').slice(0, 19); };
 
 /* ------------------------------------------------------------- test master */
@@ -155,11 +156,14 @@ outsourcing.post('/outsource/dispatches/:id/acknowledge', requireAuth, h((req) =
   const d = get('SELECT * FROM outsource_dispatches WHERE id=?', +req.params.id) || fail(404, 'dispatch_not_found');
   if (!canWork(req.user, d.kind)) fail(403, 'forbidden');
   if (d.status !== 'dispatched') fail(409, 'already_acknowledged');
-  const name = String(req.body?.received_by || '').trim();
+  const name = String(req.body?.received_by || '').trim().slice(0, 120);
   if (!name) fail(400, 'receiver_required');
+  const receivedAt = stampField(req.body?.received_at, { fallback: nowIso(), code: 'received_time_invalid' });
+  if (receivedAt.slice(0, 10) > today() || receivedAt < String(d.dispatched_at || '').slice(0, 10)) fail(400, 'received_time_invalid');
+  const refs = req.body?.external_refs && typeof req.body.external_refs === 'object' ? req.body.external_refs : {};
   return tx(() => {
-    update('outsource_dispatches', d.id, { status: 'acknowledged', acknowledged_at: req.body?.received_at || nowIso(), acknowledged_name: name, acknowledged_by: req.user.id });
-    for (const [orderId, ref] of Object.entries(req.body?.external_refs || {})) if (String(ref).trim()) run('UPDATE outsource_items SET external_ref=? WHERE dispatch_id=? AND order_id=?', String(ref).trim(), d.id, num(orderId));
+    update('outsource_dispatches', d.id, { status: 'acknowledged', acknowledged_at: receivedAt, acknowledged_name: name, acknowledged_by: req.user.id });
+    for (const [orderId, ref] of Object.entries(refs)) if (ref !== null && typeof ref !== 'object' && String(ref).trim()) run('UPDATE outsource_items SET external_ref=? WHERE dispatch_id=? AND order_id=?', String(ref).trim().slice(0, 80), d.id, num(orderId));
     const after = get('SELECT * FROM outsource_dispatches WHERE id=?', d.id);
     emit(req, { topics: TOPICS, event: 'outsource.acknowledged', data: after, action: 'outsource.acknowledge', entity: 'outsource_dispatches', entityId: d.id,
       detail: { before: { status: d.status }, after: { status: after.status, received_by: name } } });
@@ -172,7 +176,10 @@ outsourcing.patch('/outsource/items/:id', requireAuth, h((req) => {
   const before = get('SELECT i.*, d.kind FROM outsource_items i JOIN outsource_dispatches d ON d.id=i.dispatch_id WHERE i.id=?', +req.params.id) || fail(404, 'item_not_found');
   if (!canWork(req.user, before.kind)) fail(403, 'forbidden');
   const patch = {};
-  for (const k of ['external_ref', 'expected_at', 'appointment_at', 'study_no', 'image_link']) if (k in (req.body || {})) patch[k] = String(req.body[k] ?? '').trim() || null;
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  for (const k of ['external_ref', 'study_no', 'image_link']) if (k in body) patch[k] = (typeof body[k] === 'object' ? '' : String(body[k] ?? '')).trim().slice(0, k === 'image_link' ? 500 : 80) || null;
+  if ('expected_at' in body) patch.expected_at = stampField(body.expected_at, { code: 'expected_time_invalid' });
+  if ('appointment_at' in body) patch.appointment_at = stampField(body.appointment_at, { code: 'appointment_time_invalid' });
   if (patch.image_link && !/^(https?:\/\/|dicom:|pacs:)/i.test(patch.image_link)) fail(400, 'image_link_invalid');
   if (!Object.keys(patch).length) fail(400, 'nothing_to_change');
   update('outsource_items', before.id, patch);
@@ -319,28 +326,41 @@ outsourcing.post('/outsource/invoices', requirePerm('finance.payables'), h((req)
   const b = req.body || {};
   const provider = get('SELECT * FROM diagnostic_providers WHERE id=?', num(b.provider_id)) || fail(404, 'provider_not_found');
   if (provider.billing !== 'hospital') fail(409, 'patient_pays_this_centre');
-  const invoiceNo = String(b.invoice_no || '').trim();
+  const invoiceNo = (typeof b.invoice_no === 'object' ? '' : String(b.invoice_no || '')).trim().slice(0, 60);
   if (!invoiceNo) fail(400, 'invoice_no_required');
+  const invoiceDate = dateField(b.invoice_date, { fallback: today(), code: 'invoice_date_invalid', future: false });
+  if (Array.isArray(b.items) && b.items.length > 500) fail(400, 'too_many_lines', { limit: 500 });
+  const above = [];
   if (get('SELECT 1 FROM outsource_invoices WHERE provider_id=? AND invoice_no=?', provider.id, invoiceNo)) fail(409, 'invoice_already_entered');
   const lines = (Array.isArray(b.items) ? b.items : []).map((it) => {
     const o = get('SELECT * FROM orders WHERE id=?', num(it.order_id)) || fail(404, 'order_not_found');
     if (o.provider_id !== provider.id) fail(409, 'order_not_for_this_centre', { order_no: o.order_no });
+    // a cancelled test was never done: it cannot be on the centre's bill
+    if (o.status === 'cancelled') fail(409, 'order_cancelled', { order_no: o.order_no, detail: `${o.order_no} (${o.label}) was cancelled, so it cannot be on the centre's bill.` });
     if (get('SELECT 1 FROM outsource_invoice_items WHERE order_id=?', o.id)) fail(409, 'order_already_invoiced', { order_no: o.order_no });
     const cost = Number(it.cost);
-    if (!Number.isFinite(cost) || cost < 0) fail(400, 'cost_invalid', { order_no: o.order_no });
+    if (!Number.isFinite(cost) || cost < 0 || cost > 10000000) fail(400, 'cost_invalid', { order_no: o.order_no });
+    const agreed = get('SELECT cost_price FROM outsource_rates WHERE provider_id=? AND service_id=?', provider.id, o.service_id)?.cost_price;
+    if (agreed !== undefined && agreed !== null && cost > agreed + 0.005) above.push({ order_no: o.order_no, test: o.label, agreed: r2(agreed), billed: r2(cost) });
     return { order_id: o.id, cost: r2(cost) };
   });
   if (!lines.length) fail(400, 'items_required');
   if (new Set(lines.map((l) => l.order_id)).size !== lines.length) fail(400, 'order_listed_twice');
   const total = r2(lines.reduce((s, l) => s + l.cost, 0));
+  if (above.length && !b.confirm_cost_above_rate) {
+    fail(409, 'cost_above_agreed_rate', { orders: above, may_confirm: true,
+      detail: `${above.length} test(s) are billed above the agreed rate — for example ${above[0].test}: agreed ${above[0].agreed.toFixed(2)}, billed ${above[0].billed.toFixed(2)}.` });
+  }
+  const notes = b.notes === undefined || b.notes === null || typeof b.notes === 'object' ? null : String(b.notes).trim().slice(0, 500) || null;
   return tx(() => {
-    const id = insert('outsource_invoices', { ref_no: nextNo('outsource_invoice'), provider_id: provider.id, invoice_no: invoiceNo, invoice_date: b.invoice_date || today(),
-      total, notes: b.notes || null, created_by: req.user.id });
+    const id = insert('outsource_invoices', { ref_no: nextNo('outsource_invoice'), provider_id: provider.id, invoice_no: invoiceNo, invoice_date: invoiceDate,
+      total, notes, created_by: req.user.id });
     for (const l of lines) insert('outsource_invoice_items', { invoice_id: id, ...l });
     const inv = get('SELECT * FROM outsource_invoices WHERE id=?', id);
     postOutsourceInvoice(inv);
     emit(req, { topics: ['accounts', 'outsourcing', 'dashboard'], event: 'outsource.invoice', data: inv, action: 'outsource.invoice.create', entity: 'outsource_invoices', entityId: id,
-      detail: { before: null, after: { ref_no: inv.ref_no, provider: provider.name, invoice_no: invoiceNo, total, orders: lines.length } } });
+      detail: { before: null, after: { ref_no: inv.ref_no, provider: provider.name, invoice_no: invoiceNo, invoice_date: invoiceDate, total, orders: lines.length },
+        ...(above.length ? { reason: 'Billed above the agreed rate — confirmed at entry', above_rate: above } : {}) } });
     return inv;
   });
 }));
@@ -352,10 +372,21 @@ outsourcing.post('/outsource/payments', requirePerm('finance.payables'), h((req)
   const outstanding = r2(one("SELECT coalesce(sum(total - paid),0) FROM outsource_invoices WHERE provider_id=? AND status<>'cancelled'", provider.id) || 0);
   if (!(amount > 0) || amount > outstanding + 0.005) fail(400, 'amount_invalid', { outstanding });
   if (!['cash', 'bank_transfer', 'cheque', 'upi'].includes(b.mode)) fail(400, 'payment_mode_invalid');
-  if (b.mode !== 'cash' && !String(b.reference || '').trim()) fail(400, 'reference_required');
+  const short = (v, max) => (v === undefined || v === null || typeof v === 'object' ? null : String(v).trim().slice(0, max) || null);
+  const reference = short(b.reference, 80);
+  if (b.mode !== 'cash' && !reference) fail(400, 'reference_required');
+  const paidOn = dateField(b.paid_on, { fallback: today(), code: 'payment_date_invalid', future: false });
+  if (b.mode === 'cash') {
+    const inHand = accountBalance('cash');
+    const mayConfirm = can(req.user, 'books.reopen');
+    if (amount > inHand + 0.005 && !(mayConfirm && b.confirm_cash_short)) {
+      fail(409, 'cash_short', { cash_in_hand: inHand, amount, may_confirm: mayConfirm,
+        detail: `The books show ${inHand.toFixed(2)} cash in hand; this payment is ${amount.toFixed(2)}. Pay by bank, or count the cash and record what is missing first.` });
+    }
+  }
   return tx(() => {
     const id = insert('outsource_payments', { payment_no: nextNo('outsource_payment'), provider_id: provider.id, invoice_id: b.invoice_id ? num(b.invoice_id) : null,
-      amount, mode: b.mode, reference: b.reference || null, paid_on: b.paid_on || today(), notes: b.notes || null, created_by: req.user.id });
+      amount, mode: b.mode, reference, paid_on: paidOn, notes: short(b.notes, 500), created_by: req.user.id });
     let left = amount;
     const invs = b.invoice_id ? all("SELECT * FROM outsource_invoices WHERE id=? AND provider_id=? AND status<>'cancelled'", num(b.invoice_id), provider.id)
       : all("SELECT * FROM outsource_invoices WHERE provider_id=? AND status IN ('open','part_paid') ORDER BY id", provider.id);
@@ -370,7 +401,7 @@ outsourcing.post('/outsource/payments', requirePerm('finance.payables'), h((req)
     const row = get('SELECT * FROM outsource_payments WHERE id=?', id);
     postOutsourcePayment(row);
     emit(req, { topics: ['accounts', 'outsourcing', 'dashboard'], event: 'outsource.paid', data: row, action: 'outsource.payment', entity: 'outsource_payments', entityId: id,
-      detail: { before: { outstanding }, after: { outstanding: r2(outstanding - amount) }, mode: b.mode, reference: b.reference } });
+      detail: { before: { outstanding }, after: { outstanding: r2(outstanding - amount) }, mode: b.mode, reference, paid_on: paidOn } });
     return row;
   });
 }));

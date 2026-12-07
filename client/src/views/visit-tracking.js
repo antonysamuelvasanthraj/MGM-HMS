@@ -79,7 +79,7 @@ function layout() {
           { value: 'services_pending', label: 'Services pending' }, { value: 'closed', label: 'Closed' }] },
         { type: 'select', key: 'payment_status', label: 'Payment', value: f.payment_status, options: [
           { value: '', label: 'Any payment' }, { value: 'pending', label: 'Pending' },
-          { value: 'paid', label: 'Paid' }, { value: 'partial', label: 'Part paid' }, { value: 'free', label: 'Approved free' }] },
+          { value: 'paid', label: 'Paid' }, { value: 'partial', label: 'Part paid' }, { value: 'free', label: 'Approved free' }, { value: 'refunded', label: 'Refunded' }] },
       ])}
       ${tableCard({
         title: 'Visits', actions: `<span class="font-data-mono text-body-sm text-on-surface-variant" data-count></span>`,

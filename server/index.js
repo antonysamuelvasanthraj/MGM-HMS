@@ -3,6 +3,7 @@ import { preloadLabTestInfo } from './lab-test-info.js';
 import { preloadLabCatalog } from './lab-catalog.js';
 import { preloadLabCatalog2026 } from './lab-catalog-2026-11.js';
 import { backfillPayerCases, syncClaimToBills, releaseApprovedOrders } from './payer-cases.js';
+import { syncEncounterPayment } from './lib.js';
 import { billCaseToPayer } from './payer-billing.js';
 import { audit } from './auth.js';
 import http from 'node:http';
@@ -100,6 +101,26 @@ preloadLabCatalog2026(db);
     { after: { opened: n, approved_automatically: approved, billed_to_payer: billed }, reason: 'Start-up: every payer bill on a case; credit / corporate / trust approved by rule' });
 }
 
+// One time: a visit still open says what its bill says today. Older versions left "paid" on a visit after a
+// refund or after later charges on a stay; from now on every change to a bill carries through by itself.
+if (!db.prepare('SELECT 1 FROM settings WHERE key=?').get('payment_status_resync_2026_12')) {
+  const changed = [];
+  const open = db.prepare(`SELECT e.id, e.encounter_no, e.payment_status FROM encounters e
+    WHERE e.stage NOT IN ('closed','cancelled') OR e.id IN (SELECT encounter_id FROM admissions WHERE status<>'discharged')`).all();
+  for (const e of open) {
+    try {
+      const after = syncEncounterPayment(e.id);
+      if (after && after.payment_status !== e.payment_status) changed.push({ visit: e.encounter_no, before: e.payment_status, after: after.payment_status });
+    } catch (err) { console.error('  payment status resync:', e.encounter_no, err.message); }
+  }
+  db.prepare('INSERT OR IGNORE INTO settings (key,value) VALUES (?,?)').run('payment_status_resync_2026_12', '1');
+  if (changed.length) {
+    console.log(`  payment status brought in line with the bill on ${changed.length} open visit(s)`);
+    audit(null, 'encounter.payment_status_resync', 'encounters', null,
+      { after: { visits: changed.slice(0, 200), count: changed.length }, reason: 'Start-up, one time: an open visit shows the payment status of its bill' });
+  }
+}
+
 { const added = addMissingDemoAccounts(); if (added.length) { console.log(`  demo logins added: ${added.join(', ')}`); audit(null, 'demo.accounts_added', 'users', null, { after: { added }, reason: 'New demo roles while demo mode is on' }); } }
 
 // daily database copy (kept 30 days) and the patient message sender
@@ -112,6 +133,21 @@ setInterval(() => { try { runDailyReminders(); } catch (e) { console.error('[rem
 
 const app = express();
 app.disable('x-powered-by');
+// Headers that keep a slipped-through script from loading code from elsewhere, sending data elsewhere, or being framed.
+// Screens use inline handlers and styles, so 'unsafe-inline' stays; everything else is this server only.
+app.use((req, res, next) => {
+  const host = String(req.headers.host || '').replace(/[^A-Za-z0-9.:\-\[\]]/g, '');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Referrer-Policy', 'same-origin');
+  res.setHeader('Content-Security-Policy', [
+    "default-src 'self'", "script-src 'self' 'unsafe-inline'", "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob:", "font-src 'self' data:", "media-src 'self' blob: data:",
+    `connect-src 'self'${host ? ` ws://${host} wss://${host}` : ''}`, "frame-src 'self' blob: data:", "worker-src 'self' blob:",
+    "object-src 'none'", "base-uri 'self'", "form-action 'self'", "frame-ancestors 'self'",
+  ].join('; '));
+  next();
+});
 app.set('trust proxy', process.env.HMS_TRUST_PROXY === '1' ? 'loopback' : false);
 const APP_VERSION = JSON.parse(fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'package.json'), 'utf8')).version;
 const deploymentId = `${APP_VERSION}-${Date.now()}`;

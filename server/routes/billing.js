@@ -2,9 +2,9 @@ import { Router } from 'express';
 import {restoreCancelledBillStock} from '../cancel-bill-stock.js';
 import {
   h, fail, all, get, one, insert, update, run, nextNo, today, where, emit, num, money,
-  recalcBill, syncEncounterPayment, tx, patientCard, nowIso, priceFor,
+  recalcBill, syncEncounterPayment, tx, patientCard, nowIso, priceFor, oneOf,
 } from '../lib.js';
-import { requireAuth, requirePerm, can } from '../auth.js';
+import { requireAuth, requirePerm, requireAnyPerm, can } from '../auth.js';
 import {
   takePayment, settleBill, cancelPayment, cancelSettlement, receiveSettlement, refund,
   billSettlements, collectionReceipt, CATEGORIES, PAYERS, MODE_LABEL, tagPayments, tagReceiptRows,
@@ -15,7 +15,7 @@ import { isClosed, itemMoney } from '../accounting.js';
 import { billNewToPayer } from '../payer-billing.js';
 import { activeAssignment, applyPackage, assignPackage, packageUsage } from '../packages.js';
 import { collectionPolicy } from '../collection-policy.js';
-import { approveDiscount, eligibleDiscount, pharmacyLine } from '../discount-policy.js';
+import { approveDiscount, eligibleDiscount, enforceDiscountLimit, checkRateFloor, pharmacyLine } from '../discount-policy.js';
 import { routeBillDiagnostics } from '../bill-diagnostics.js';
 import {visitBillingCategory} from '../payer-context.js';
 
@@ -38,6 +38,23 @@ function billDay(bill) {
 }
 
 export const billing = Router();
+
+const BILL_TYPES = ['OP', 'IP', 'PHARM', 'LAB', 'IMAGING', 'PKG', 'ER'];
+const short = (v, max = 300) => (v === undefined || v === null ? v : String(v).trim().slice(0, max));
+
+/**
+ * The rate of a bill line. A service with a tariff is billed at the tariff (or the payer's agreed rate). A desk may
+ * type a higher rate, never a lower one: charging less is a discount, with its reason and its ceiling. Only a login
+ * that may correct bills (billing.edit) sets a lower rate. Free-text lines and services with no rate take what is typed.
+ */
+function lineRate(req, svc, it, patientId) {
+  const typed = it.rate !== undefined && it.rate !== null && it.rate !== '' ? money(num(it.rate, NaN)) : null;
+  if (typed !== null && (!Number.isFinite(typed) || typed < 0)) fail(400, 'item_price_invalid');
+  if (!svc) return typed ?? 0;
+  if (typed === null) return money(priceFor(svc, patientId));
+  checkRateFloor(req, svc, typed, patientId);
+  return typed;
+}
 
 /**
  * Which bills a login may see. Management, accounts and the insurance desk see every bill. A pharmacy desk
@@ -291,6 +308,7 @@ billing.post('/bills/:id/items/:itemId/waive', requireAuth, h((req) => {
       revenue_head: item.revenue_head, qty: -item.qty, rate: item.rate, gst_pct: item.gst_pct, tax_inclusive: item.tax_inclusive,
       amount: -item.amount, waiver_of: item.id, admission_charge_id: item.admission_charge_id, created_by: req.user.id, created_at: nowIso() });
     recalcBill(bid);
+    enforceDiscountLimit(req, bid);
   });
   const view = billView(bid);
   emit(req, { topics: TOPICS, event: 'bill.updated', data: view, action: 'bill.item.waive', entity: 'bills', entityId: bid,
@@ -323,6 +341,7 @@ billing.patch('/bills/:id/items/:itemId/discount', requireAuth, h((req) => {
   tx(() => {
     update('bill_items', item.id, { discount, amount: money(gross - discount), discount_reason: discount > 0 ? reason : null, discount_by: discount > 0 ? req.user.id : null });
     recalcBill(bid);
+    if (increase > 0.005) enforceDiscountLimit(req, bid);
   });
   const view = billView(bid);
   emit(req, { topics: TOPICS, event: 'bill.updated', data: view, action: 'bill.item.discount', entity: 'bills', entityId: bid,
@@ -362,6 +381,12 @@ billing.post('/bills', requirePerm('billing.create'), h((req) => {
   if (scope === "b.bill_type<>'PHARM'" && b.bill_type === 'PHARM') fail(403, 'bill_raised_at_pharmacy');
   const patient = get('SELECT * FROM patients WHERE id=?', num(b.patient_id));
   if (!patient) fail(400, 'patient_required');
+  if (b.bill_type !== undefined && b.bill_type !== null && !BILL_TYPES.includes(b.bill_type)) fail(400, 'bill_type_invalid');
+  // who pays is decided by the visit or stay (and changed only through Change payer); a desk may name it only as self-pay
+  if (b.payer_type !== undefined && b.payer_type !== null && b.payer_type !== '') {
+    if (!CATEGORIES.includes(b.payer_type)) fail(400, 'category_invalid');
+    if (b.payer_type !== 'self' && b.payer_type !== visitBillingCategory(patient.id, num(b.encounter_id, null) || null)) fail(400, 'payer_set_by_visit');
+  }
   const admission=b.admission_id?get("SELECT * FROM admissions WHERE id=? AND patient_id=? AND status<>'discharged'",num(b.admission_id),patient.id):null;
   if(b.admission_id){
     if(!admission||b.bill_type!=='IP')fail(400,'active_ip_admission_required');
@@ -398,9 +423,9 @@ billing.post('/bills', requirePerm('billing.create'), h((req) => {
       bill_no: nextNo('bill'), patient_id: patient.id, encounter_id: b.encounter_id || null,
       bill_type: b.bill_type || 'OP', status: 'unpaid',
       payer_type: b.payer_type || visitBillingCategory(patient.id,b.encounter_id || null),
-      discount: money(num(b.discount, 0)), discount_reason: b.discount_reason,
+      discount: money(num(b.discount, 0)), discount_reason: short(b.discount_reason),
       counter_id: req.user.counter_id || b.counter_id || null,
-      created_by: req.user.id, notes: b.notes,
+      created_by: req.user.id, notes: short(b.notes, 1000),
       doctor_id: billingDoctor?.id || null,
       package_id: b.package_id ? num(b.package_id) : null,
     });
@@ -409,13 +434,15 @@ billing.post('/bills', requirePerm('billing.create'), h((req) => {
       if (it.service_id && !svc) fail(400, 'service_unavailable');
       if (svc && ((b.bill_type==='LAB' && svc.category!=='lab') || (b.bill_type==='IMAGING' && svc.category!=='imaging'))) fail(400,'service_bill_type_mismatch');
       const qty = num(it.qty, 1);
-      const rate = money(it.rate !== undefined ? num(it.rate) : priceFor(svc, patient.id));
-      if (!Number.isFinite(qty) || qty <= 0 || !Number.isFinite(rate) || rate < 0) fail(400, 'item_price_invalid');
+      if (!Number.isFinite(qty) || qty <= 0 || qty > 100000) fail(400, 'item_price_invalid');
+      const rate = lineRate(req, svc, it, patient.id);
+      if (!Number.isFinite(rate) || rate < 0 || rate > 1e8) fail(400, 'item_price_invalid');
+      if (!svc && !String(it.description || '').trim()) fail(400, 'item_description_required');
       const category = svc?.category || it.category || 'other';
       const disc = approveDiscount(req, it.discount ?? 0, it.discount_reason || b.discount_reason, qty * rate, pharmacyLine({ ...it, category }, b));
       insert('bill_items', {
         bill_id: bid, service_id: svc?.id || null, order_id: it.order_id || null,
-        description: it.description || svc?.name || 'Service',
+        description: short(it.description) || svc?.name || 'Service',
         category,
         qty, rate, discount: disc, gst_pct: num(it.gst_pct, svc?.gst_pct || 0),
         amount: money(qty * rate - disc),
@@ -428,9 +455,10 @@ billing.post('/bills', requirePerm('billing.create'), h((req) => {
     if(existing&&Number(b.discount)>0){
       const discount=money(existing.discount+Number(b.discount));
       approveDiscount(req,discount,b.discount_reason,eligibleDiscount(all('SELECT * FROM bill_items WHERE bill_id=?',bid),existing));
-      update('bills',bid,{discount,discount_reason:b.discount_reason});
+      update('bills',bid,{discount,discount_reason:short(b.discount_reason)});
     }
     const bill = recalcBill(bid);
+    enforceDiscountLimit(req, bid);
     routeBillDiagnostics(req,bid);
     if (b.package_id) assignPackage(req, { packageId: num(b.package_id), patientId: patient.id, encounterId: b.encounter_id ? num(b.encounter_id) : null, billId: bid });
     if (b.collect && Array.isArray(b.lines) && b.lines.length > 0) {
@@ -486,19 +514,22 @@ billing.post('/bills/:id/items', requirePerm('billing.create'), h((req) => tx(()
   const it = req.body || {};
   const svc = it.service_id ? get('SELECT * FROM services WHERE id=?', num(it.service_id)) : null;
   const qty = num(it.qty, 1);
-  const rate = money(it.rate !== undefined ? num(it.rate) : priceFor(svc, before.patient_id));
   if (it.service_id && !svc) fail(400, 'service_unavailable');
-  if (!Number.isFinite(qty) || qty <= 0 || !Number.isFinite(rate) || rate < 0) fail(400, 'item_price_invalid');
+  if (!Number.isFinite(qty) || qty <= 0 || qty > 100000) fail(400, 'item_price_invalid');
+  const rate = lineRate(req, svc, it, before.patient_id);
+  if (!Number.isFinite(rate) || rate < 0 || rate > 1e8) fail(400, 'item_price_invalid');
+  if (!svc && !String(it.description || '').trim()) fail(400, 'item_description_required');
   const category = svc?.category || it.category || 'other';
   const discount = approveDiscount(req, it.discount ?? 0, it.discount_reason, qty * rate, pharmacyLine({ ...it, category }, before));
   insert('bill_items', {
     bill_id: bid, service_id: svc?.id || null, order_id: it.order_id || null,
-    description: it.description || svc?.name, category,
+    description: short(it.description) || svc?.name, category,
     qty, rate, discount, gst_pct: num(it.gst_pct, svc?.gst_pct || 0),
     amount: money(qty * rate - discount), created_by: req.user.id, created_at: nowIso(),
     discount_reason: discount > 0 ? String(it.discount_reason || '').trim() || null : null, discount_by: discount > 0 ? req.user.id : null,
   });
   recalcBill(bid);
+  if (discount > 0) enforceDiscountLimit(req, bid);
   routeBillDiagnostics(req,bid);
   const view = billView(bid);
   emit(req, { topics: TOPICS, event: 'bill.updated', data: view,
@@ -531,6 +562,7 @@ billing.patch('/bills/:id/items/:itemId', requirePerm('billing.edit'), h((req) =
   update('bill_items', item.id, { qty, rate, discount, amount: money(qty * rate - discount),
     ...(Math.abs(discount - Number(item.discount || 0)) > 0.005 ? { discount_reason: discount > 0 ? reason : null, discount_by: discount > 0 ? req.user.id : null } : {}) });
   recalcBill(bid);
+  if (discount > Number(item.discount || 0) + 0.005) enforceDiscountLimit(req, bid);
   const after = billView(bid);
   if (after.discount > eligibleDiscount(all('SELECT * FROM bill_items WHERE bill_id=?', bid), after) + 0.005) fail(409, 'reduce_discount_before_removing_charge');
   emit(req, { topics: TOPICS, event: 'bill.updated', data: after, action: 'bill.item.edit', entity: 'bills', entityId: bid,
@@ -570,10 +602,12 @@ billing.delete('/bills/:id/items/:itemId', requirePerm('billing.edit'), h((req) 
 billing.patch('/bills/:id', requirePerm('billing.create'), h((req) => {
   const id = +req.params.id;
   const patch = {};
-  for (const k of ['discount', 'discount_reason', 'notes', 'payer_type']) if (k in req.body) patch[k] = req.body[k];
+  // who pays is never changed here: that is Change payer on the visit, with its checks and its approval queue
+  if ('payer_type' in (req.body || {})) fail(400, 'payer_change_use_change_payer');
+  for (const k of ['discount', 'discount_reason', 'notes']) if (k in req.body) patch[k] = k === 'discount' ? req.body[k] : short(req.body[k], k === 'notes' ? 1000 : 300);
   const before = get('SELECT * FROM bills WHERE id=?', id);
   if (!before || before.status === 'cancelled') fail(409, 'bill_unavailable');
-  const lock = 'discount' in patch || 'payer_type' in patch ? closedDayGuard(req, billDay(before), patch.discount_reason || req.body.reason) : {};
+  const lock = 'discount' in patch ? closedDayGuard(req, billDay(before), patch.discount_reason || req.body.reason) : {};
   if ('discount' in patch) {
     patch.discount = approveDiscount(req, patch.discount, patch.discount_reason || before.discount_reason,
       eligibleDiscount(all('SELECT * FROM bill_items WHERE bill_id=?', id), before), before.bill_type === 'PHARM');
@@ -583,9 +617,13 @@ billing.patch('/bills/:id', requirePerm('billing.create'), h((req) => {
     const room = money(before.balance + before.discount);
     if (patch.discount > room + 0.005) fail(400, 'discount_exceeds_balance', { max: room });
   }
-  if ('payer_type' in patch && !CATEGORIES.includes(patch.payer_type)) fail(400, 'category_invalid');
-  update('bills', id, patch);
-  recalcBill(id);
+  // a discount saved here replaces one that was waiting for approval
+  if ('discount' in patch && before.approval_request === 'discount') Object.assign(patch, { approval_request: null, approval_amount: null, approval_reason: null });
+  tx(() => {
+    update('bills', id, patch);
+    recalcBill(id);
+    if ('discount' in patch && patch.discount > Number(before.discount || 0) + 0.005) enforceDiscountLimit(req, id);
+  });
   const view = billView(id);
   emit(req, { topics: TOPICS, event: 'bill.updated', data: view,
     action: 'discount' in patch ? 'bill.discount' : 'bill.update', entity: 'bills', entityId: id,
@@ -770,7 +808,7 @@ billing.post('/refunds', requirePerm('payment.collect'), h((req) => {
   return view;
 }));
 
-billing.get('/refunds', requireAuth, h((req) => all(
+billing.get('/refunds', requireAnyPerm('payment.view', 'payment.refund', 'finance.view'), h((req) => all(
   `SELECT r.*, p.name patient_name, p.uhid, b.bill_no, u.name created_by_name
      FROM refunds r JOIN patients p ON p.id=r.patient_id
      LEFT JOIN bills b ON b.id=r.bill_id LEFT JOIN users u ON u.id=r.created_by
@@ -782,7 +820,7 @@ billing.get('/refunds', requireAuth, h((req) => all(
  * The OP collection view. This is the SAME engine as /payments — a reception-facing
  * projection of outstanding consultation bills, not a separate payments store.
  */
-billing.get('/collection/op', requireAuth, h((req) => {
+billing.get('/collection/op', requireAnyPerm('op.collect', 'payment.collect', 'payment.view', 'finance.view'), h((req) => {
   const date = req.query.date || today();
   const q = req.query.q ? `%${req.query.q}%` : null;
   const extra = ["b.status IN ('unpaid','partial')", "b.bill_type IN ('OP','LAB','IMAGING','PKG')"];
@@ -829,7 +867,7 @@ billing.get('/collection/op', requireAuth, h((req) => {
 
 /* -------------------------------------------------- counter reconciliation */
 
-billing.get('/counters/sessions', requireAuth, h((req) => {
+billing.get('/counters/sessions', requireAnyPerm('finance.counter', 'finance.view', 'payment.collect'), h((req) => {
   const date = req.query.date || today();
   const rows = all(
     `SELECT s.*, c.name counter_name, c.code counter_code, u.name user_name,
@@ -850,9 +888,13 @@ billing.get('/counters/sessions', requireAuth, h((req) => {
 }));
 
 billing.post('/counters/sessions', requirePerm('finance.counter'), h((req) => {
+  const counter = get('SELECT id FROM counters WHERE id=?', num(req.body?.counter_id));
+  if (!counter) fail(400, 'counter_required');
+  const opening = money(num(req.body?.opening_cash, 0));
+  if (!Number.isFinite(opening) || opening < 0 || opening > 1e8) fail(400, 'amount_invalid');
   const id = insert('counter_sessions', {
-    counter_id: num(req.body.counter_id), user_id: req.user.id,
-    opening_cash: money(num(req.body.opening_cash, 0)), status: 'open',
+    counter_id: counter.id, user_id: req.user.id,
+    opening_cash: opening, status: 'open',
   });
   emit(req, { topics: ['finance'], event: 'counter.opened', data: { id },
     action: 'counter.open', entity: 'counter_sessions', entityId: id, detail: req.body });
@@ -865,7 +907,8 @@ billing.post('/counters/sessions/:id/close', requirePerm('finance.counter'), h((
   if (!s) fail(404, 'session_not_found');
   const systemCash = one(
     `SELECT coalesce(sum(amount),0) FROM payments WHERE session_id=? AND cancelled=0 AND mode='cash'`, id) || 0;
-  const counted = money(num(req.body.counted_cash, 0));
+  const counted = money(num(req.body?.counted_cash, 0));
+  if (!Number.isFinite(counted) || counted < 0 || counted > 1e9) fail(400, 'amount_invalid');
   const expected = money(systemCash + s.opening_cash);
   update('counter_sessions', id, {
     closed_at: nowIso(), counted_cash: counted,
@@ -936,13 +979,14 @@ billing.post('/package-assignments/:id/cancel', requireAuth, h((req) => tx(() =>
 
 /* ---------------------------------------------------------------- packages */
 
-billing.get('/packages', requireAuth, h(() => all(
+const PACKAGE_READERS = ['billing.view', 'billing.create', 'payment.collect', 'op.register', 'ipd.view', 'insurance.view', 'pharmacy.view', 'finance.view', 'admin.view', 'tariff.write'];
+billing.get('/packages', requireAnyPerm(...PACKAGE_READERS), h(() => all(
   `SELECT pk.*, (SELECT name FROM packages WHERE id=pk.hospital_package_id) hospital_package_name, py.name payer_name, py.payer_type, (SELECT count(*) FROM package_items i WHERE i.package_id=pk.id) item_count,
           (SELECT coalesce(sum(s.price*i.qty),0) FROM package_items i JOIN services s ON s.id=i.service_id
             WHERE i.package_id=pk.id) list_value
      FROM packages pk LEFT JOIN payers py ON py.id=pk.payer_id ORDER BY pk.payer_id IS NOT NULL, py.name, pk.category, pk.name`)));
 
-billing.get('/packages/:id', requireAuth, h((req) => {
+billing.get('/packages/:id', requireAnyPerm(...PACKAGE_READERS), h((req) => {
   const p = get('SELECT * FROM packages WHERE id=?', +req.params.id);
   if (!p) fail(404, 'package_not_found');
   p.items = all(`SELECT i.*, s.name, s.code, s.price, s.category FROM package_items i
@@ -950,8 +994,12 @@ billing.get('/packages/:id', requireAuth, h((req) => {
   return p;
 }));
 
-billing.post('/packages', requirePerm('admin.view'), h((req) => {
-  const b = req.body;
+billing.post('/packages', requirePerm('tariff.write'), h((req) => {
+  const b = req.body || {};
+  if (!String(b.name || '').trim() || !String(b.code || '').trim()) fail(400, 'name_and_code_required');
+  if (get('SELECT id FROM packages WHERE code=?', String(b.code).trim())) fail(409, 'package_code_exists');
+  for (const k of ['price', 'mrp']) if (b[k] !== undefined && b[k] !== null && b[k] !== '' && (!Number.isFinite(Number(b[k])) || Number(b[k]) < 0 || Number(b[k]) > 1e8)) fail(400, 'price_invalid');
+  for (const it of b.items || []) if (!get('SELECT id FROM services WHERE id=?', num(it?.service_id)) || !(num(it?.qty, 1) > 0)) fail(400, 'package_item_invalid');
   const id = insert('packages', {
     code: b.code, name: b.name, category: b.category, price: money(num(b.price)),
     mrp: money(num(b.mrp)), validity_days: num(b.validity_days, 30), description: b.description,
@@ -994,12 +1042,14 @@ function validateTariff(b) {
 }
 
 billing.post('/services', requireAuth, h((req) => {
-  const b = req.body;
-  if (!can(req.user, 'admin.view')) {
+  const b = req.body || {};
+  if (!can(req.user, 'tariff.write')) {
     if (req.user.role !== 'lab_admin' || !can(req.user, 'staff.manage') || !can(req.user, 'lab.verify')) fail(403, 'forbidden');
     if (b.category !== 'lab' || (b.billing_unit && b.billing_unit !== 'once') || b.ipd_default || b.ward_kinds) fail(403, 'lab_services_only');
     if (b.department_id && !get("SELECT id FROM departments WHERE id=? AND code='LAB' AND active=1", b.department_id)) fail(403, 'lab_department_required');
   }
+  if (!String(b.name ?? '').trim() || !String(b.code ?? '').trim()) fail(400, 'name_and_code_required');
+  if (!b.category) fail(400, 'category_invalid');
   validateTariff(b);
   if (get('SELECT id FROM services WHERE code=?', b.code)) fail(409, 'service_code_exists');
   // Result fields created with the test: `parameters` (a whole profile) or the older single `initial_parameter`.
@@ -1041,7 +1091,7 @@ billing.post('/services', requireAuth, h((req) => {
   });
 }));
 
-billing.patch('/services/:id', requirePerm('admin.view'), h((req) => {
+billing.patch('/services/:id', requirePerm('tariff.write'), h((req) => {
   const id = +req.params.id;
   const before = get('SELECT * FROM services WHERE id=?', id);
   if (!before) fail(404, 'service_not_found');

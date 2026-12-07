@@ -434,7 +434,7 @@ export async function editBill(id, after) {
   const settle = (b.settlements || []).filter((x) => x.status !== 'cancelled');
   const receipts = (b.payments || []).filter((x) => !x.cancelled && Number(x.amount) > 0);
   modal({
-    title: `Edit bill ${esc(b.bill_no)}`, subtitle: `${esc(b.patient_name || '')} · ${esc(b.uhid || '')} · billed ${fmtDateTime(b.created_at)} · ${esc(b.bill_type)}`, size: 'xl',
+    title: `Edit bill ${b.bill_no}`, subtitle: `${esc(b.patient_name || '')} · ${esc(b.uhid || '')} · billed ${fmtDateTime(b.created_at)} · ${esc(b.bill_type)}`, size: 'xl',
     body: `<section class="mb-3 rounded-lg border-2 border-outline-variant p-3 bg-surface-container-low">
         <div class="flex flex-wrap items-center justify-between gap-2"><h3 class="font-label-lg flex items-center gap-2">Payment status ${billStatus(b)}${settle.some((x) => ["due", "credit"].includes(x.mode)) ? '<span class="pill-warning pill-dot">Approved due</span>' : ''}${settle.some((x) => x.mode === "free") ? '<span class="pill-info pill-dot">Free</span>' : ''}</h3>
           <span class="text-body-md">Paid <b>${money(b.paid, 2)}</b> · Due <b class="${b.balance > 0.005 ? 'text-danger' : ''}">${money(b.balance, 2)}</b>${b.discount > 0 ? ` · Bill discount <b>${money(b.discount, 2)}</b>` : ''}</span></div>

@@ -13,6 +13,8 @@ import crypto from 'node:crypto';
 const KEY = process.env.HMS_ORACLE_KEY || 'C:/Users/SAMUEL/.ssh/hms_oracle_key';
 const HOST = process.env.HMS_ORACLE_HOST || 'opc@140.245.201.165';
 const APP = '/opt/mgm-hms';
+// what is saved to git and sent to Oracle; deployment/backup.mjs is the one deployment file the running server loads
+const SHIPPED = 'client server tools package.json deployment/backup.mjs';
 const SSH = `ssh -o StrictHostKeyChecking=accept-new -i "${KEY}" ${HOST}`;
 const args = process.argv.slice(2);
 const skipTests = args.includes('--no-test');
@@ -29,7 +31,7 @@ try {
   if (!skipTests) sh('npm test');
 
   step(3, 'Saving to git and pushing');
-  sh('git add -A client server tools package.json .gitignore', { quiet: true, stdio: 'pipe' });
+  sh(`git add -A ${SHIPPED} .gitignore`, { quiet: true, stdio: 'pipe' });
   const pending = sh('git status --porcelain --untracked-files=no', { quiet: true }).trim();
   if (pending) {
     if (!message) throw new Error('There are changes to save. Give a short message: npm run ship -- "what changed"');
@@ -43,11 +45,11 @@ try {
 
   step(4, 'Sending to Oracle (data folder untouched)');
   // what goes to Oracle is exactly what is committed (git archive of HEAD), plus the built stylesheet that git does not hold
-  const files = sh('git ls-files client server tools package.json', { quiet: true }).split('\n').filter(Boolean);
+  const files = sh(`git ls-files ${SHIPPED}`, { quiet: true }).split('\n').filter(Boolean);
   // relative paths: a drive letter in the path makes GNU tar think it is a remote host
   fs.rmSync('.ship-tmp', { recursive: true, force: true });
   fs.mkdirSync('.ship-tmp/export', { recursive: true });
-  sh('git archive HEAD client server tools package.json -o .ship-tmp/head.tar');
+  sh(`git archive HEAD ${SHIPPED} -o .ship-tmp/head.tar`);
   sh('tar -xf .ship-tmp/head.tar -C .ship-tmp/export');
   fs.copyFileSync('client/app.css', '.ship-tmp/export/client/app.css');
   files.push('client/app.css');
@@ -64,7 +66,7 @@ try {
   if (bad.length) throw new Error(`Not identical on Oracle: ${bad.slice(0, 10).join(', ')}`);
   console.log(`  ${files.length} files identical on Oracle`);
   // and the folder on this PC must equal what was committed, or git and this PC have drifted apart
-  const drift = sh('git status --porcelain --untracked-files=no -- client server tools package.json', { quiet: true }).trim();
+  const drift = sh(`git status --porcelain --untracked-files=no -- ${SHIPPED}`, { quiet: true }).trim();
   if (drift) console.log(`  WARNING: this PC has uncommitted edits (not on Oracle):\n${drift.split('\n').map((l) => '    ' + l).join('\n')}`);
 
   step(6, 'Local copy');

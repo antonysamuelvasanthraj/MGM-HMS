@@ -384,7 +384,8 @@ async function dayClose(pane, f) {
         : can('finance.close') ? `
         <table class="tbl"><thead><tr><th>Channel</th><th class="num">Expected</th><th class="num">Counted / statement</th></tr></thead><tbody>
           ${MODES4.map(([k, l]) => `<tr><td>${l}</td><td class="num">${m2(k === 'cash' ? p.cash_expected : H.expected[k])}</td>
-            <td class="num"><input class="field field-sm text-right !w-36 ml-auto" type="number" step="0.01" data-dec="${k}" value="${k === 'cash' ? p.cash_expected : ''}" placeholder="${k === 'cash' ? '' : 'leave blank if not checked'}" aria-label="${l} declared"></td></tr>`).join('')}</tbody></table>
+            <td class="num"><input class="field field-sm text-right !w-36 ml-auto" type="number" step="0.01" min="0" data-dec="${k}" value="" placeholder="${k === 'cash' ? 'count and type' : 'leave blank if not checked'}" aria-label="${l} ${k === 'cash' ? 'counted' : 'as per statement'}"></td></tr>`).join('')}</tbody></table>
+        <p class="text-body-sm text-on-surface-variant mt-2">The cash box starts empty on purpose: count the drawer and type what is really there.</p>
         <div class="mt-3"><label class="field-label">Remark (required when anything differs)</label><input class="field" data-notes></div>
         <p class="text-body-sm text-on-surface-variant mt-2">A cash difference is posted to Cash over / short. Any difference sends the close for approval by a second person.</p>
         <button class="btn-primary mt-3" data-close-day>Close day</button>` : '<p class="text-on-surface-variant">You can view the day; closing needs the day-closing permission.</p>' })}
@@ -401,10 +402,34 @@ async function dayClose(pane, f) {
   pane.querySelector('[data-date]').onchange = (e) => { f.closeDate = e.target.value; dayClose(pane, f); };
   pane.querySelector('[data-close-day]')?.addEventListener('click', async (e) => {
     const btn = e.currentTarget;
-    const v = (k) => pane.querySelector(`[data-dec="${k}"]`).value;
+    const box = (k) => pane.querySelector(`[data-dec="${k}"]`);
+    const v = (k) => box(k).value.trim();
+    const notes = pane.querySelector('[data-notes]');
+    // a day is closed on a counted drawer: the count is typed, never assumed
+    if (v('cash') === '') { toast('Count the cash in the drawer and type the amount', 'warning'); box('cash').focus(); return; }
+    for (const [k, l] of MODES4) {
+      if (v(k) !== '' && !(Number(v(k)) >= 0)) { toast(`${l}: type an amount of zero or more`, 'warning'); box(k).focus(); return; }
+    }
+    const expected = (k) => r2(k === 'cash' ? p.cash_expected : H.expected[k]);
+    const lines = MODES4.filter(([k]) => v(k) !== '').map(([k, l]) => ({ k, l, exp: expected(k), got: r2(v(k)), diff: r2(r2(v(k)) - expected(k)) }));
+    const unchecked = MODES4.filter(([k]) => v(k) === '').map(([, l]) => l);
+    const differs = lines.filter((x) => Math.abs(x.diff) >= 0.01);
+    if (differs.length && !notes.value.trim()) { toast('A figure differs from what is expected — write a remark saying why', 'warning'); notes.focus(); return; }
+    const cashDiff = differs.find((x) => x.k === 'cash');
+    // nothing is locked until the person has seen the figures side by side and said yes
+    const ok = await confirmDialog({ title: `Close ${fmtDate(date)}?`, confirmLabel: 'Close day', tone: differs.length ? 'danger' : 'primary', size: 'md',
+      message: `<table class="tbl mb-3"><thead><tr><th>Channel</th><th class="num">Expected</th><th class="num">Counted</th><th class="num">Difference</th></tr></thead><tbody>
+          ${lines.map((x) => `<tr><td>${x.l}</td><td class="num">${m2(x.exp)}</td><td class="num">${m2(x.got)}</td>
+            <td class="num ${Math.abs(x.diff) >= 0.01 ? 'text-danger font-semibold' : ''}">${Math.abs(x.diff) >= 0.01 ? `${x.diff > 0 ? 'over' : 'short'} ${m2(Math.abs(x.diff))}` : 'matches'}</td></tr>`).join('')}</tbody></table>
+        ${unchecked.length ? `<p class="text-body-md mb-2">Not checked: ${unchecked.map(esc).join(', ')}.</p>` : ''}
+        ${differs.length ? `<p class="text-body-md mb-2"><b>${differs.length === 1 ? 'One figure differs' : `${differs.length} figures differ`}.</b> ${cashDiff ? `The cash ${cashDiff.diff > 0 ? 'excess' : 'shortage'} of ${m2(Math.abs(cashDiff.diff))} is posted to Cash over / short. ` : ''}The close then waits for a second person to approve the difference.</p>
+          <p class="text-body-md mb-2">Remark: ${esc(notes.value.trim())}</p>` : ''}
+        ${p.open_counters.length ? `<p class="text-body-md mb-2"><b>${p.open_counters.length} counter session(s) are still open</b> (${p.open_counters.map((c) => esc(`${c.counter_name} — ${c.user_name}`)).join(', ')}). Close them first if their cash is part of this count.</p>` : ''}
+        <p class="text-body-md">After this, bills, receipts and journals dated ${fmtDate(date)} cannot be changed. Only the owner or the administrator can reopen the day.</p>` });
+    if (!ok) return;
     busy(btn, true);
     try {
-      await api.post('/accounts/day-close', { date, cash_counted: v('cash'), declared: { upi: v('upi'), card: v('card'), bank: v('bank') }, notes: pane.querySelector('[data-notes]').value.trim() });
+      await api.post('/accounts/day-close', { date, cash_counted: v('cash'), declared: { upi: v('upi'), card: v('card'), bank: v('bank') }, notes: notes.value.trim() });
       toast('Day closed', 'success'); dayClose(pane, f);
     } catch (err) { apiError(err, 'Day not closed'); busy(btn, false); }
   });

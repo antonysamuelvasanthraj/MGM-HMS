@@ -11,7 +11,7 @@ export async function mount(ctx) {
     subtitle: 'Consumables in the laboratory, what is running low or expiring, and tests done without the set items.',
     actions: `${can('inventory.write') ? '<a class="btn-primary" href="/stock-transfers">Transfer from Central</a>' : ''}
       <a class="btn-secondary" href="/reports?report=lab_consumable_usage">Usage & cost report</a>
-      ${can('inventory.write') || (can('staff.manage') && can('lab.verify')) || can('admin.view') ? '<button class="btn-ghost" data-standard title="EDTA, plain, fluoride and citrate tubes, needles, containers, swabs, slides, tips">Add standard lab items</button>' : ''}`,
+      ${can('inventory.write') || (can('staff.manage') && can('lab.verify')) || can('admin.write') ? '<button class="btn-ghost" data-standard title="EDTA, plain, fluoride and citrate tubes, needles, containers, swabs, slides, tips">Add standard lab items</button>' : ''}`,
     body: `${kpiRow([], 4)}<div data-body class="space-y-5"></div>`,
   }));
   async function load() {

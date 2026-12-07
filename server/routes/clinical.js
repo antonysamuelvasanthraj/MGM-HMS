@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import {
   h, fail, all, get, one, insert, update, run, nextNo, today, where, emit, num, money,
-  recalcBill, patientCard, tx, setting, nowIso, requireOrderClearance,
+  recalcBill, patientCard, tx, setting, nowIso, requireOrderClearance, dateField, stampField, oneOf,
 priceFor, callGate, REQUESTED_BY_SQL, } from '../lib.js';
 import { billNewToPayer } from '../payer-billing.js';
 import { ipBill } from '../ipd-charges.js';
@@ -46,50 +46,85 @@ clinical.get('/consultations/:id', requirePerm('patient.clinical'), h((req) => {
   return c;
 }));
 
+/** Text typed into a note: a string (or nothing), never an object, and not endless. */
+const noteText = (v, max = 20000) => {
+  if (v === undefined) return undefined;
+  if (v === null) return null;
+  if (typeof v === 'object') fail(400, 'text_expected');
+  return String(v).slice(0, max);
+};
+const clip = (v, max = 2000) => (v === null || v === undefined ? null : String(v).slice(0, max));
+const WAITING_STAGES = ['registered', 'vitals_pending', 'vitals_done', 'ready'];
+const doctorName = (id) => get('SELECT name FROM users WHERE id=?', id)?.name || 'another doctor';
+
 /** Create or update the consultation note for an encounter (upsert per encounter). */
 clinical.post('/consultations', requirePerm('consult.write'), h((req) => {
   const b = req.body || {};
   const e = get('SELECT * FROM encounters WHERE id=?', num(b.encounter_id));
   if (!e) fail(400, 'encounter_required');
+  // nothing new is written on a cancelled visit
+  if (e.stage === 'cancelled') fail(409, 'visit_cancelled');
   // An OP patient still in the queue is seen only once the desk has cleared them (fee / vitals) — the same
   // gate as calling from the queue. Emergency and inpatient care is never gated.
-  const waiting = ['registered', 'vitals_pending', 'vitals_done', 'ready'].includes(e.stage);
+  const waiting = WAITING_STAGES.includes(e.stage);
   if (e.kind === 'OP' && waiting) {
     const gate = callGate(e);
     if (!gate.ok) fail(409, 'call_blocked', { reasons: gate.reasons });
   }
   const fields = {
-    chief_complaint: b.chief_complaint, hopi: b.hopi, past_history: b.past_history,
-    examination: b.examination, diagnosis: b.diagnosis, icd_codes: b.icd_codes,
-    plan: b.plan, advice: b.advice, follow_up_date: b.follow_up_date || null,
+    chief_complaint: noteText(b.chief_complaint, 4000), hopi: noteText(b.hopi), past_history: noteText(b.past_history),
+    examination: noteText(b.examination), diagnosis: noteText(b.diagnosis, 4000), icd_codes: noteText(b.icd_codes, 500),
+    plan: noteText(b.plan), advice: noteText(b.advice),
+    follow_up_date: dateField(b.follow_up_date, { code: 'follow_up_date_invalid' }),
   };
-  let existing = get('SELECT * FROM consultations WHERE encounter_id=? ORDER BY id DESC LIMIT 1', e.id);
+  const status = oneOf(b.status, ['draft', 'signed'], { fallback: 'draft', code: 'note_status_invalid' });
+  const reason = String(b.amend_reason || '').trim().slice(0, 500);
+  const existing = get('SELECT * FROM consultations WHERE encounter_id=? ORDER BY id DESC LIMIT 1', e.id);
+  const changed = existing
+    ? Object.keys(fields).filter((k) => fields[k] !== undefined && String(fields[k] ?? '') !== String(existing[k] ?? ''))
+    : Object.keys(fields).filter((k) => fields[k]);
   let id;
+  let detail = { encounter: e.encounter_no, fields: changed };
   if (existing) {
-    // A signed note may only change through a reasoned amendment.
     const locked = ['signed', 'amended'].includes(existing.status);
-    if (locked && !String(b.amend_reason || '').trim()) {
-      const changed = Object.entries(fields).filter(([k, v]) => v !== undefined && String(v ?? '') !== String(existing[k] ?? ''));
-      if (changed.length) fail(409, 'amendment_reason_required', { fields: changed.map((c) => c[0]) });
+    const mine = existing.doctor_id === req.user.id, visitDoctor = e.doctor_id === req.user.id;
+    // An OP visit's unsigned note is its doctor's own page. Another doctor does not write over it: the desk
+    // moves the visit to them (Change doctor), or they amend the signed note with a reason, under their own name.
+    if (!locked && e.kind === 'OP' && !mine && !visitDoctor && !can(req.user, 'admin.write')) {
+      const who = doctorName(existing.doctor_id);
+      fail(403, 'note_belongs_to_other_doctor', { doctor: who,
+        detail: `This note was started by ${who}. Ask the desk to move the visit to you, or add an amendment once it is signed.` });
     }
-    if (locked && String(b.amend_reason || '').trim()) {
-      for (const [k, v] of Object.entries(fields)) {
-        if (v === undefined || String(v ?? '') === String(existing[k] ?? '')) continue;
+    // A signed note may only change through a reasoned amendment.
+    if (locked && !reason && changed.length) fail(409, 'amendment_reason_required', { fields: changed });
+    const patch = { ...fields, updated_at: nowIso() };
+    if (locked) {
+      for (const k of changed) {
         insert('consultation_amendments', {
-          consultation_id: existing.id, field: k, old_value: existing[k], new_value: v,
-          reason: b.amend_reason, amended_by: req.user.id,
+          consultation_id: existing.id, field: k, old_value: existing[k], new_value: fields[k],
+          reason, amended_by: req.user.id,
         });
       }
-      fields.status = 'amended';
-    }
-    update('consultations', existing.id, { ...fields, updated_at: nowIso(), ...(b.status === 'signed' ? { status: locked ? 'amended' : 'signed', signed_at: existing.signed_at || nowIso() } : {}) });
+      if (changed.length || status === 'signed') { patch.status = 'amended'; patch.signed_at = existing.signed_at || nowIso(); }
+    } else if (status === 'signed') { patch.status = 'signed'; patch.signed_at = existing.signed_at || nowIso(); }
+    // the visit's doctor finishing a draft another doctor began: the note passes to their name
+    if (!locked && !mine && visitDoctor) patch.doctor_id = req.user.id;
+    update('consultations', existing.id, patch);
     id = existing.id;
+    // the audit row keeps the words as they were and as they are (shorter for a doctor's own unsigned draft,
+    // which is saved every few seconds while typing)
+    const keep = locked || !mine ? 2000 : 300;
+    detail = { ...detail,
+      before: Object.fromEntries(changed.map((k) => [k, clip(existing[k], keep)])),
+      after: Object.fromEntries(changed.map((k) => [k, clip(fields[k], keep)])),
+      ...(reason && locked ? { reason } : {}),
+      ...(!mine ? { written_by: doctorName(existing.doctor_id) } : {}) };
   } else {
     id = insert('consultations', {
       encounter_id: e.id, patient_id: e.patient_id, doctor_id: req.user.id,
       ...fields,
-      status: b.status === 'signed' ? 'signed' : 'draft',
-      signed_at: b.status === 'signed' ? nowIso() : null,
+      status,
+      signed_at: status === 'signed' ? nowIso() : null,
     });
   }
   // Opening the note is the doctor seeing the patient: the queue, the waiting-room display and the
@@ -99,7 +134,7 @@ clinical.post('/consultations', requirePerm('consult.write'), h((req) => {
     update('encounters', e.id, { stage: 'in_consult', called_at: e.called_at || nowIso(), consult_start: e.consult_start || nowIso() });
     called = true;
   }
-  if (b.status === 'signed' && ['in_consult', 'ready', 'vitals_done'].includes(get('SELECT stage FROM encounters WHERE id=?', e.id).stage)) {
+  if (status === 'signed' && ['in_consult', 'ready', 'vitals_done'].includes(get('SELECT stage FROM encounters WHERE id=?', e.id).stage)) {
     const hasOpenOrders = one(
       `SELECT count(*) FROM orders WHERE encounter_id=? AND status NOT IN ('verified','dispensed','cancelled')`, e.id);
     update('encounters', e.id, {
@@ -113,8 +148,8 @@ clinical.post('/consultations', requirePerm('consult.write'), h((req) => {
   emit(req, {
     topics: [...TOPICS, `encounter:${e.id}`, `patient:${e.patient_id}`],
     event: 'consultation.saved', data: view,
-    action: b.status === 'signed' ? 'consultation.sign' : 'consultation.save',
-    entity: 'consultations', entityId: id, detail: { encounter: e.encounter_no },
+    action: status === 'signed' ? 'consultation.sign' : 'consultation.save',
+    entity: 'consultations', entityId: id, detail,
   });
   return { consultation: get('SELECT * FROM consultations WHERE id=?', id), encounter: view };
 }));
@@ -306,17 +341,35 @@ clinical.post('/reception/diagnostics', requireAuth, h((req) => {
   });
 }));
 
+// What a desk may set an order's work state to by hand. Reports are released through their own windows,
+// a test is cancelled only through Cancel (with its reason), and "awaiting payment" is the system's own.
+const HAND_STATUS = {
+  lab: ['collected', 'in_progress'], imaging: ['scheduled', 'in_progress'],
+  other: ['ordered', 'scheduled', 'in_progress', 'reported', 'verified', 'dispensed'],
+};
+
 clinical.patch('/orders/:id', requirePerm('order.update'), h((req) => {
   const id = +req.params.id;
   const o = get('SELECT * FROM orders WHERE id=?', id);
   if (!o) fail(404, 'order_not_found');
+  const b = req.body || {};
   const patch = {};
-  for (const k of ['status', 'priority', 'scheduled_at', 'room', 'modality', 'clinical_note', 'sample_id']) if (k in req.body) patch[k] = req.body[k];
+  const short = (v, max) => (v === null || v === undefined ? null : String(typeof v === 'object' ? '' : v).trim().slice(0, max) || null);
+  if ('status' in b && ['lab', 'imaging'].includes(o.category) && ['reported', 'verified'].includes(b.status)) fail(409, 'use_report_workflow');
+  if ('status' in b) patch.status = oneOf(b.status, HAND_STATUS[o.category] || HAND_STATUS.other, { code: 'order_status_invalid' }) || fail(400, 'order_status_invalid');
+  if ('priority' in b) patch.priority = oneOf(b.priority, ['routine', 'urgent', 'stat'], { code: 'priority_invalid' }) || fail(400, 'priority_invalid');
+  if ('scheduled_at' in b) patch.scheduled_at = stampField(b.scheduled_at, { code: 'schedule_time_invalid' });
+  if ('room' in b) patch.room = short(b.room, 60);
+  if ('modality' in b) patch.modality = short(b.modality, 40);
+  if ('clinical_note' in b) patch.clinical_note = short(b.clinical_note, 2000);
+  if ('sample_id' in b) patch.sample_id = short(b.sample_id, 60);
+  if (!Object.keys(patch).length) return o;
+  // a cancelled or released order is closed: nothing on it moves
+  if (o.status === 'cancelled') fail(409, 'order_cancelled');
+  if (patch.status && ['verified', 'dispensed'].includes(o.status)) fail(409, 'verified_order_locked');
   if (patch.status && ['lab','imaging'].includes(o.category)) {
     requireOrderClearance(o);
-    if (['reported','verified'].includes(patch.status)) fail(409, 'use_report_workflow');
     if (!can(req.user, o.category === 'lab' ? 'lab.collect' : 'imaging.schedule')) fail(403, 'forbidden');
-    if (o.status === 'verified') fail(409, 'verified_order_locked');
   }
   const nowStamp = nowIso();
   if (patch.status === 'collected') patch.collected_at = nowStamp;
@@ -328,7 +381,8 @@ clinical.patch('/orders/:id', requirePerm('order.update'), h((req) => {
   emit(req, {
     topics: [...TOPICS, 'lab', 'imaging', `encounter:${o.encounter_id}`, `patient:${o.patient_id}`],
     event: 'order.updated', data: row,
-    action: 'order.update', entity: 'orders', entityId: id, detail: patch,
+    action: 'order.update', entity: 'orders', entityId: id,
+    detail: { before: Object.fromEntries(Object.keys(patch).map((k) => [k, o[k]])), after: patch },
   });
   return row;
 }));
@@ -336,9 +390,13 @@ clinical.patch('/orders/:id', requirePerm('order.update'), h((req) => {
 clinical.post('/orders/:id/cancel', requirePerm('order.update'), h((req) => {
   const id = +req.params.id;
   const before = get('SELECT * FROM orders WHERE id=?', id) || fail(404, 'order_not_found');
-  const reason = String(req.body?.reason || '').trim();
+  const reason = String(req.body?.reason || '').trim().slice(0, 500);
   if (!reason) fail(400, 'reason_required');
-  update('orders', id, { status: 'cancelled', clinical_note: reason });
+  if (before.status === 'cancelled') fail(409, 'order_cancelled');
+  // a released report stands: it is corrected by an amendment (with its reason and version), never by cancelling the test
+  if (['verified', 'dispensed'].includes(before.status)) fail(409, 'released_order_locked');
+  // the reason is kept beside the doctor's note, never over it
+  update('orders', id, { status: 'cancelled', cancel_reason: reason, cancelled_by: req.user.id, cancelled_at: nowIso() });
   closeEncounterIfDone(before.encounter_id);
   const row = get('SELECT * FROM orders WHERE id=?', id);
   const billing_review = all(`SELECT DISTINCT b.id, b.bill_no, b.status FROM bills b JOIN bill_items i ON i.bill_id=b.id
@@ -381,35 +439,85 @@ clinical.get('/prescriptions', requirePerm('patient.view'), h((req) => {
   return rows;
 }));
 
+/** A short piece of text on a prescription line: trimmed, capped, never an object. */
+const rxText = (v, max) => (v === undefined || v === null || typeof v === 'object' ? null : String(v).trim().slice(0, max) || null);
+
 clinical.post('/prescriptions', requirePerm('rx.write'), h((req) => {
   const b = req.body || {};
   const e = get('SELECT * FROM encounters WHERE id=?', num(b.encounter_id));
   if (!e) fail(400, 'encounter_required');
-  let rx = get("SELECT * FROM prescriptions WHERE encounter_id=? AND status='active' ORDER BY id DESC LIMIT 1", e.id);
-  const id = rx ? rx.id : insert('prescriptions', {
-    encounter_id: e.id, patient_id: e.patient_id, doctor_id: req.user.id, notes: b.notes,
-  });
-  if (b.replace) run('DELETE FROM prescription_items WHERE prescription_id=?', id);
-  for (const it of b.items || []) {
-    const perDay = (String(it.frequency || '').match(/[1-9]/g) || ['1']).reduce((s, n) => s + +n, 0);
-    // A typed name that matches the pharmacy master is linked, so the pharmacy can dispense it.
-    const med = it.medicine_id ? get('SELECT id, name FROM medicines WHERE id=?', num(it.medicine_id))
-      : get('SELECT id, name FROM medicines WHERE lower(trim(name))=lower(trim(?)) AND active=1', it.drug || '');
-    insert('prescription_items', {
-      prescription_id: id, medicine_id: med?.id || null, drug: it.drug || med?.name || 'Medicine',
-      dose: it.dose, route: it.route || 'Oral', frequency: it.frequency,
-      duration_days: num(it.duration_days, null),
-      qty: it.qty !== undefined ? num(it.qty) : perDay * num(it.duration_days, 1),
-      instructions: it.instructions,
-    });
+  if (e.stage === 'cancelled') fail(409, 'visit_cancelled');
+  // The pharmacy acts on a prescription, so it follows the same desk clearance (fee / vitals) as seeing the
+  // patient. Emergency and inpatient care is never gated.
+  if (e.kind === 'OP' && WAITING_STAGES.includes(e.stage)) {
+    const gate = callGate(e);
+    if (!gate.ok) fail(409, 'call_blocked', { reasons: gate.reasons });
   }
-  if (b.notes !== undefined) update('prescriptions', id, { notes: b.notes });
+  if (b.items !== undefined && !Array.isArray(b.items)) fail(400, 'items_invalid');
+  if ((b.items || []).length > 100) fail(400, 'too_many_lines', { limit: 100 });
+  const lines = (b.items || []).map((it, n) => {
+    const line = n + 1;
+    if (!it || typeof it !== 'object') fail(400, 'items_invalid', { line });
+    // A typed name that matches the pharmacy master is linked, so the pharmacy can dispense it.
+    const typed = rxText(it.drug, 200);
+    const med = it.medicine_id ? get('SELECT id, name FROM medicines WHERE id=?', num(it.medicine_id))
+      : typed ? get('SELECT id, name FROM medicines WHERE lower(trim(name))=lower(trim(?)) AND active=1', typed) : null;
+    if (it.medicine_id && !med) fail(400, 'medicine_not_found', { line });
+    // a line always names its drug: nothing is saved as a blank "Medicine"
+    const drug = typed || med?.name;
+    if (!drug) fail(400, 'drug_required', { line });
+    const days = it.duration_days === undefined || it.duration_days === null || it.duration_days === '' ? null : Number(it.duration_days);
+    if (days !== null && (!Number.isInteger(days) || days < 1 || days > 365)) fail(400, 'duration_invalid', { line, drug });
+    const perDay = (String(it.frequency || '').match(/[1-9]/g) || ['1']).reduce((s, d) => s + +d, 0);
+    const qty = it.qty === undefined ? perDay * (days || 1) : it.qty === '' || it.qty === null ? 0 : Number(it.qty);
+    if (!Number.isFinite(qty) || qty < 0 || qty > 10000) fail(400, 'qty_invalid', { line, drug });
+    return { medicine_id: med?.id || null, drug, dose: rxText(it.dose, 100), route: rxText(it.route, 40) || 'Oral',
+      frequency: rxText(it.frequency, 60), duration_days: days, qty, instructions: rxText(it.instructions, 500) };
+  });
+  const rx = get("SELECT * FROM prescriptions WHERE encounter_id=? AND status='active' ORDER BY id DESC LIMIT 1", e.id);
+  const mine = !rx || !rx.doctor_id || rx.doctor_id === req.user.id, visitDoctor = e.doctor_id === req.user.id;
+  // An OP visit's prescription is its doctor's. Another doctor does not rewrite it: the desk moves the visit
+  // to them first (Change doctor). In-patient and emergency care is a team's, so any treating doctor may write.
+  if (rx && e.kind === 'OP' && !mine && !visitDoctor && !can(req.user, 'admin.write')) {
+    const who = doctorName(rx.doctor_id);
+    fail(403, 'prescription_belongs_to_other_doctor', { doctor: who,
+      detail: `This prescription was written by ${who}. Ask the desk to move the visit to you before changing it.` });
+  }
+  const notes = b.notes === undefined ? undefined : rxText(b.notes, 2000);
+  const LINE = 'id, medicine_id, drug, dose, route, frequency, duration_days, qty, instructions';
+  const before = rx ? all(`SELECT ${LINE} FROM prescription_items WHERE prescription_id=? ORDER BY id`, rx.id) : [];
+  const id = tx(() => {
+    const pid = rx ? rx.id : insert('prescriptions', { encounter_id: e.id, patient_id: e.patient_id, doctor_id: req.user.id, notes: notes ?? null });
+    if (b.replace) {
+      // a line that stays keeps its row (and the doses the ward has scheduled against it); the rest go
+      const left = [...before];
+      for (const ln of lines) {
+        const at = left.findIndex((o) => (ln.medicine_id && o.medicine_id === ln.medicine_id) || String(o.drug).trim().toLowerCase() === ln.drug.toLowerCase());
+        if (at >= 0) update('prescription_items', left.splice(at, 1)[0].id, ln);
+        else insert('prescription_items', { prescription_id: pid, ...ln });
+      }
+      for (const o of left) {
+        run('UPDATE med_admin SET prescription_item_id=NULL WHERE prescription_item_id=?', o.id);
+        run('DELETE FROM prescription_items WHERE id=?', o.id);
+      }
+    } else for (const ln of lines) insert('prescription_items', { prescription_id: pid, ...ln });
+    const patch = {};
+    if (rx && notes !== undefined) patch.notes = notes;
+    // the visit's doctor rewriting a prescription another doctor began: it passes to their name
+    if (rx && !mine && visitDoctor && b.replace) patch.doctor_id = req.user.id;
+    if (Object.keys(patch).length) update('prescriptions', pid, patch);
+    return pid;
+  });
   const row = get('SELECT * FROM prescriptions WHERE id=?', id);
   row.items = all('SELECT * FROM prescription_items WHERE prescription_id=?', id);
+  const strip = (l) => { const { id: _id, ...rest } = l; return rest; };
   emit(req, {
     topics: [...TOPICS, 'pharmacy', `encounter:${e.id}`, `patient:${e.patient_id}`],
     event: 'prescription.saved', data: row,
-    action: 'prescription.save', entity: 'prescriptions', entityId: id, detail: { items: (b.items || []).length },
+    action: 'prescription.save', entity: 'prescriptions', entityId: id,
+    detail: { items: lines.length, before: before.map(strip),
+      after: all(`SELECT ${LINE} FROM prescription_items WHERE prescription_id=? ORDER BY id`, id).map(strip),
+      ...(rx && !mine ? { written_by: doctorName(rx.doctor_id) } : {}) },
   });
   return row;
 }));
@@ -421,20 +529,36 @@ clinical.get('/templates', requireAuth, h((req) => all(
     WHERE (t.owner_id=? OR t.scope<>'private') ${req.query.kind ? 'AND t.kind=?' : ''}
     ORDER BY t.kind, t.name`, req.user.id, ...(req.query.kind ? [req.query.kind] : []))));
 
+const TEMPLATE_KINDS = ['consultation', 'procedure', 'lab', 'prescription', 'usg', 'imaging', 'nursing', 'certificate'];
+const TEMPLATE_SCOPES = ['private', 'department', 'hospital'];
+
 clinical.post('/templates', requirePerm('template.write'), h((req) => {
-  const b = req.body;
-  const id = b.id ? (update('templates', b.id, { name: b.name, body: b.body, kind: b.kind, scope: b.scope, updated_at: nowIso() }), b.id)
-    : insert('templates', { owner_id: req.user.id, kind: b.kind || 'consultation', name: b.name, body: b.body, scope: b.scope || 'private' });
+  const b = req.body || {};
+  const cur = b.id ? get('SELECT * FROM templates WHERE id=?', num(b.id)) : null;
+  if (b.id && !cur) fail(404, 'template_not_found');
+  // a template is changed by the person who wrote it (or an administrator), exactly as it is deleted
+  if (cur && cur.owner_id !== req.user.id && req.user.role !== 'admin') fail(403, 'template_not_yours');
+  const name = rxText(b.name, 120), body = b.body === undefined || b.body === null || typeof b.body === 'object' ? '' : String(b.body).slice(0, 40000);
+  if (!name) fail(400, 'template_name_required');
+  if (!body.trim()) fail(400, 'template_text_required');
+  const kind = oneOf(b.kind, TEMPLATE_KINDS, { fallback: cur?.kind || 'consultation', code: 'template_kind_invalid' });
+  const scope = oneOf(b.scope, TEMPLATE_SCOPES, { fallback: cur?.scope || 'private', code: 'template_scope_invalid' });
+  const id = cur ? (update('templates', cur.id, { name, body, kind, scope, updated_at: nowIso() }), cur.id)
+    : insert('templates', { owner_id: req.user.id, kind, name, body, scope });
   const row = get('SELECT * FROM templates WHERE id=?', id);
   emit(req, { topics: ['clinical'], event: 'template.saved', data: row,
-    action: 'template.save', entity: 'templates', entityId: id, detail: { name: b.name } });
+    action: 'template.save', entity: 'templates', entityId: id,
+    detail: cur ? { name, before: { name: cur.name, kind: cur.kind, scope: cur.scope, body: clip(cur.body, 1000) }, after: { name, kind, scope, body: clip(body, 1000) } } : { name } });
   return row;
 }));
 
 clinical.delete('/templates/:id', requirePerm('template.write'), h((req) => {
-  run('DELETE FROM templates WHERE id=? AND (owner_id=? OR ?=1)', +req.params.id, req.user.id, req.user.role === 'admin' ? 1 : 0);
-  emit(req, { topics: ['clinical'], event: 'template.deleted', data: { id: +req.params.id },
-    action: 'template.delete', entity: 'templates', entityId: +req.params.id });
+  const cur = get('SELECT * FROM templates WHERE id=?', +req.params.id);
+  if (!cur) fail(404, 'template_not_found');
+  if (cur.owner_id !== req.user.id && req.user.role !== 'admin') fail(403, 'template_not_yours');
+  run('DELETE FROM templates WHERE id=?', cur.id);
+  emit(req, { topics: ['clinical'], event: 'template.deleted', data: { id: cur.id },
+    action: 'template.delete', entity: 'templates', entityId: cur.id, detail: { before: { name: cur.name, kind: cur.kind, scope: cur.scope } } });
   return { ok: true };
 }));
 
@@ -445,37 +569,110 @@ clinical.post('/templates/:id/use', requireAuth, h((req) => {
 
 /* ----------------------------------------------------------- certificates */
 
+const CERT_KINDS = ['fitness', 'sickness', 'medical', 'insurance', 'birth', 'death'];
+const certRow = (id) => get(
+  `SELECT c.*, p.uhid, p.name patient_name, p.gender, p.age_years, u.name issued_by_name, x.name cancelled_by_name, r.cert_no replaces_no
+     FROM certificates c JOIN patients p ON p.id=c.patient_id LEFT JOIN users u ON u.id=c.issued_by
+     LEFT JOIN users x ON x.id=c.cancelled_by LEFT JOIN certificates r ON r.id=c.replaces_id WHERE c.id=?`, id);
+
 clinical.get('/certificates', requirePerm('certificate.view'), h((req) => {
   const w = where({ 'c.patient_id = ?': req.query.patient_id, 'c.kind = ?': req.query.kind, 'c.status = ?': req.query.status });
   return all(
-    `SELECT c.*, p.uhid, p.name patient_name, p.gender, p.age_years, u.name issued_by_name
+    `SELECT c.*, p.uhid, p.name patient_name, p.gender, p.age_years, u.name issued_by_name, x.name cancelled_by_name, r.cert_no replaces_no
        FROM certificates c JOIN patients p ON p.id=c.patient_id
-       LEFT JOIN users u ON u.id=c.issued_by ${w.sql} ORDER BY c.id DESC LIMIT 200`, ...w.args);
+       LEFT JOIN users u ON u.id=c.issued_by LEFT JOIN users x ON x.id=c.cancelled_by
+       LEFT JOIN certificates r ON r.id=c.replaces_id ${w.sql} ORDER BY c.id DESC LIMIT 200`, ...w.args);
 }));
 
+/** The typed parts of a certificate, checked: a known type, real dates in order, and some text. */
+function certificateFields(b, cur = {}) {
+  const kind = oneOf('kind' in b ? b.kind : cur.kind, CERT_KINDS, { code: 'certificate_kind_invalid' }) || fail(400, 'certificate_kind_invalid');
+  const from = dateField('from_date' in b ? b.from_date : cur.from_date, { code: 'certificate_date_invalid' });
+  const to = dateField('to_date' in b ? b.to_date : cur.to_date, { code: 'certificate_date_invalid' });
+  if (from && to && to < from) fail(400, 'certificate_dates_reversed');
+  const raw = 'body' in b ? b.body : cur.body;
+  const body = raw === undefined || raw === null || typeof raw === 'object' ? '' : String(raw).trim().slice(0, 20000);
+  if (!body) fail(400, 'certificate_text_required');
+  return { kind, from_date: from, to_date: to, body };
+}
+
+/** Cancel an issued certificate: the paper stays on record, struck out, with who and why. */
+function cancelCertificate(req, c, reason) {
+  if (c.issued_by !== req.user.id && !can(req.user, 'admin.write')) {
+    fail(403, 'certificate_belongs_to_other_doctor', { doctor: doctorName(c.issued_by),
+      detail: `This certificate was issued by ${doctorName(c.issued_by)}. Only that doctor or an administrator cancels it.` });
+  }
+  update('certificates', c.id, { status: 'cancelled', cancel_reason: reason, cancelled_by: req.user.id, cancelled_at: nowIso() });
+  emit(req, { topics: ['clinical', `patient:${c.patient_id}`], event: 'certificate.saved', data: certRow(c.id),
+    action: 'certificate.cancel', entity: 'certificates', entityId: c.id,
+    detail: { before: { status: c.status }, after: { status: 'cancelled' }, reason, cert_no: c.cert_no } });
+}
+
 clinical.post('/certificates', requirePerm('certificate.write'), h((req) => {
-  const b = req.body;
-  const id = insert('certificates', {
-    cert_no: nextNo('cert'), patient_id: num(b.patient_id), encounter_id: b.encounter_id || null,
-    kind: b.kind, from_date: b.from_date, to_date: b.to_date, body: b.body,
-    status: b.status === 'issued' ? 'issued' : 'draft',
-    issued_by: req.user.id, issued_at: b.status === 'issued' ? nowIso() : null,
+  const b = req.body || {};
+  const p = get('SELECT id FROM patients WHERE id=?', num(b.patient_id));
+  if (!p) fail(400, 'patient_not_found');
+  const enc = b.encounter_id ? get('SELECT id, patient_id FROM encounters WHERE id=?', num(b.encounter_id)) : null;
+  if (b.encounter_id && (!enc || enc.patient_id !== p.id)) fail(400, 'visit_patient_mismatch');
+  const f = certificateFields(b);
+  const status = oneOf(b.status, ['draft', 'issued'], { fallback: 'draft', code: 'certificate_status_invalid' });
+  // a corrected certificate: the one it replaces is cancelled in the same act, with the reason
+  const old = b.replaces_id ? get('SELECT * FROM certificates WHERE id=?', num(b.replaces_id)) : null;
+  if (b.replaces_id && (!old || old.patient_id !== p.id)) fail(400, 'certificate_not_found');
+  const reason = String(b.reason || '').trim().slice(0, 300);
+  if (old && old.status === 'issued' && reason.length < 5) fail(400, 'reason_required');
+  if (old && old.status === 'issued' && status !== 'issued') fail(400, 'issue_the_corrected_certificate');
+  const id = tx(() => {
+    if (old && old.status === 'issued') cancelCertificate(req, old, reason);
+    return insert('certificates', {
+      cert_no: nextNo('cert'), patient_id: p.id, encounter_id: enc?.id || old?.encounter_id || null, ...f,
+      status, issued_by: req.user.id, issued_at: status === 'issued' ? nowIso() : null, replaces_id: old?.id || null,
+    });
   });
-  const row = get('SELECT * FROM certificates WHERE id=?', id);
-  emit(req, { topics: ['clinical', `patient:${b.patient_id}`], event: 'certificate.saved', data: row,
-    action: 'certificate.create', entity: 'certificates', entityId: id, detail: { kind: b.kind } });
+  const row = certRow(id);
+  emit(req, { topics: ['clinical', `patient:${p.id}`], event: 'certificate.saved', data: row,
+    action: 'certificate.create', entity: 'certificates', entityId: id,
+    detail: { kind: f.kind, status, cert_no: row.cert_no, ...(old ? { replaces: old.cert_no, reason } : {}) } });
   return row;
 }));
 
 clinical.patch('/certificates/:id', requirePerm('certificate.write'), h((req) => {
   const id = +req.params.id;
-  const patch = {};
-  for (const k of ['body', 'from_date', 'to_date', 'status', 'kind']) if (k in req.body) patch[k] = req.body[k];
-  if (patch.status === 'issued') { patch.issued_at = nowIso(); patch.issued_by = req.user.id; }
+  const c = get('SELECT * FROM certificates WHERE id=?', id);
+  if (!c) fail(404, 'certificate_not_found');
+  const b = req.body || {};
+  if (c.status === 'cancelled') fail(409, 'certificate_cancelled');
+  const status = oneOf(b.status, ['draft', 'issued', 'cancelled'], { fallback: c.status, code: 'certificate_status_invalid' });
+  const reason = String(b.reason || '').trim().slice(0, 300);
+  if (c.status === 'issued') {
+    // An issued certificate is a paper in someone's hand: it is never rewritten. It is cancelled with a
+    // reason, and a corrected one is issued under a new number.
+    if (status !== 'cancelled') fail(409, 'issued_certificate_locked');
+    if (reason.length < 5) fail(400, 'reason_required');
+    cancelCertificate(req, c, reason);
+    return certRow(id);
+  }
+  // a draft is its writer's
+  if (c.issued_by !== req.user.id && !can(req.user, 'admin.write')) {
+    fail(403, 'certificate_belongs_to_other_doctor', { doctor: doctorName(c.issued_by),
+      detail: `This draft was written by ${doctorName(c.issued_by)}.` });
+  }
+  if (status === 'cancelled') {
+    update('certificates', id, { status: 'cancelled', cancel_reason: reason || 'Draft discarded', cancelled_by: req.user.id, cancelled_at: nowIso() });
+    emit(req, { topics: ['clinical', `patient:${c.patient_id}`], event: 'certificate.saved', data: certRow(id),
+      action: 'certificate.cancel', entity: 'certificates', entityId: id,
+      detail: { before: { status: c.status }, after: { status: 'cancelled' }, reason: reason || 'Draft discarded', cert_no: c.cert_no } });
+    return certRow(id);
+  }
+  const f = certificateFields(b, c);
+  const patch = { ...f, status };
+  if (status === 'issued') { patch.issued_at = nowIso(); patch.issued_by = req.user.id; }
   update('certificates', id, patch);
-  const row = get('SELECT * FROM certificates WHERE id=?', id);
-  emit(req, { topics: ['clinical'], event: 'certificate.saved', data: row,
-    action: 'certificate.update', entity: 'certificates', entityId: id, detail: patch });
+  const row = certRow(id);
+  const keys = ['kind', 'from_date', 'to_date', 'body', 'status'].filter((k) => String(c[k] ?? '') !== String(patch[k] ?? ''));
+  emit(req, { topics: ['clinical', `patient:${c.patient_id}`], event: 'certificate.saved', data: row,
+    action: status === 'issued' ? 'certificate.issue' : 'certificate.update', entity: 'certificates', entityId: id,
+    detail: { cert_no: c.cert_no, before: Object.fromEntries(keys.map((k) => [k, clip(c[k])])), after: Object.fromEntries(keys.map((k) => [k, clip(patch[k])])) } });
   return row;
 }));
 

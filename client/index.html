@@ -61,11 +61,11 @@
           <div id="search-results" class="hidden absolute left-0 right-0 top-11 z-50 card shadow-md overflow-hidden max-h-[420px] overflow-y-auto"></div>
         </div>
 
-        <div id="quick-actions" class="hidden lg:flex items-center gap-1.5 shrink-0"></div>
+        <div id="quick-actions" class="hidden lg:flex items-center gap-1.5 min-w-0 overflow-hidden"></div>
 
         <div class="flex items-center gap-2 shrink-0">
           <span id="env-badge" class="hidden items-center gap-1 px-2.5 h-8 rounded-lg border border-warning/40 bg-warning-bg text-warning font-label-sm text-label-sm uppercase tracking-wider" title="Demonstration copy — fictional patients only">
-            <span class="material-symbols-outlined text-[15px]">science</span>Demo environment</span>
+            <span class="material-symbols-outlined text-[15px]">science</span>Demo<span class="hidden 2xl:inline">&nbsp;environment</span></span>
           <div class="hidden xl:flex items-center gap-1.5 px-2.5 h-8 rounded-lg border border-outline-variant text-on-surface-variant bg-surface-container-low">
             <span class="material-symbols-outlined text-[15px]">schedule</span>
             <span class="font-data-mono text-body-sm" id="clock">—</span>
@@ -86,9 +86,9 @@
           <div class="h-6 w-px bg-outline-variant"></div>
           <button id="user-chip" class="flex items-center gap-2 pl-1 pr-2 h-10 rounded-lg hover:bg-surface-container-low transition-colors" title="Your profile">
             <span class="w-8 h-8 rounded-full bg-primary text-white grid place-items-center font-label-lg text-[13px] shadow-sm" id="user-initials">–</span>
-            <span class="hidden lg:block text-left leading-tight">
-              <span class="block font-label-lg text-label-lg text-on-surface" id="user-name">—</span>
-              <span class="block font-label-sm text-label-sm text-on-surface-variant" id="user-role">—</span>
+            <span class="hidden lg:block text-left leading-tight min-w-0 max-w-[132px] 2xl:max-w-[220px]">
+              <span class="block truncate font-label-lg text-label-lg text-on-surface" id="user-name">—</span>
+              <span class="block truncate font-label-sm text-label-sm text-on-surface-variant" id="user-role">—</span>
             </span>
             <span class="material-symbols-outlined text-[18px] text-on-surface-variant">expand_more</span>
           </button>

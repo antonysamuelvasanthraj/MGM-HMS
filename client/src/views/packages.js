@@ -14,7 +14,7 @@ const COVER = [['bed', 'Room / bed'], ['ipd', 'Daily ward charges'], ['consultat
   ['procedure', 'Procedures / OT / surgeon'], ['emergency', 'Emergency charges'], ['pharmacy', 'Medicines & consumables'], ['other', 'Other']];
 let cache = [];
 let filter = '';
-const canEdit = () => can('admin.view') || can('insurance.write') || can('admin.write');
+const canEdit = () => can('insurance.write') || can('admin.write') || can('tariff.write');
 
 export async function mount(ctx) {
   const root = mountPage(ctx, layout());

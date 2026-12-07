@@ -115,7 +115,7 @@ export async function openSession(id, after = () => {}) {
           ${s.attendees ? `<div class="text-body-sm text-on-surface-variant mt-1">Present: ${esc(s.attendees)}</div>` : ''}</div>
         ${s.consent_given ? `<div class="rounded-lg border border-outline-variant p-3" data-recbox>
           <div class="field-label">Recording</div>
-          ${s.has_recording ? `<audio controls preload="none" class="w-full my-2" src="/api/counselling/${s.id}/audio?t=${encodeURIComponent(token())}"></audio>
+          ${s.has_recording ? `<audio controls preload="none" class="w-full my-2" src="/api/counselling/${s.id}/audio"></audio>
             <div class="text-body-sm text-on-surface-variant">${s.duration_sec ? mm(s.duration_sec) + ' · ' : ''}${fmtDateTime(s.recorded_at)} · every playback is logged</div>` : '<p class="text-body-sm text-on-surface-variant">Not recorded yet.</p>'}
           ${recordable ? `<div class="flex flex-wrap items-center gap-2 mt-2">
             ${canRecord() ? `<button class="btn-primary btn-sm" data-rec><span class="material-symbols-outlined text-[16px]">mic</span>${s.has_recording ? 'Record again' : 'Start recording'}</button>

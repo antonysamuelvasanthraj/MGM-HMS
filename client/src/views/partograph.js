@@ -59,7 +59,7 @@ function chart(c) {
       <span class="font-data-mono text-label-sm text-on-surface-variant">${esc(c.uhid)}</span>
       ${pill(c.stage)} ${c.risk === 'high' ? '<span class="pill-danger pill-dot">High risk</span>' : ''}`,
     title: c.patient_name,
-    subtitle: `G${c.gravida} P${c.para} L${c.living} A${c.abortions ?? 0} · ${c.gestation_wks} weeks · EDD ${c.edd || '—'} · ${e.length} observation(s)`,
+    subtitle: `G${esc(c.gravida)} P${esc(c.para)} L${esc(c.living)} A${esc(c.abortions ?? 0)} · ${esc(c.gestation_wks)} weeks · EDD ${esc(c.edd || '—')} · ${e.length} observation(s)`,
     actions: `<button class="btn-secondary" data-change><span class="material-symbols-outlined text-[18px]">swap_horiz</span> Change case</button>
       ${can('maternity.write') ? `<button class="btn-primary" data-add>
         <span class="material-symbols-outlined text-[18px]">add</span> Record observation</button>` : ''}`,

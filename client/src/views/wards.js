@@ -22,7 +22,7 @@ export async function mount(ctx) {
   async function load() {
     data = await api.get('/ipd/wards');
     root.querySelector('[data-list]').innerHTML = data.wards.map((w) => card({
-      title: `${w.name}`, subtitle: `${KIND[w.kind] || w.kind} · ${esc(w.floor || '')} · ${w.beds} bed(s), ${w.occupied} occupied`,
+      title: `${w.name}`, subtitle: `${esc(KIND[w.kind] || w.kind)} · ${esc(w.floor || '')} · ${w.beds} bed(s), ${w.occupied} occupied`,
       actions: edit ? `<button class="btn-secondary btn-sm" data-add-beds="${w.id}">Add beds</button><button class="btn-ghost btn-sm" data-edit-ward="${w.id}">Edit</button>` : '', pad: false,
       body: `<table class="tbl"><thead><tr><th>Bed</th><th>Class</th><th class="num">Daily charge</th><th>State</th><th></th></tr></thead><tbody>
         ${w.bed_list.map((b) => `<tr><td class="font-data-mono">${esc(b.bed_no)}</td><td class="capitalize">${esc(b.class)}</td><td class="num">${money(b.tariff)}</td><td>${pill(b.status)}</td>

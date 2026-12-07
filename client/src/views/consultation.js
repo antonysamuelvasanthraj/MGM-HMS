@@ -8,7 +8,7 @@ import { vitalsStation } from '../store.js';
  */
 import {
   page, eyebrow, card, live, mountPage, patientBanner, apiError, busy,
-  api, qs, state, can, navigate, doctorOptions,
+  api, qs, state, can, navigate, doctorOptions, doctorById,
   $, $$, esc, bind, toast, modal, drawer, confirmDialog, withDuplicateCheck, pill, priorityPill, flagPill,
   money, fmtDate, fmtDateTime, fmtTime, ago, spinner, emptyState, todayISO, services, printDocument, ageText,
 } from './_kit.js';
@@ -114,6 +114,10 @@ function wirePicker(root, load) {
 function workspace(e, templates) {
   const c = e.consultation || {};
   const isSigned = ['signed', 'amended'].includes(c.status);
+  // an out-patient visit's unsigned note belongs to the doctor who started it (or the visit's own doctor)
+  const me = state.user?.id;
+  const othersNote = e.kind === 'OP' && !!c.id && !isSigned && c.doctor_id !== me && e.doctor_id !== me && !can('admin.write');
+  const writer = othersNote ? (doctorById(c.doctor_id)?.name || 'another doctor') : '';
   const v = e.vitals;
   return page({
     wide: true,
@@ -133,7 +137,9 @@ function workspace(e, templates) {
         <div class="space-y-5">
           ${card({
             title: 'Documentation',
-            subtitle: isSigned ? 'Signed — any change is recorded as an amendment with a reason' : 'Autosaves as a draft while you type',
+            subtitle: isSigned ? 'Signed — any change is recorded as an amendment with a reason'
+              : othersNote ? `Started by ${esc(writer)} — only that doctor or the visit’s own doctor changes it. Ask the desk to move the visit to you, or amend it after it is signed.`
+              : 'Autosaves as a draft while you type',
             actions: c.status ? pill(c.status) : '',
             body: `<form data-cf class="space-y-3.5">
               <div><label class="field-label">Chief complaint</label>
@@ -256,13 +262,21 @@ function wire(root, e, templates, reload) {
     if (root.contains(form) && panel) panel.textContent = 'History could not be loaded.';
   });
 
-  // autosave draft
+  // autosave draft: when the server refuses, the line under the note says why (a typed draft must not vanish silently)
+  const notSavedWhy = (err) => {
+    const p = err?.payload || {};
+    if (p.error === 'note_belongs_to_other_doctor') return `Not saved — this note belongs to ${p.doctor || 'another doctor'}`;
+    if (p.error === 'call_blocked') return 'Not saved — the patient is not cleared for the doctor yet (fee or vitals)';
+    if (p.error === 'visit_cancelled') return 'Not saved — this visit was cancelled';
+    if (p.error === 'no_reply' || p.error === 'network_error') return 'Not saved — no reply from the server';
+    return 'Draft not saved';
+  };
   const mark = (txt) => { const n = $('[data-autosave]', root); if (n) n.textContent = txt; };
   form.addEventListener('input', () => {
     clearTimeout(draftTimer);
     if (isSigned) { mark('Use Save amendment to record changes with a reason.'); return; }
     mark('Saving draft…');
-    draftTimer = setTimeout(() => save(false).then(() => mark(`Draft saved ${fmtTime(new Date())}`)).catch(() => mark('Draft not saved')), 1400);
+    draftTimer = setTimeout(() => save(false).then(() => mark(`Draft saved ${fmtTime(new Date())}`)).catch((err) => mark(notSavedWhy(err))), 1400);
   });
 
   async function save(sign) {

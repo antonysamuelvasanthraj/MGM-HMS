@@ -117,5 +117,5 @@ function rowHTML(r) {
     <td class="num ${r.attempts > 2 ? 'text-danger font-semibold' : ''}">${r.attempts}</td>
     <td>${pill(r.status)}</td>
     <td class="text-body-sm text-danger max-w-[220px] truncate" title="${esc(r.last_error || '')}">${esc(r.last_error || '—')}</td>
-    <td class="text-right">${r.status !== 'synced' ? `<button class="btn-secondary btn-xs" data-retry="${r.id}">Retry</button>` : ''}</td>`;
+    <td class="text-right">${r.status !== 'synced' && can('admin.write') ? `<button class="btn-secondary btn-xs" data-retry="${r.id}">Retry</button>` : ''}</td>`;
 }

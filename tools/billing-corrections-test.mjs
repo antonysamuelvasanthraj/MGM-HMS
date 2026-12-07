@@ -130,7 +130,8 @@ try {
   const bed = (await api('/ipd/beds')).beds.find((b) => b.status === 'vacant');
   if (bed) {
     const p2 = await api('/patients', { name: 'Corrections IP patient', gender: 'Male', age_years: 60 });
-    const adm = await api('/ipd/admissions', { patient_id: p2.id, bed_id: bed.id, diagnosis: 'Test' });
+    const consultant = (await api('/meta')).doctors[0];
+    const adm = await api('/ipd/admissions', { patient_id: p2.id, bed_id: bed.id, consultant_id: consultant.id, diagnosis: 'Test' });
     const ipBills = (await api(`/bills?patient_id=${p2.id}`)).rows.filter((b) => b.bill_type === 'IP');
     const ip = ipBills.length ? await api(`/bills/${ipBills[0].id}`) : null;
     const daily = ip?.items.find((i) => i.admission_charge_id && Number(i.amount) > 0);

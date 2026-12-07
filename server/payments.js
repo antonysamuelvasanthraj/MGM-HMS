@@ -107,7 +107,7 @@ export function tagReceiptRows(rows) {
   return rows;
 }
 
-/** Money received against a bill. Negative amounts are refunds. */
+/** Money received against a bill. Always more than zero: money going back out is refund(), with its reason and its right. */
 export function takePayment(req, { bill_id, amount, mode, reference, remarks, transaction_id, collection_group, allow_advance = false, patient_share_authorized = false, purpose }) {
   return tx(() => {
     const bill = get('SELECT * FROM bills WHERE id=?', bill_id);
@@ -118,7 +118,7 @@ export function takePayment(req, { bill_id, amount, mode, reference, remarks, tr
     const amt = money(amount);
     if (mode === 'card') mode = 'debit_card';
     if (!MONEY.includes(mode)) fail(400, 'payment_mode_invalid', { mode });
-    if (!Number.isFinite(amt) || amt === 0) fail(400, 'amount_invalid');
+    if (!Number.isFinite(amt) || !(amt > 0)) fail(400, 'amount_invalid');
     openBooksGuard();
     if (amt > 0 && amt > money(bill.balance) + 0.005 && !allow_advance) fail(400, 'amount_exceeds_balance', { balance: bill.balance });
     const policy = collectionPolicy(bill);
@@ -165,7 +165,7 @@ export function addSettlement(req, { bill_id, mode, amount, payer_name, referenc
     if (!byApprovedCase && !pharmacyDue && !can(req.user, 'payment.authorize') && !(mode === 'free' && can(req.user, 'payment.approve_free')))
       fail(403, mode === 'due' && bill.bill_type === 'PHARM' ? 'pharmacy_due_needs_approval' : 'forbidden', { need: 'payment.authorize' });
     if (['free', 'due', 'trust'].includes(mode) && !String(reason || '').trim()) fail(400, 'reason_required', { mode });
-    if (!byApprovedCase && mode === 'free' && setting('free_visit_requires_approval') === '1' && !can(req.user, 'admin.view')
+    if (!byApprovedCase && mode === 'free' && setting('free_visit_requires_approval') === '1'
         && !can(req.user, 'payment.approve_free')) fail(403, 'free_treatment_needs_approval');
     const id = insert('bill_settlements', {
       settlement_no: nextNo('settlement'), bill_id, patient_id: bill.patient_id, mode, amount: amt,

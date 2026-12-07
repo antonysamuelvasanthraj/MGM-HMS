@@ -27,6 +27,8 @@ try {
 const base = `http://localhost:${port}/api`;
 let token;
 let assertions=0;
+// today's date on the wall clock: bookings and schedules in the past are refused
+const localToday=(()=>{const d=new Date(),p=n=>String(n).padStart(2,'0');return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate());})();
 async function call(path,body,method=body===undefined?'GET':'POST',status=200){
  const res=await fetch(base+path,{method,headers:{'Content-Type':'application/json',...(token?{'X-Session':token}:{})},body:body===undefined?undefined:JSON.stringify(body)});
  const value=await res.json();assert.equal(res.status,status,`${method} ${path}: ${JSON.stringify(value)}`);assertions++;return value;
@@ -48,7 +50,7 @@ const p=await call('/patients',{name:'QA Workflow Patient '+Date.now(),gender:'F
  assert.equal(again.error,'possible_duplicate');assert.ok(again.matches.some(m=>m.id===p.id),'the existing UHID is offered');}
 assert.equal((await call(`/patients/${p.id}/billing-context`)).care_type,'NONE');
 assert.equal((await call(`/patients/${p.id}/billing-context`)).payer_type,'self');
-const appt=await call('/appointments',{patient_id:p.id,doctor_id:doctor.id,slot_start:'2026-09-23 15:00:00'});
+const appt=await call('/appointments',{patient_id:p.id,doctor_id:doctor.id,slot_start:localToday+' 15:00:00'});
 assert.equal((await call('/appointments/'+appt.id)).patient_id,p.id);
 const reg=await call('/encounters',{patient_id:p.id,doctor_id:doctor.id,appointment_id:appt.id});const eid=reg.encounter.id;
 // a visit the doctor has not seen yet is not a prescription for a Schedule H medicine
@@ -72,7 +74,9 @@ const labService=meta.services.find(s=>s.category==='lab');
 const order=await call('/orders',{encounter_id:eid,confirm_duplicate:true,items:[{service_id:labService.id}]});const oid=order.orders[0].id;
 await call('/payments',{bill_id:order.bill.id,amount:order.bill.total,mode:'cash'});
 await call(`/lab/orders/${oid}/collect`,{});
-await call(`/lab/orders/${oid}/results`,{results:[{name:'QA observation',value:'Normal'}]});
+// a report with a blank value is not released by accident: it is refused until the desk says so
+await call(`/lab/orders/${oid}/results`,{results:[{name:'QA observation',value:'Normal'}]},'POST',409);
+await call(`/lab/orders/${oid}/results`,{results:[{name:'QA observation',value:'Normal'}],release_incomplete:true});
 await call(`/lab/orders/${oid}/verify`,{});
 assert.equal((await call(`/lab/report/${oid}`)).status,'verified');
 const beds=await call('/ipd/beds');const bed=beds.beds.find(b=>b.status==='vacant');
@@ -96,7 +100,11 @@ await call(`/bills/${ch.bill.id}/settle`,{request_key:'qa-ipdep-'+Date.now()+'-a
 assert.equal((await call(`/bills/${ch.bill.id}`)).balance,-500);
 await call('/refunds',{bill_id:ch.bill.id,amount:500,mode:'cash',excess:true});
 assert.equal((await call(`/bills/${ch.bill.id}`)).balance,0);
+await call('/ipd/nursing/notes',{admission_id:admission.id,body:'QA nursing note'});
+const mar=await call('/ipd/nursing/mar',{admission_id:admission.id,drug:'QA medicine',dose:'test',due_at:localToday+' 16:00:00'});
+await call('/ipd/nursing/mar/'+mar.id,{status:'given'});
 await call(`/ipd/admissions/${admission.id}/discharge`,{discharge_summary:'QA discharge'});
+await call('/ipd/nursing/mar',{admission_id:admission.id,drug:'QA medicine',dose:'late',due_at:localToday+' 18:00:00'},'POST',409);
 assert.equal((await call('/ipd/beds')).beds.find(b=>b.id===bed.id).status,'cleaning');
 const mc=await call('/ipd/maternity',{patient_id:p.id,gravida:1,para:0,gestation_wks:38});
 await call(`/ipd/maternity/${mc.id}`,{stage:'active_labour'},'PATCH');
@@ -135,9 +143,6 @@ await call('/imaging/orders/'+imaging.orders[0].id+'/report',{findings:'QA findi
 token=adminBeforeImaging;
 const ot=await call('/ipd/ot',{patient_id:p.id,theatre:'OT 1',procedure:'QA procedure',surgeon_id:doctor.id,scheduled_at:'2026-09-23 16:00:00'});
 await call('/ipd/ot/'+ot.id,{consent:1,checklist:{consent:true,site_marked:true,fasting:true,allergy:true,implants:true,blood:true,antibiotic:true,count:true},status:'completed'},'PATCH');
-await call('/ipd/nursing/notes',{admission_id:admission.id,body:'QA nursing note'});
-const mar=await call('/ipd/nursing/mar',{admission_id:admission.id,drug:'QA medicine',dose:'test',due_at:'2026-09-23 16:00:00'});
-await call('/ipd/nursing/mar/'+mar.id,{status:'given'});
 const supplier=await call('/pharmacy/suppliers',{name:'QA supplier',code:'QA-'+Date.now()});
 await call('/pharmacy/purchases',{supplier_id:supplier.id,invoice_no:'QA-INV',invoice_date:'2026-09-23',items:[{medicine_id:batch.medicine_id,batch_no:'QA-BATCH',expiry:'2028-12-31',qty:5,rate:10,mrp:12}]});
 await call('/pharmacy/dispense',{patient_id:p.id,items:[{medicine_id:batch.medicine_id,qty:-1}],mode:'cash'},'POST',400);
@@ -146,7 +151,9 @@ await call('/finance/expenses/'+expense.id,{status:'approved'},'PATCH');
 await call('/finance/expenses/'+expense.id,{status:'paid'},'PATCH');
 await call('/finance/expenses/'+expense.id,{status:'paid'},'PATCH',409);
 const claim=await call('/insurance/claims',{patient_id:p.id,tpa:'QA insurer',policy_no:'QA-123',estimate:1000});
-await call('/insurance/claims/'+claim.id,{status:'approved'},'PATCH');
+// a case moves only through the stages the insurance desk shows
+await call('/insurance/claims/'+claim.id,{status:'approved'},'PATCH',400);
+await call('/insurance/claims/'+claim.id,{status:'preauth_approved'},'PATCH');
 await call('/certificates',{patient_id:p.id,kind:'fitness',body:'QA certificate',status:'draft'});
 await call('/quality',{title:'QA incident',area:'Reception',detail:'Test record'});
 const counter=await call('/counters/sessions',{counter_id:meta.counters[0].id,opening_cash:100});
@@ -305,10 +312,13 @@ const closedTr=await call('/pharmacy/transfers/'+tr.id+'/close',{reason:'5 damag
 const bed2=(await call('/ipd/beds')).beds.find(b=>b.status==='vacant');
 const adm2=await call('/ipd/admissions',{patient_id:p2.id,bed_id:bed2.id,consultant_id:doctor.id,diagnosis:'QA IP'});
 // a payer category opens a case on the Insurance & Payer desk and the IP bill follows it
-await call('/ipd/admissions/'+adm2.id,{financial_category:'corporate'},'PATCH');
+// the category of a stay changes only through the guarded payer change (payer + reason); the plain edit refuses it
+await call('/ipd/admissions/'+adm2.id,{financial_category:'corporate'},'PATCH',400);
+const qaCorp=await call('/payers',{code:'QA-CORP-'+Date.now(),name:'QA corporate '+Date.now(),payer_type:'corporate'});
+await call('/ipd/admissions/'+adm2.id+'/payer',{financial_category:'corporate',payer_id:qaCorp.id,reason:'Company letter received'},'PATCH');
 {const cs=(await call('/insurance/claims?payer_type=corporate')).rows.find(c=>c.admission_id===adm2.id);assert.ok(cs,'corporate admission has a payer case');assert.equal(cs.claim_type,'corporate');
  const ipb=(await call('/bills?patient_id='+p2.id)).rows.find(b=>b.bill_type==='IP');assert.equal(ipb.payer_type,'corporate');assert.equal(ipb.claim_status,'preauth_pending');
- await call('/ipd/admissions/'+adm2.id,{financial_category:'self'},'PATCH');}
+ await call('/ipd/admissions/'+adm2.id+'/payer',{financial_category:'self',reason:'Company cover withdrawn',reverse_payer_entries:true},'PATCH');}
 {const pb=(await call('/bills?limit=500')).rows.filter(b=>['insurance','aarogyasri','corporate','trust'].includes(b.payer_type)&&b.status!=='cancelled');
  assert.ok(pb.length,'payer bills exist in the workflow');assert.ok(pb.every(b=>b.claim_id&&b.claim_status),'every payer bill sits on a payer case');}
 const ind=await call('/pharmacy/indents',{admission_id:adm2.id,lines:[{medicine_id:med.id,qty:4}]});
@@ -411,7 +421,9 @@ await as('admin');
 
 /* ---------------- free visit: saved first, approved later */
 await as('reception');
-const fr=await call('/encounters',{patient_id:p.id,doctor_id:doctor.id,payment_status:'free',free_reason:'Hospital staff or dependant'});
+// a second visit to the same doctor on the same day is asked about first, then opened when the desk confirms
+{const twice=await call('/encounters',{patient_id:p.id,doctor_id:doctor.id,payment_status:'free',free_reason:'Hospital staff or dependant'},'POST',409);assert.equal(twice.error,'visit_already_open_today');}
+const fr=await call('/encounters',{patient_id:p.id,doctor_id:doctor.id,payment_status:'free',free_reason:'Hospital staff or dependant',confirm_repeat:true});
 // reception holds payment.approve_free: a free visit is approved when it is registered, not queued
 assert.equal(!!fr.approval_pending,false,'reception approves free visits itself');assert.equal(fr.encounter.payment_status,'free');
 await call('/desk/day?desk=reception');await call('/desk/day?desk=pharmacy',undefined,'GET',403);
@@ -628,7 +640,7 @@ const hiParam=await call('/lab/params',{service_id:labService.id,name:'QA Upper-
 const rangeOrder=await call('/orders',{encounter_id:eid,confirm_duplicate:true,items:[{service_id:labService.id}]});
 await call('/payments',{bill_id:rangeOrder.bill.id,amount:rangeOrder.bill.total,mode:'cash'});
 const rangeId=rangeOrder.orders[0].id;await call('/lab/orders/'+rangeId+'/collect',{});
-await call('/lab/orders/'+rangeId+'/results',{results:[{param_id:lowParam.id,value:'8'},{param_id:hiParam.id,value:'12'}]});
+await call('/lab/orders/'+rangeId+'/results',{results:[{param_id:lowParam.id,value:'8'},{param_id:hiParam.id,value:'12'}],release_incomplete:true});
 const rangeResults=(await call('/lab/orders/'+rangeId)).results;assert.equal(rangeResults[0].flag,'low');assert.equal(rangeResults[1].flag,'high');
 const teamPeople=await call('/staff-work/people');const taskPharmacist=teamPeople.rows.find(u=>u.role==='pharmacy');assert.ok(taskPharmacist);
 const chatMessage=await call('/staff-work/chat',{body:'QA retained original'});

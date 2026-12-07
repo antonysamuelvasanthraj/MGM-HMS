@@ -37,6 +37,11 @@ anyone (or anything) editing the code.
   triggers in `migrations-upgrade.js` keep them current. Money status is always read from the bill.
 - **Outsourced work never adds a patient charge.** Centre bills post through `postOutsourceInvoice()`;
   outside reports are accepted by version and always shown as the centre's report.
+- **A lab part result is not a report.** `orders.status = 'reported'` means some values are typed and nothing is released;
+  only `verified` / `completed` are read outside the lab (doctor, ward, portal, prints). A released report changes only by
+  amendment: `lab.verify`, a reason, the earlier version kept.
+- **Desk limits are settings, not code:** `discount_limit_pct` (above it a bill discount goes to Approvals),
+  `stock_gain_limit`, `second_person_above`, `session_max_hours`, `password_min_length`. Passwords pass `server/password-policy.js`.
 - **MRI is not offered** — no active MRI service, rate or reactivation.
 - **Counselling transcription is local.** whisper.cpp lives in `whisper/` (or `WHISPER_DIR`):
   `bin/Release/whisper-cli.exe` + `models/ggml-small.bin`. Audio stays in `data/counselling`, never static.

@@ -176,6 +176,11 @@ export function openReport(orderId, after) {
         const post = async (status, btn) => {
           const body = Object.fromEntries(new FormData(root.querySelector('[data-rf]')));
           if (amending && !String(body.reason || '').trim()) { toast('Enter the amendment reason', 'warning'); return; }
+          // a signed report with nothing written would go to the patient as a blank page
+          if (status === 'final' && !String(body.findings || '').trim() && !String(body.impression || '').trim()) {
+            toast('Write the findings or the impression before saving the report', 'warning');
+            root.querySelector('[name="findings"]')?.focus(); return;
+          }
           busy(btn, true, 'Saving');
           try {
             await api.post(`/imaging/orders/${orderId}/report`, { ...body, status });

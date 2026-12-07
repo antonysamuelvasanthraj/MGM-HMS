@@ -29,7 +29,10 @@ export async function createBackup(c) {
   const dbFile=path.join(c.dataDir,'surelyhms.db');
   if (!fs.existsSync(dbFile)) throw new Error('Database missing; backup not created');
   fs.mkdirSync(c.backupDir,{recursive:true});
-  const name='hms-'+new Date().toISOString().replace(/[:.]/g,'-')+'-'+crypto.randomBytes(3).toString('hex');
+  // the folder is named by the hospital's own clock: a backup made just after midnight carries that day's date
+  const now=new Date(),two=(n,len=2)=>String(n).padStart(len,'0');
+  const stamp=`${now.getFullYear()}-${two(now.getMonth()+1)}-${two(now.getDate())}T${two(now.getHours())}-${two(now.getMinutes())}-${two(now.getSeconds())}-${two(now.getMilliseconds(),3)}`;
+  const name='hms-'+stamp+'-'+crypto.randomBytes(3).toString('hex');
   const pending=path.join(c.backupDir,name+'.partial'),destination=path.join(c.backupDir,name);
   fs.mkdirSync(pending);
   const source=new DatabaseSync(dbFile,{readOnly:true});

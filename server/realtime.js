@@ -13,13 +13,14 @@ import { can } from './auth.js';
 
 const clients = new Set();
 let wss = null;
+const GUEST_TOPICS = ['system', 'display', 'queue'];
 
 export function attachRealtime(server, sessionForToken) {
   wss = new WebSocketServer({ server, path: '/ws' });
 
   wss.on('connection', (ws, req) => {
     const url = new URL(req.url, 'http://x');
-    const token = url.searchParams.get('t');
+    const token = url.searchParams.get('t') || (req.headers.cookie || '').match(/surely_session=([^;]+)/)?.[1];
     const session = token ? sessionForToken(token) : null;
 
     const client = {
@@ -37,10 +38,11 @@ export function attachRealtime(server, sessionForToken) {
 
     ws.on('message', (raw) => {
       let m; try { m = JSON.parse(raw); } catch { return; }
-      if (m.type === 'sub')   (m.topics || []).forEach((t) => client.topics.add(t));
+      // a socket with no sign-in is the waiting-room display: it hears the queue and nothing else
+      if (m.type === 'sub')   (Array.isArray(m.topics) ? m.topics : []).slice(0, 200).forEach((t) => { if (typeof t === 'string' && t.length <= 80 && (client.user || GUEST_TOPICS.includes(t))) client.topics.add(t); });
       if (m.type === 'unsub') (m.topics || []).forEach((t) => client.topics.delete(t));
       if (m.type === 'ping')  send(ws, { type: 'pong', t: Date.now() });
-      if (m.type === 'presence') { client.view = m.view; broadcastPresence(); }
+      if (m.type === 'presence' && client.user) { client.view = String(m.view ?? '').slice(0, 80); broadcastPresence(); }
     });
 
     ws.on('close', () => { clients.delete(ws); broadcastPresence(); });
@@ -88,6 +90,7 @@ export function publish(topics, event, data) {
       if(event==='emergency.created'&&can(c.user,'emergency.view'))payload={...payload,triage:data?.triage,complaint:data?.complaint,bay:data?.bay};
     }
     if(event==='presence'&&!c.user)payload={count:data?.count};
+    else if(!c.user&&!['tick','notify'].includes(event))payload={};      // a guest is told that something changed, never which record
     ws.send(JSON.stringify({type:'event',topics:list,event,data:payload,at:Date.now()}));
   }
 }

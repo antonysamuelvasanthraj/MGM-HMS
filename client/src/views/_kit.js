@@ -58,6 +58,38 @@ export async function withDuplicateCheck(send) {
   }
 }
 
+/**
+ * Some saves are asked about first: the server answers with a code, the person reads what it found and says yes or
+ * no, and on yes the same request goes again carrying the flag for that question.
+ *   const r = await withConfirm((flags) => api.post('/outsource/payments', { ...body, ...flags }));
+ * Resolves null when the person says no (nothing was saved). Any other refusal is thrown as usual.
+ */
+const rupees = (n) => `₹${Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const CONFIRMS = {
+  cash_short: { flag: 'confirm_cash_short', when: (p) => !!p.may_confirm, title: 'More than the cash in hand', confirmLabel: 'Pay anyway', tone: 'danger',
+    message: (p) => `The books show <b>${rupees(p.cash_in_hand)}</b> cash in hand and this pays out <b>${rupees(p.amount)}</b>. Paying it puts the cash book in minus until the missing cash is entered. Pay it anyway?` },
+  cost_above_agreed_rate: { flag: 'confirm_cost_above_rate', title: 'Billed above the agreed rate', confirmLabel: 'Save the bill as typed',
+    message: (p) => `${(p.orders || []).length} test(s) on this bill cost more than the rate agreed with the centre:<ul class="list-disc pl-5 mt-2 text-body-md text-on-surface">${(p.orders || []).slice(0, 8).map((o) => `<li><b>${esc(o.test || '')}</b> — agreed ${rupees(o.agreed)}, billed ${rupees(o.billed)}</li>`).join('')}</ul><p class="mt-2">Save the bill as typed? Choose Cancel to correct the amounts.</p>` },
+  approved_exceeds_estimate: { flag: 'confirm_over_estimate', title: 'Approved amount is above the estimate', confirmLabel: 'Save as typed',
+    message: (p) => `The approved amount <b>${rupees(p.approved)}</b> is more than the estimate <b>${rupees(p.estimate)}</b>. Save it as typed? Choose Cancel to correct it.` },
+  visit_already_open_today: { flag: 'confirm_repeat', title: 'Already has a visit today', confirmLabel: 'Open another visit',
+    message: (p) => `This patient already has an open visit today with <b>${esc(p.doctor || 'this doctor')}</b> — visit ${esc(p.encounter_no || '')}${p.token_no ? `, token ${esc(String(p.token_no))}` : ''}. A second visit raises a second consultation fee. Open another visit anyway?` },
+};
+export async function withConfirm(send, extra = {}) {
+  const asks = { ...CONFIRMS, ...extra };
+  let flags = {};
+  for (;;) {
+    try { return await send(flags); }
+    catch (err) {
+      const p = err?.payload || {}, ask = asks[p.error];
+      if (!ask || flags[ask.flag] || (ask.when && !ask.when(p))) throw err;
+      const ok = await confirmDialog({ title: ask.title, message: ask.message(p), confirmLabel: ask.confirmLabel || 'Continue', tone: ask.tone || 'primary' });
+      if (!ok) return null;
+      flags = { ...flags, [ask.flag]: true };
+    }
+  }
+}
+
 export const eyebrow = (text, icon = 'apartment') =>
   `<span class="inline-flex items-center gap-1 font-label-sm text-label-sm uppercase tracking-widest
      text-primary bg-primary-fixed px-2 py-0.5 rounded">
@@ -314,7 +346,7 @@ export async function showPendingDues(patient) {
   if (!rows.length) return;
   const total = rows.reduce((t, b) => t + (b.patient_due ?? b.balance), 0);
   modal({
-    title: `Pending bills — ${esc(patient.name)}`, subtitle: `${rows.length} open bill${rows.length > 1 ? 's' : ''} · ₹${Math.round(total).toLocaleString('en-IN')} due`, size: 'md', stack: true,
+    title: `Pending bills — ${patient.name}`, subtitle: `${rows.length} open bill${rows.length > 1 ? 's' : ''} · ₹${Math.round(total).toLocaleString('en-IN')} due`, size: 'md', stack: true,
     body: `<table class="tbl"><thead><tr><th>Bill</th><th>Date</th><th>Type</th><th class="num">Due</th><th></th></tr></thead><tbody>${rows.map((b) => `<tr><td class="font-data-mono">${esc(b.bill_no)}</td><td>${esc(b.bill_date || '')}</td><td>${esc(b.bill_type)}</td><td class="num font-semibold text-danger">₹${Math.round(b.patient_due ?? b.balance).toLocaleString('en-IN')}</td>
         <td class="text-right whitespace-nowrap">${can('payment.collect') && (b.bill_type !== 'PHARM' || can('pharmacy.dispense')) ? `<button class="btn-primary btn-xs" data-pd-collect="${b.id}">Collect</button> ` : ''}<a class="btn-secondary btn-xs" href="/bill/${b.id}" data-close>Bill details</a></td></tr>`).join('')}</tbody></table>
       ${stay.length ? `<p class="text-body-sm mt-2"><b>Admitted now:</b> stay bill ${stay.map((b) => `${esc(b.bill_no)} is ₹${Math.round(b.patient_due ?? b.balance).toLocaleString('en-IN')} so far`).join(', ')} — settled at discharge (IP bill &amp; discharge), not listed above.</p>` : ''}
@@ -431,7 +463,12 @@ export function live({ topics = [], events = [], load, interval = 0 }) {
     // a background refresh rebuilds the screen: keep the reader exactly where they were
     const keep = context?.first || typeof window === 'undefined' || typeof document === 'undefined' || !document.querySelectorAll ? null : [window.scrollX, window.scrollY, ...[...document.querySelectorAll('#view, #view-area, main, [data-panel], .overflow-auto')].map((el) => [el, el.scrollTop, el.scrollLeft])];
     try { await loadMeta(); if (!disposed) await load(context); }
-    catch (e) { if (!disposed) apiError(e, 'Could not refresh this screen'); }
+    catch (e) {
+      if (disposed) { /* the screen was left while it loaded */ }
+      // refused, or the record is not there: the screen says so and stops asking, instead of sitting half-drawn on its loader
+      else if (context?.first && pageStop(e)) stop();
+      else apiError(e, 'Could not refresh this screen');
+    }
     finally {
       if (keep) { const [x, y, ...els] = keep, back = () => { window.scrollTo(x, y); for (const [el, top, left] of els) if (el.isConnected && (el.scrollTop !== top || el.scrollLeft !== left)) { el.scrollTop = top; el.scrollLeft = left; } }; back(); requestAnimationFrame(() => { back(); requestAnimationFrame(back); }); }
       loading = false;
@@ -458,10 +495,31 @@ export function live({ topics = [], events = [], load, interval = 0 }) {
     if (document.visibilityState !== 'hidden') refresh({ live: true, tick: true });
   }, Math.min(interval || 30000, 30000));
   unsubs.push(() => clearInterval(t));
+  const stop = () => { disposed = true; reload.cancel(); unsubs.forEach((u) => { try { u(); } catch {} }); };
   const ready = refresh({ first: true });
-  const dispose = () => { disposed = true; reload.cancel(); unsubs.forEach((u) => { try { u(); } catch {} }); };
+  const dispose = stop;
   dispose.ready = ready;
   return dispose;
+}
+
+/**
+ * The first load of a screen was refused (403) or its record does not exist (404):
+ * the whole screen is replaced by a plain message. Returns false for any other failure.
+ */
+function pageStop(e) {
+  const host = typeof document !== 'undefined' ? document.querySelector('#view') : null;
+  if (!host || (e?.status !== 403 && e?.status !== 404)) return false;
+  const denied = e.status === 403, need = e?.payload?.need;
+  const what = denied
+    ? `Your login does not have the right to open this screen${need ? ` (it needs: ${need})` : ''}. Ask the administrator if you should have it.`
+    : `${{ encounter_not_found: 'Visit not found', admission_not_found: 'Admission not found' }[e?.payload?.error] || plainError(e?.payload?.error) || 'This record was not found'}. It may have been removed, or the number in the address is wrong.`;
+  host.removeAttribute('aria-busy');
+  host.innerHTML = `<div class="p-4 sm:p-6"><div class="card p-6 max-w-xl" data-page-stop="${denied ? 'restricted' : 'not-found'}">
+    <h2 class="text-headline-md">${denied ? 'Access restricted' : 'Not found'}</h2>
+    <p class="mt-2 text-on-surface-variant">${esc(what)}</p>
+    <div class="mt-4 flex flex-wrap gap-2"><button class="btn-secondary" data-page-back>Go back</button><a href="/dashboard" class="btn-primary">Go to my dashboard</a></div></div></div>`;
+  host.querySelector('[data-page-back]').onclick = () => history.back();
+  return true;
 }
 
 /** Read the current view's query string as an object. */
@@ -478,15 +536,28 @@ export function mountPage(ctx, html) {
 /** Numeric input value or fallback. */
 export const val = (root, sel, d = '') => root.querySelector(sel)?.value ?? d;
 
+/**
+ * Buttons made busy and not yet released, newest last. A handler usually writes busy(ev.currentTarget, false) after
+ * its request — but an event's currentTarget is gone once the handler has awaited, so the release arrives with no
+ * button. It then frees the button most recently made busy, so a refused save never leaves Save spinning.
+ */
+const busyButtons = [];
 export function busy(btn, on = true, label) {
+  if (!btn && !on) {
+    while (busyButtons.length) { const last = busyButtons.pop(); if (last.isConnected && last.disabled) { btn = last; break; } }
+  }
   if (!btn) return;
   if (on) {
-    btn.dataset.label = btn.innerHTML;
+    if (!btn.querySelector('.animate-spin')) btn.dataset.label = btn.innerHTML;   // never remember the spinner as the label
     btn.disabled = true;
     btn.innerHTML = `<span class="material-symbols-outlined animate-spin text-[16px]">progress_activity</span>${label ? ` ${esc(label)}` : ''}`;
+    busyButtons.push(btn);
+    if (busyButtons.length > 20) busyButtons.shift();
   } else {
     btn.disabled = false;
     if (btn.dataset.label) btn.innerHTML = btn.dataset.label;
+    const i = busyButtons.lastIndexOf(btn);
+    if (i >= 0) busyButtons.splice(i, 1);
   }
 }
 
@@ -574,9 +645,131 @@ export function apiError(e, fallback = 'Could not complete that') {
     reception_lab_billing_disabled: 'Reception billing of tests is switched off — Settings → Department workflow → Laboratory',
     referred_by_required: 'Choose the prescribing doctor or type the outside doctor',
     lab_or_imaging_only: 'Only lab and imaging tests can be billed here',
+    // money and bills
+    rate_below_tariff: 'The rate is below the tariff — keep the tariff and give a discount with a reason',
+    discount_above_limit: 'That discount is above what this desk may give',
+    discount_no_longer_fits: 'The bill has changed since this discount was asked for',
+    request_already_waiting: 'Another request for this bill is already waiting for approval',
+    request_kind_invalid: 'That kind of request is not known',
+    payer_set_by_visit: 'Who pays is set on the visit — use Change payer',
+    payer_change_use_change_payer: 'Who pays is changed with Change payer on the visit, not here',
+    discount_reason_required: 'A discount needs a reason',
+    discount_exceeds_eligible_charges: 'The discount is more than the charges that can be discounted',
+    discount_exceeds_balance: 'The discount is more than what is still unpaid',
+    quantity_too_large: 'That quantity is too large — check the number',
+    whole_units_only: 'Quantities are whole units (a tablet, a vial, a strip sold as one)',
+    stock_gain_needs_incharge: 'Adding this much stock is for the store in-charge',
+    invoice_total_mismatch: 'The invoice total does not match the lines',
+    invoice_date_invalid: 'The invoice date is not a real date, or is in the future',
+    selling_price_above_mrp: 'The selling price cannot be above the MRP',
+    gst_rate_invalid: 'Choose a GST rate of 0, 5, 12, 18 or 28 %',
+    purchase_values_too_large: 'A quantity or rate on this receipt is too large — check the line',
+    cash_short: 'That is more than the cash in hand',
+    second_person_needed: 'Another person must approve this — not the one who entered it',
+    adjustment_above_limit: 'An adjustment this large is posted by the owner or administrator',
+    journal_above_limit: 'A journal this large is posted by the owner or administrator',
+    period_closed: 'That day is closed in the books',
+    cash_count_required: 'Count the cash in the drawer and type the amount before closing the day',
+    cash_count_invalid: 'The counted cash must be zero or more',
+    close_date_invalid: 'Choose a real date, today or earlier, for the day close',
+    journal_date_invalid: 'The journal date is not a real date, or is in the future',
+    expense_date_invalid: 'The expense date is not a real date, or is in the future',
+    expense_not_paid: 'Only a paid expense can be reversed',
+    payment_date_invalid: 'The payment date is not a real date, or is in the future',
+    cost_above_agreed_rate: 'The centre has billed above the agreed rate',
+    // reception and visits
+    visit_already_open_today: 'This patient already has an open visit with this doctor today',
+    report_not_released: 'This lab report has not been released yet',
+    stage_move_not_allowed: 'The visit cannot move to that step from where it is',
+    visit_cancelled: 'This visit was cancelled',
+    op_visit_only: 'That applies to out-patient visits only',
+    doctor_change_fee_differs: "The new doctor's fee is different — cancel this visit and open a new one",
+    vitals_out_of_range: 'A vital sign is outside what is possible — check the numbers',
+    vitals_required: 'Enter at least one vital sign',
+    name_required: 'Enter the name',
+    name_invalid: 'The name must have letters in it',
+    name_too_long: 'The name is too long',
+    gender_required: 'Choose the gender',
+    gender_invalid: 'Choose Male, Female or Other',
+    dob_invalid: 'The date of birth is not a real date, or is in the future',
+    age_required: 'Enter the age or the date of birth',
+    blood_group_invalid: 'Choose a blood group from the list',
+    aadhaar_last4_invalid: 'Enter the last 4 digits of the Aadhaar number',
+    payer_type_invalid: 'Choose who pays from the list',
+    substance_required: 'Type what the patient is allergic to',
+    severity_invalid: 'Choose the severity from the list',
+    problem_required: 'Type the problem',
+    slot_taken: 'That time is already booked for this doctor',
+    // wards and emergency
+    consultant_required: 'Choose the admitting consultant',
+    consultant_invalid: 'Choose a doctor as the consultant',
+    bed_unavailable: 'That bed is not free',
+    admission_status_move_not_allowed: 'The stay cannot move to that status from where it is',
+    triage_invalid: 'Choose a triage level from P1 to P5',
+    close_case_through_close: 'Close the case with Close case, so the outcome is recorded',
+    // doctors
+    note_belongs_to_other_doctor: "This is another doctor's note",
+    prescription_belongs_to_other_doctor: "This is another doctor's prescription",
+    note_status_invalid: 'A note is saved as a draft or signed',
+    follow_up_date_invalid: 'The follow-up date is not a real date',
+    drug_required: 'Every prescription line needs a medicine name',
+    duration_invalid: 'Days must be a whole number from 1 to 365',
+    qty_invalid: 'The quantity must be zero or more',
+    too_many_lines: 'Too many lines — split it into two',
+    medicine_not_found: 'A medicine on this prescription is no longer in the list',
+    template_not_yours: 'Only its owner (or the administrator) changes this template',
+    template_name_required: 'Give the template a name',
+    template_text_required: 'The template has no text',
+    certificate_kind_invalid: 'Choose the certificate type from the list',
+    certificate_date_invalid: 'A certificate date is not a real date',
+    certificate_dates_reversed: 'The "from" date is after the "to" date',
+    certificate_text_required: 'The certificate has no text',
+    certificate_cancelled: 'This certificate was cancelled',
+    issued_certificate_locked: 'An issued certificate cannot be edited — cancel it and issue a corrected one',
+    issue_the_corrected_certificate: 'The corrected certificate must be issued, not saved as a draft',
+    certificate_belongs_to_other_doctor: 'Only the doctor who wrote this certificate (or the administrator) changes it',
+    // lab and scans
+    result_not_a_number: 'A number is expected in these results',
+    results_incomplete: 'Some values are still blank',
+    report_text_required: 'Write the findings or the impression before signing',
+    released_order_locked: 'The report is released — a released test is corrected by amending it, not changed here',
+    order_cancelled: 'This test was cancelled',
+    order_status_invalid: 'That step is not available for this test',
+    order_not_schedulable: 'This test is already past scheduling',
+    schedule_time_invalid: 'The date and time are not valid',
+    use_report_workflow: 'Enter the result in the lab or scan screen — that is what releases the report',
+    received_time_invalid: 'The time the centre signed is not valid (not before dispatch, not in the future)',
+    expected_time_invalid: 'The expected date and time are not valid',
+    appointment_time_invalid: 'The appointment date and time are not valid',
+    // insurance
+    claim_status_invalid: 'Choose the case status from the list',
+    claim_type_invalid: 'Choose cashless or reimbursement',
+    estimate_invalid: 'The estimate must be zero or more',
+    approved_invalid: 'The approved amount must be zero or more',
+    open_case_exists: 'A case is already open for this patient, visit and payer',
+    approved_exceeds_estimate: 'The approved amount is above the estimate',
+    // sign-in and users
+    username_invalid: 'A user name has 3–40 letters, digits, dot, dash or underscore — no spaces',
+    password_too_simple: 'Choose a password that is harder to guess — not the user name, a repeated character or a common word',
+    password_too_short: 'The password is too short',
+    password_too_long: 'The password is too long',
+    password_required: 'Enter a password',
+    password_unchanged: 'The new password is the same as the current one',
+    current_password_wrong: 'The current password is not right',
+    only_admin_changes_admin: 'Only the administrator changes an administrator login',
+    // answers from the database, in words
+    value_required: 'Something required is missing — check the form',
+    linked_record_not_found: 'Something chosen on this form no longer exists — reopen the form',
+    already_exists: 'That already exists',
+    value_not_allowed: 'A value on this form is not allowed',
+    date_invalid: 'A date on this form is not a real date',
+    report_date_invalid: 'Choose real dates for the report',
+    report_range_invalid: 'The "from" date is after the "to" date',
+    text_expected: 'Text is expected there',
+    counter_required: 'Choose the counter',
   };
   const key = e?.payload?.error || e?.message;
-  const detail = e?.payload?.missing ? `Missing: ${e.payload.missing.join(', ')}` : e?.payload?.reasons?.join(' · ') || e?.payload?.balance !== undefined
+  const detail = Array.isArray(e?.payload?.missing) ? `Missing: ${e.payload.missing.join(', ')}` : e?.payload?.reasons?.join(' · ') || e?.payload?.balance !== undefined
     ? (e.payload.reasons ? e.payload.reasons.join(' · ') : `Balance ₹${e.payload.balance}`)
     : (e?.payload?.fields ? e.payload.fields.join(', ') : '');
   const need = e?.payload?.need ? `Needs permission: ${e.payload.need}` : '';

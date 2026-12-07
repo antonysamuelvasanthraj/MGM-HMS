@@ -16,7 +16,7 @@
 import { Router } from 'express';
 import crypto from 'node:crypto';
 import { requirePerm } from '../auth.js';
-import { h, fail, all, get, insert, update, setting, emit } from '../lib.js';
+import { h, fail, all, get, insert, update, setting, emit, nowIso } from '../lib.js';
 import { buildLabReport } from './diagnostics.js';
 
 export const reportShare = Router();
@@ -78,14 +78,16 @@ reportShare.get('/public/report/:token', h((req, res) => {
   if (!released.length) return { state: 'not_ready', message: 'This report has not been released yet. Please ask the laboratory.' };
   const expires = expiryOf(released);
   if (expires && expires < new Date()) fail(410, 'expired', { expired_on: iso(expires) });
-  update('report_shares', share.id, { opens: share.opens + 1, last_opened: new Date().toISOString().slice(0, 19).replace('T', ' ') });
+  update('report_shares', share.id, { opens: share.opens + 1, last_opened: nowIso() });
   const reports = released.map((o) => buildLabReport(o.id)).map((r) => {
     // a public page needs the report and nothing else: no staff names beyond the signatory, no internal ids
     const { settings, results, result_guidance, patient_name, uhid, age_years, gender, service_name, lab_section, sample_type, completed_at, verified_at,
-      verified_by_name, verified_by_qual, verified_by_reg, test_comment, test_comment_title, test_description, lab_remarks, order_no, referred_by_name } = r;
+      verified_by_name, verified_by_qual, verified_by_reg, test_comment, test_comment_title, test_description, lab_remarks, order_no, referred_by_name,
+      lab_version_no, lab_amend_reason, lab_amended_at } = r;
     return { settings, results: results.map((x) => ({ name: x.name, value: x.value, unit: x.unit, ref_range: x.ref_range, flag: x.flag, method: x.method, heading: x.param_type === 'heading' })), result_guidance,
       patient_name, uhid, age_years, gender, service_name, lab_section, sample_type, completed_at, verified_at, verified_by_name, verified_by_qual, verified_by_reg,
-      test_comment, test_comment_title, test_description, lab_remarks, order_no, referred_by_name };
+      test_comment, test_comment_title, test_description, lab_remarks, order_no, referred_by_name,
+      amended: lab_version_no > 1 ? { version: lab_version_no, reason: lab_amend_reason || '', at: lab_amended_at || '' } : null };
   });
   return { state: 'ready', expires_at: expires ? iso(expires) : null, reports };
 }));

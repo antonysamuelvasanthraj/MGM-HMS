@@ -138,7 +138,7 @@ async function paintSequences(root) {
       <td class="text-right">${can('admin.write') ? `<button type="button" class="btn-ghost btn-xs" data-seq="${esc(r.name)}">Edit</button>` : ''}</td></tr>`).join('')}</tbody></table>`;
   host.querySelectorAll('[data-seq]').forEach((b) => b.addEventListener('click', () => {
     const r = rows.find((x) => x.name === b.dataset.seq);
-    modal({ title: `Numbering — ${esc(r.label)}`, size: 'md', stack: true,
+    modal({ title: `Numbering — ${r.label}`, size: 'md', stack: true,
       body: `<div class="grid grid-cols-2 gap-3">
         <div class="col-span-2"><label class="field-label">Prefix</label><input class="field font-data-mono" data-q-prefix value="${esc(r.prefix)}" maxlength="24"><p class="text-body-sm text-on-surface-variant mt-1">{P} is replaced by the date (daily) or financial year (yearly), e.g. BL-{P}-.</p></div>
         <div><label class="field-label">Digits</label><input class="field" type="number" min="3" max="8" data-q-width value="${r.width}"></div>

@@ -54,6 +54,8 @@ export const SETTINGS = [
   /* ---------------------------------------------------------------- billing & payers */
   B('require_digital_reference', 'billing', 'Require the transaction ID for UPI, card, bank transfer and cheque', 'Makes day-end matching with bank and UPI statements possible.', '1'),
   E('release_op_rule', 'billing', 'When an outpatient lab / imaging test may start', 'Inpatient tests always go on the running IP bill; emergency tests always start at once.', 'payment', [['payment', 'After payment or approval'], ['immediate', 'Straight away — bill afterwards']]),
+  I('discount_limit_pct', 'billing', 'Largest discount a desk may give (% of the bill)', 'Line discounts, bill discounts and waivers together. A larger discount is sent to Approvals; a login with the right "Give / approve discounts above the desk limit" (owner, manager, administrator) gives or approves it. 100 = no limit.', 25, 0, 100),
+  I('second_person_above', 'billing', 'Second person needed above (₹)', 'An expense or visiting-doctor adjustment above this amount is approved by someone other than the person who entered it; a manual journal above it is posted by an administrator or owner. 0 = off.', 25000, 0, 1000000000),
   B('payer_change_requires_approval', 'billing', 'Payer changes need Insurance desk approval', 'Off: reception changes the payer directly (money already received stays guarded).', '0'),
   B('scheme_checklist_required', 'billing', 'Aarogyasri cases need the full checklist before approval', 'Scheme card no., eligibility proof, package and pre-auth no. must be recorded first.', '1'),
   B('aarogyasri_ipd_only', 'billing', 'Aarogyasri only for inpatient admissions', 'Register and bill OP as self-pay; convert the admission after scheme approval.', '1'),
@@ -68,6 +70,7 @@ export const SETTINGS = [
 
   /* ---------------------------------------------------------------- pharmacy & stock */
   B('manual_stock_adjust', 'pharmacy', 'Allow single-batch stock adjustment', 'Damage, expiry, loss or count correction on one batch. The Excel bulk count always works.', '1'),
+  I('stock_gain_limit', 'pharmacy', 'Upward stock correction without the in-charge (₹)', 'A correction that adds stock worth more than this (at purchase rate) needs the right "Approve stock requests". 0 = every upward correction needs it.', 500, 0, 1000000000),
   B('pharmacy_due_approval', 'pharmacy', 'Pharmacy due bills need approval', 'Off: the pharmacy desk can leave a bill as due with a reason. On: only a manager or approver can.', '0'),
   B('transfer_self_approve', 'pharmacy', 'The requester may approve their own stock transfer', 'For a pharmacy run by one in-charge. Every step stays in the audit trail.', '1'),
   B('schedule_h_requires_rx', 'pharmacy', 'Schedule H / H1 / X need a prescription at the counter', 'The prescribing doctor or the paper prescription reference is required.', '1'),
@@ -98,6 +101,7 @@ export const SETTINGS = [
   I('session_idle_minutes', 'security', 'Sign staff out after inactivity (minutes)', 'A desk left idle this long must sign in again. 0 = never (not recommended).', 720, 0, 10080),
   I('login_max_attempts', 'security', 'Wrong passwords before sign-in is paused', 'Counted per user name and per computer.', 8, 3, 50),
   I('login_lock_minutes', 'security', 'Pause sign-in for (minutes)', '', 10, 1, 1440),
+  I('session_max_hours', 'security', 'Sign in again after (hours)', 'However busy the desk, a session ends this long after sign-in. 0 = no limit.', 720, 0, 8760),
   I('password_min_length', 'security', 'Minimum password length', 'Applies whenever a password is set or changed; existing passwords keep working.', 6, 4, 64),
   I('portal_session_hours', 'security', 'Patient portal: stay signed in for (hours)', '', 12, 1, 168),
   I('portal_max_fails', 'security', 'Patient portal: wrong PINs before the account locks', '', 5, 3, 20),

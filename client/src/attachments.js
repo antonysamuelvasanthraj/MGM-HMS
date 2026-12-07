@@ -6,7 +6,7 @@
 import { api, token } from './api.js';
 import { esc, toast, confirmDialog } from './ui.js';
 
-export const fileUrl = (id) => `/api/attachments/file/${id}?t=${encodeURIComponent(token())}`;
+export const fileUrl = (id) => `/api/attachments/file/${id}`;
 
 const readFile = (file) => new Promise((resolve, reject) => {
   const r = new FileReader();

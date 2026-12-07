@@ -329,10 +329,10 @@ export function labelFields(root) {
 
 /* ---------------------------------------------------------------- modals */
 
-export function modal({ title, subtitle, body, footer, size = 'md', onMount, dismissable = true, stack = false, inlineHost = null }) {
+export function modal({ title, subtitle, body, footer, size = 'md', onMount, onClose, dismissable = true, stack = false, inlineHost = null }) {
   if (inlineHost) {
     inlineHost.innerHTML = `<section class="card" data-inline-workflow><header class="p-4 border-b border-outline-variant"><h2 class="panel-title">${esc(title || '')}</h2>${subtitle ? `<p class="text-body-sm mt-1">${subtitle}</p>` : ''}</header><div class="p-4" data-modal-body>${body || ''}</div><footer class="p-4 flex flex-wrap justify-end gap-2 border-t border-outline-variant">${footer || ''}</footer></section>`;
-    const close = () => inlineHost.replaceChildren();
+    const close = () => { inlineHost.replaceChildren(); onClose?.(); };
     inlineHost.querySelectorAll('[data-close]').forEach(button => button.onclick = close);
     onMount?.(inlineHost, close);
     inlineHost.scrollIntoView({behavior:'smooth',block:'start'});
@@ -363,7 +363,7 @@ export function modal({ title, subtitle, body, footer, size = 'md', onMount, dis
       </div>
     </div>`;
   root.classList.remove('hidden');
-  const close = () => { if(root.dataset.modalToken !== token)return; root.replaceChildren(...previous); root.classList.toggle('hidden', !previous.length); root.dataset.modalToken = previousToken || ''; document.removeEventListener('keydown', onKey); if (returnTo && returnTo !== document.body && returnTo.isConnected) returnTo.focus?.({ preventScroll: true }); };
+  const close = () => { if(root.dataset.modalToken !== token)return; root.replaceChildren(...previous); root.classList.toggle('hidden', !previous.length); root.dataset.modalToken = previousToken || ''; document.removeEventListener('keydown', onKey); if (returnTo && returnTo !== document.body && returnTo.isConnected) returnTo.focus?.({ preventScroll: true }); onClose?.(); };
   const onKey = (e) => { if (e.key === 'Escape' && dismissable && root.dataset.modalToken === token) close(); };
   document.addEventListener('keydown', onKey);
   if (dismissable) $$('[data-close]', root).forEach((b) => (b.onclick = close));
@@ -373,26 +373,29 @@ export function modal({ title, subtitle, body, footer, size = 'md', onMount, dis
   return close;
 }
 
-export function confirmDialog({ title, message, confirmLabel = 'Confirm', tone = 'primary', requireReason = false, reasonLabel = 'Reason' }) {
+export function confirmDialog({ title, message, confirmLabel = 'Confirm', tone = 'primary', requireReason = false, reasonLabel = 'Reason', size = 'sm' }) {
   return new Promise((resolve) => {
+    // however the window goes away (Cancel, the cross, the backdrop, Escape) the caller gets an answer: null unless Confirm was pressed
+    let answer = null;
     // stacked: a confirmation asked from inside a window returns to that window, form and all
-    const close = modal({
-      title, size: 'sm', stack: true,
-      body: `<p class="text-body-lg text-on-surface-variant">${message}</p>
+    modal({
+      title, size, stack: true,
+      body: `<div class="text-body-lg text-on-surface-variant">${message}</div>
         ${requireReason ? `<div class="mt-3"><label class="field-label">${esc(reasonLabel)} <span class="text-danger">*</span></label>
           <textarea class="field" rows="3" data-reason placeholder="This is recorded in the audit trail"></textarea></div>` : ''}`,
       footer: `<button class="btn-secondary" data-cancel>Cancel</button>
                <button class="${tone === 'danger' ? 'btn-danger' : 'btn-primary'}" data-ok>${esc(confirmLabel)}</button>`,
       onMount(root, done) {
-        root.querySelector('[data-cancel]').onclick = () => { done(); resolve(null); };
+        root.querySelector('[data-cancel]').onclick = () => done();
         root.querySelector('[data-ok]').onclick = () => {
           const reason = root.querySelector('[data-reason]')?.value.trim() || '';
           if (requireReason && !reason) { toast('A reason is required', 'warning'); return; }
-          done(); resolve({ ok: true, reason });
+          answer = { ok: true, reason };
+          done();
         };
       },
+      onClose: () => resolve(answer),
     });
-    $('#modal-root').querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', () => resolve(null)));
   });
 }
 
@@ -617,12 +620,21 @@ export function printDocument(title, innerHTML, { width = 800, paper = 'A4' } = 
       frame.onload=()=>{button.disabled=false;resize();};paper.onchange=resize;button.onclick=()=>{frame.contentWindow.focus();frame.contentWindow.print();};frame.srcdoc=html;}});
 }
 
+/**
+ * Typed text that begins like a formula (= + - @) would run when the file is opened in a spreadsheet,
+ * so it is written as plain text with a leading apostrophe. Numbers and phone numbers are left as they are.
+ */
+export function csvCell(v) {
+  if (typeof v !== 'string') return String(v ?? '');
+  return /^[=+\-@\t\r]/.test(v) && !/^[+-]?[\d\s.,()-]+$/.test(v) ? `'${v}` : v;
+}
+
 export function downloadCSV(filename, rows) {
   if (!rows.length) { toast('Nothing to export', 'warning'); return; }
   const cols = Object.keys(rows[0]);
   const csv = [cols.join(','), ...rows.map((r) => cols.map((c) => {
     const v = r[c] ?? '';
-    const s = String(v).replace(/"/g, '""');
+    const s = csvCell(v).replace(/"/g, '""');
     return /[",\n]/.test(s) ? `"${s}"` : s;
   }).join(','))].join('\n');
   const a = document.createElement('a');

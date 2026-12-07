@@ -4,7 +4,7 @@ import {
   apiError, busy, api, qs, state, can, downloadCSV, compactMoney, barChart,
   $, $$, esc, bind, toast, modal, confirmDialog, renderRows, pill, money, fmtDate,
   kpi, todayISO, shiftDate, emptyState,
- modeLabel,
+ modeLabel, withConfirm,
 } from './_kit.js';
 
 let f = { from: shiftDate(todayISO(), -29), to: todayISO(), status: 'all', head: 'all', q: '' };
@@ -41,15 +41,32 @@ export async function mount(ctx) {
 
   bind(root, 'click', '[data-new]', () => newExpense(load));
   bind(root, 'click', '[data-act]', async (e, b) => {
-    const id = +b.closest('tr').dataset.id;
-    if (b.dataset.act === 'approve') { await api.patch(`/finance/expenses/${id}`, { status: 'approved' }); toast('Expense approved', 'success'); load(); }
-    if (b.dataset.act === 'pay') { await api.patch(`/finance/expenses/${id}`, { status: 'paid' }); toast('Paid — expense and payment posted to the books', 'success'); load(); }
-    if (b.dataset.act === 'reject') {
-      const r = await confirmDialog({ title: 'Reject this voucher?', message: 'It stays on record as rejected.', confirmLabel: 'Reject', tone: 'danger', requireReason: true });
-      if (!r) return;
-      await api.patch(`/finance/expenses/${id}`, { status: 'rejected', reason: r.reason, remarks: r.reason });
-      toast('Voucher rejected', 'success'); load();
-    }
+    const id = +b.closest('tr').dataset.id, act = b.dataset.act;
+    // every refusal is said in words: a second person is needed, the cash in hand is short, the day is closed
+    try {
+      if (act === 'approve') { await api.patch(`/finance/expenses/${id}`, { status: 'approved' }); toast('Expense approved', 'success'); }
+      if (act === 'pay') {
+        const paid = await withConfirm((flags) => api.patch(`/finance/expenses/${id}`, { status: 'paid', ...flags }));
+        if (!paid) return;
+        toast('Paid — expense and payment posted to the books', 'success');
+      }
+      if (act === 'reject') {
+        const r = await confirmDialog({ title: 'Reject this voucher?', message: 'It stays on record as rejected.', confirmLabel: 'Reject', tone: 'danger', requireReason: true });
+        if (!r) return;
+        await api.patch(`/finance/expenses/${id}`, { status: 'rejected', reason: r.reason, remarks: r.reason });
+        toast('Voucher rejected', 'success');
+      }
+      if (act === 'reverse') {
+        const x = cache.find((v) => v.id === id) || {};
+        const r = await confirmDialog({ title: `Reverse ${x.voucher_no || 'this expense'}?`, confirmLabel: 'Reverse expense', tone: 'danger', requireReason: true, reasonLabel: 'Why is it reversed?',
+          message: `${money(x.amount, 2)} paid for <b>${esc(x.head || '')}</b> is taken back out of the books: the expense and its payment get opposite entries dated today. The voucher stays on record as cancelled. If the money was really paid out and must come back, collect it separately.` });
+        if (!r) return;
+        if (r.reason.length < 5) { toast('Give the reason in a few words', 'warning'); return; }
+        await api.post(`/finance/expenses/${id}/reverse`, { reason: r.reason });
+        toast('Expense reversed — opposite entries posted to the books', 'success');
+      }
+      load();
+    } catch (err) { apiError(err); }
   });
   bind(root, 'click', '[data-export]', () => downloadCSV(`expenses-${f.from}-to-${f.to}.csv`, cache));
 
@@ -71,7 +88,7 @@ function layout() {
         { type: 'date', key: 'to', label: 'To', value: f.to, width: 'w-[150px]' },
         { type: 'select', key: 'status', label: 'Status', value: f.status, options: [
           { value: 'all', label: 'All' }, { value: 'pending', label: 'Pending' }, { value: 'approved', label: 'Approved' },
-          { value: 'paid', label: 'Paid' }, { value: 'rejected', label: 'Rejected' }] },
+          { value: 'paid', label: 'Paid' }, { value: 'rejected', label: 'Rejected' }, { value: 'cancelled', label: 'Reversed' }] },
         { type: 'select', key: 'head', label: 'Head', value: f.head, options: [{ value: 'all', label: 'All heads' }] },
       ])}
       ${card({ title: 'Spend by head', body: `<div data-heads></div>` })}
@@ -93,15 +110,18 @@ function rowHTML(e) {
     <td class="text-body-sm">${fmtDate(e.spent_on)}</td>
     <td><span class="pill-neutral">${esc(modeLabel(e.mode))}</span></td>
     <td class="num font-semibold">${money(e.amount, 2)}</td>
-    <td>${pill(e.status)}</td>
+    <td>${e.status === 'cancelled' ? '<span class="pill-neutral">Reversed</span>' : pill(e.status)}${e.status === 'cancelled' && e.remarks ? `<div class="text-label-sm text-on-surface-variant mt-0.5 max-w-[200px] truncate" title="${esc(e.remarks)}">${esc(e.remarks)}</div>` : ''}</td>
     <td><div class="text-body-md">${esc(e.created_by_name || '—')}</div>
       ${e.approved_by_name ? `<div class="text-label-sm text-on-surface-variant">appr. ${esc(e.approved_by_name)}</div>` : ''}</td>
     <td class="text-right whitespace-nowrap">
       ${can('expense.write') && e.status === 'pending' ? `${can('expense.approve') || can('finance.write')?'<button class="btn-secondary btn-xs" data-act="approve">Approve</button>':''}
         <button class="btn-ghost btn-xs" data-act="reject">Reject</button>` : ''}
       ${can('expense.write') && (can('expense.approve') || can('finance.write')) && e.status === 'approved' ? `<button class="btn-primary btn-xs" data-act="pay">Mark paid</button>` : ''}
+      ${can('expense.approve') && e.status === 'paid' ? `<button class="btn-ghost btn-xs" data-act="reverse" title="A wrong paid expense is taken out of the books with opposite entries">Reverse</button>` : ''}
     </td>`;
 }
+
+const secondAbove = () => Math.max(0, parseInt(state.meta?.settings?.second_person_above ?? '25000', 10) || 0);
 
 function newExpense(after) {
   modal({
@@ -121,7 +141,7 @@ function newExpense(after) {
       <div><label class="field-label">Department (cost centre)</label><select class="field" name="department"><option value="">—</option>
         ${(state.meta?.departments || []).map((d) => `<option>${esc(d.name)}</option>`).join('')}</select></div>
       <div class="col-span-2"><label class="field-label">Remarks</label><input class="field" name="remarks"></div>
-      <p class="col-span-2 text-body-sm text-on-surface-variant">Saved as <b>pending</b>. An approver approves it and records the payment — the person who raises a voucher does not approve it.</p>
+      <p class="col-span-2 text-body-sm text-on-surface-variant">Saved as <b>pending</b>. An approver approves it and records the payment${secondAbove() > 0 ? ` — above ${money(secondAbove())} the approver must be someone other than the person who entered it` : ''}.</p>
     </form>`,
     footer: `<button class="btn-secondary" data-close>Cancel</button><button class="btn-primary" data-save>Create voucher</button>`,
     onMount(root, close) {

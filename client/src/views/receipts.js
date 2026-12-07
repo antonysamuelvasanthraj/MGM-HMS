@@ -24,7 +24,7 @@ export async function mount(ctx) {
     cache = pay.rows;
     const refundTotal = refunds.reduce((s, r) => s + r.amount, 0);
     $('[data-kpis]', root).innerHTML = [
-      { label: 'Receipts in period', value: pay.summary.count, icon: 'receipt', sub: `${f.from} → ${f.to}` },
+      { label: 'Receipts in period', value: pay.summary.count, icon: 'receipt', sub: `${esc(f.from)} → ${esc(f.to)}` },
       { label: 'Gross received', value: compactMoney(pay.summary.total), icon: 'payments', tone: 'success', sub: 'Net of cancellations' },
       { label: 'Refunds issued', value: compactMoney(refundTotal), icon: 'undo', tone: refundTotal ? 'warning' : 'success', sub: `${refunds.length} refund(s)` },
       { label: 'Net collection', value: compactMoney(pay.summary.total - refundTotal), icon: 'account_balance', tone: 'info', sub: 'After refunds' },

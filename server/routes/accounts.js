@@ -6,7 +6,7 @@
  */
 import { SERVICE_CATEGORIES } from '../report-mgm.js';
 import { Router } from 'express';
-import { h, fail, all, get, one, insert, update, tx, emit, nowIso, today, money, num } from '../lib.js';
+import { h, fail, all, get, one, insert, update, tx, emit, nowIso, today, money, num, dateField, settingInt } from '../lib.js';
 import { requireAuth, requirePerm, can } from '../auth.js';
 import {
   acct, postVoucher, reverseVoucher, voucherDetail, trialBalance, profitAndLoss, balanceSheet, cashFlow,
@@ -97,10 +97,12 @@ const BUSINESS_ONLY = ['ar_patient', 'ar_insurance', 'ar_aarogyasri', 'ar_corpor
 
 accounts.post('/accounts/journals', requirePerm('finance.journal'), h((req) => tx(() => {
   const b = req.body || {};
-  const narration = String(b.narration || '').trim();
+  const narration = String(b.narration || '').trim().slice(0, 300);
   if (!narration) fail(400, 'narration_required');
-  const lines = (b.lines || []).map((l) => ({ account: num(l.account_id), debit: money(num(l.debit, 0)), credit: money(num(l.credit, 0)),
-    segment: l.segment || null, memo: l.memo || null }));
+  const jdate = dateField(b.date, { fallback: today(), code: 'journal_date_invalid', future: false });
+  if (!Array.isArray(b.lines) || b.lines.length > 200) fail(400, 'two_lines_required');
+  const lines = b.lines.map((l) => ({ account: num(l?.account_id), debit: money(num(l?.debit, 0)), credit: money(num(l?.credit, 0)),
+    segment: l?.segment ? String(l.segment).slice(0, 40) : null, memo: l?.memo ? String(l.memo).slice(0, 200) : null }));
   if (lines.length < 2) fail(400, 'two_lines_required');
   const opening = !!b.opening;
   for (const l of lines) {
@@ -112,7 +114,13 @@ accounts.post('/accounts/journals', requirePerm('finance.journal'), h((req) => t
   const dr = money(lines.reduce((s, l) => s + l.debit, 0)), cr = money(lines.reduce((s, l) => s + l.credit, 0));
   if (Math.abs(dr - cr) >= 0.005) fail(400, 'voucher_not_balanced', { debit: dr, credit: cr });
   if (opening && !can(req.user, 'admin.write')) fail(403, 'opening_balances_need_admin');
-  const vid = postVoucher({ type: 'JV', date: b.date || today(), narration, source: opening ? 'opening' : 'manual',
+  // Settings → Billing → "Second person above": a large manual journal is posted by a login that may correct the books
+  const senior = settingInt('second_person_above', 25000, 0, 1000000000);
+  if (senior > 0 && dr > senior && !can(req.user, 'books.reopen')) {
+    fail(403, 'journal_above_limit', { limit: senior, need: 'books.reopen',
+      detail: `A manual journal above ${senior} is posted by an administrator or a login with the right to correct the books.` });
+  }
+  const vid = postVoucher({ type: 'JV', date: jdate, narration, source: opening ? 'opening' : 'manual',
     lines, reason: b.reason, manual: true, userId: req.user.id });
   const v = voucherDetail(vid);
   emit(req, { topics: TOPICS, event: 'journal.posted', data: v, action: 'journal.create', entity: 'journal_vouchers', entityId: vid,
@@ -148,7 +156,7 @@ accounts.get('/accounts/trial-balance', requirePerm('finance.view'), h((req) => 
 }));
 
 accounts.get('/accounts/profit-loss', requirePerm('finance.pl'), h((req) => { const { from, to } = period(req); return profitAndLoss(from, to); }));
-accounts.get('/accounts/balance-sheet', requirePerm('finance.pl'), h((req) => balanceSheet(req.query.as_of || req.query.to || today())));
+accounts.get('/accounts/balance-sheet', requirePerm('finance.pl'), h((req) => balanceSheet(dateField(req.query.as_of || req.query.to, { fallback: today(), code: 'report_date_invalid' }))));
 accounts.get('/accounts/cash-flow', requirePerm('finance.pl'), h((req) => { const { from, to } = period(req); return cashFlow(from, to); }));
 
 /** Balances that every finance screen shows at the top. */
@@ -197,7 +205,7 @@ accounts.post('/accounts/contra', requirePerm('finance.write'), h((req) => tx(()
   const available = money(one('SELECT coalesce(sum(debit-credit),0) FROM journal_lines WHERE account_id=?', acct(src).id) || 0);
   if (amount > available + 0.005) fail(400, 'amount_exceeds_balance', { available });
   const vid = postVoucher({
-    type: 'CV', date: b.date || today(), source: src.endsWith('clearing') ? 'clearing' : 'contra',
+    type: 'CV', date: dateField(b.date, { fallback: today(), code: 'journal_date_invalid', future: false }), source: src.endsWith('clearing') ? 'clearing' : 'contra',
     narration: `${b.from} → ${b.to}${b.reference ? ` · ${b.reference}` : ''}`,
     lines: [{ account: dst, debit: money(amount - charges) }, { account: 'bank_charges', debit: charges }, { account: src, credit: amount }],
     manual: true, userId: req.user.id,
@@ -308,21 +316,24 @@ function dayPreview(date) {
   };
 }
 
-accounts.get('/accounts/day-close', requirePerm('finance.view'), h((req) => dayPreview(req.query.date || today())));
+accounts.get('/accounts/day-close', requirePerm('finance.view'), h((req) => dayPreview(dateField(req.query.date, { fallback: today(), code: 'close_date_invalid' }))));
 accounts.get('/accounts/day-closings', requirePerm('finance.view'), h(() => all(
   `SELECT d.*, u.name closed_by_name, r.name reopened_by_name, a.name approved_by_name FROM day_closings d LEFT JOIN users u ON u.id=d.closed_by
      LEFT JOIN users r ON r.id=d.reopened_by LEFT JOIN users a ON a.id=d.approved_by ORDER BY d.close_date DESC LIMIT 120`)));
 
 accounts.post('/accounts/day-close', requirePerm('finance.close'), h((req) => tx(() => {
   const b = req.body || {};
-  const date = b.date || today();
+  const date = dateField(b.date, { fallback: today(), code: 'close_date_invalid' });
   if (date > today()) fail(400, 'cannot_close_future_day');
   const existing = get('SELECT * FROM day_closings WHERE close_date=?', date);
   if (existing?.status === 'closed') fail(409, 'day_already_closed');
   const last = lastClosedDate();
   const p = dayPreview(date);
-  const counted = b.cash_counted === '' || b.cash_counted == null ? null : money(num(b.cash_counted));
-  const variance = counted == null ? null : money(counted - p.cash_expected);
+  // a day is closed on a counted drawer: the count is asked for, never assumed
+  if (b.cash_counted === '' || b.cash_counted == null) fail(400, 'cash_count_required');
+  if (!Number.isFinite(Number(b.cash_counted)) || Number(b.cash_counted) < 0 || Number(b.cash_counted) > 1000000000) fail(400, 'cash_count_invalid');
+  const counted = money(Number(b.cash_counted));
+  const variance = money(counted - p.cash_expected);
   if (variance && Math.abs(variance) >= 0.01) {
     if (!String(b.notes || '').trim()) fail(400, 'variance_needs_explanation', { variance });
     postVoucher({ type: 'JV', date, source: 'day_close', narration: `Cash ${variance > 0 ? 'over' : 'short'} at day close ${date}`,

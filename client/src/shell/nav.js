@@ -80,7 +80,7 @@ export const NAV = [
     { route: '/partograph', label: 'Partograph',  icon: 'show_chart', perm: 'maternity.view' },
   ]},
   { section: 'Billing & Insurance', items: [
-    { route: '/approvals', label: 'Approvals',          icon: 'approval', perm: 'payment.approve_free', badge: 'approvals' },
+    { route: '/approvals', label: 'Approvals',          icon: 'approval', perm: ['payment.approve_free', 'billing.discount_over'], badge: 'approvals' },
     { route: '/day-report', label: 'Day Close & Handover', icon: 'summarize', perm: 'reports.collection' },
     { route: '/reports?group=Reception', label: 'Reception Reports', icon: 'summarize', perm: 'reports.reception', hideIf: 'reports.view' },
     { route: '/bills', sidebarHidden:true,     label: 'Bills',              icon: 'receipt_long', perm: ['payment.view', 'payment.collect', 'finance.view', 'insurance.view'], badge: 'bills' },

@@ -1,11 +1,11 @@
 import { Router } from 'express';
 import {
   h, fail, all, get, one, insert, update, run, nextNo, today, where, emit, num, money,
-  patientCard, queueRows, callGate, recalcBill, syncEncounterPayment, setting, tx, nowIso,
+  patientCard, queueRows, callGate, recalcBill, syncEncounterPayment, setting, tx, nowIso, oneOf, checkVitals,
 } from '../lib.js';
 import { billNewToPayer } from '../payer-billing.js';
-import { takePayment, tagReceiptRows } from '../payments.js';
-import { requireAuth, requirePerm, can } from '../auth.js';
+import { takePayment, tagReceiptRows, addSettlement } from '../payments.js';
+import { requireAuth, requirePerm, requireAnyPerm, can } from '../auth.js';
 import { requestFree } from './approvals.js';
 import { collectionPolicy } from '../collection-policy.js';
 import { payerCheck, convertPayer, mayChangePayer, mayApprovePayer, needsApproval, dryRunConvert } from '../payer-convert.js';
@@ -103,7 +103,8 @@ opd.get('/queue/display', h((req) => {
     date, serverTime: nowIso(),
     hospital: setting('hospital_name'), campus: setting('campus'),
     counters: list,
-    announcements: all(`SELECT title, body FROM notifications WHERE role IS NULL ORDER BY id DESC LIMIT 3`),
+    // hospital-wide notices only: a notice addressed to one person or one role (a report that is ready, a task) never goes on a public screen
+    announcements: all(`SELECT title, body FROM notifications WHERE role IS NULL AND user_id IS NULL ORDER BY id DESC LIMIT 3`),
   };
 }));
 
@@ -120,8 +121,18 @@ opd.post('/encounters', requirePerm('op.register'), h((req) => {
   const b = req.body || {};
   const patient = get('SELECT * FROM patients WHERE id=?', num(b.patient_id));
   if (!patient) fail(400, 'patient_required');
-  const doctor = b.doctor_id ? get('SELECT * FROM users WHERE id=?', num(b.doctor_id)) : null;
+  // the attending doctor is a doctor's login in service — never a desk login, which would open the visit with no fee
+  const doctor = b.doctor_id ? get("SELECT * FROM users WHERE id=? AND role='doctor' AND active=1", num(b.doctor_id)) : null;
   if (!doctor) fail(400, 'doctor_required');
+  const kind = oneOf(b.kind, ['OP', 'EMG', 'DAYCARE'], { fallback: 'OP', code: 'visit_kind_invalid' });
+  const priority = oneOf(b.priority, ['normal', 'urgent', 'emergency'], { fallback: 'normal', code: 'priority_invalid' });
+  if (b.visit_type !== undefined && b.visit_type !== null && b.visit_type !== '' && !['new', 'followup', 'review'].includes(b.visit_type)) fail(400, 'visit_type_invalid');
+  // a second visit to the same doctor while today's first one is still open is nearly always a slip: the desk confirms it
+  if (kind === 'OP' && !b.confirm_repeat) {
+    const open = get(`SELECT encounter_no, token_no, stage FROM encounters WHERE patient_id=? AND doctor_id=? AND kind='OP' AND visit_date=?
+      AND stage NOT IN ('closed','cancelled') ORDER BY id DESC LIMIT 1`, patient.id, doctor.id, today());
+    if (open) fail(409, 'visit_already_open_today', { encounter_no: open.encounter_no, token_no: open.token_no, doctor: doctor.name });
+  }
   if (b.appointment_id) {
     const appointment = get('SELECT * FROM appointments WHERE id=?', num(b.appointment_id));
     if (!appointment) fail(404, 'appointment_not_found');
@@ -136,9 +147,10 @@ opd.post('/encounters', requirePerm('op.register'), h((req) => {
   const freePending = freeRequested && setting('free_visit_requires_approval') === '1' && !can(req.user, 'payment.approve_free');
   if (freePending) freeRequested = false;
 
-  // Fee: explicit override > follow-up tariff inside the window > standard OP fee
-  let fee = b.fee !== undefined && b.fee !== '' ? money(num(b.fee)) : null;
-  if (fee === null) {
+  // Fee: follow-up tariff inside the window, else the doctor's standard OP fee. It is never taken from the request —
+  // a lower fee is a discount on the bill, a free visit is an approved free visit.
+  let fee = null;
+  {
     if (visit_type === 'followup') {
       const last = get(
         `SELECT * FROM encounters WHERE patient_id=? AND doctor_id=? AND id<>0
@@ -152,18 +164,18 @@ opd.post('/encounters', requirePerm('op.register'), h((req) => {
     const token_no = nextToken(doctor.id);
     const encounter_no = nextNo('encounter');
     const eid = insert('encounters', {
-      encounter_no, patient_id: patient.id, kind: b.kind || 'OP', visit_type,
+      encounter_no, patient_id: patient.id, kind, visit_type,
       department_id: doctor.department_id, doctor_id: doctor.id,
-      referred_by: b.referred_by,
+      referred_by: b.referred_by === undefined || b.referred_by === null ? null : String(b.referred_by).trim().slice(0, 120),
       stage: 'registered',
       payment_status: freeRequested ? 'free' : fee > 0 ? 'pending' : 'free',
       free_reason: freeRequested ? b.free_reason : fee > 0 ? null : 'No consultation fee configured',
       free_approved_by: freeRequested ? req.user.id : null,
-      token_no, token_prefix: b.token_prefix || 'A',
-      priority: b.priority || 'normal',
-      counter_id: b.counter_id || req.user.counter_id || null,
+      token_no, token_prefix: /^[A-Za-z]{1,3}$/.test(String(b.token_prefix || '')) ? String(b.token_prefix).toUpperCase() : 'A',
+      priority,
+      counter_id: (b.counter_id && get('SELECT id FROM counters WHERE id=?', num(b.counter_id))?.id) || req.user.counter_id || null,
       created_by: req.user.id,
-      remarks: b.remarks,
+      remarks: b.remarks === undefined || b.remarks === null ? null : String(b.remarks).trim().slice(0, 500),
     });
 
     let bill = null;
@@ -250,6 +262,19 @@ opd.get('/encounters', requirePerm('patient.view'), h((req) => {
 /* ------------------------------------------------------- stage transitions */
 
 const STAGE_ORDER = ['registered', 'vitals_pending', 'vitals_done', 'ready', 'in_consult', 'consulted', 'services_pending', 'closed'];
+const WAITING = ['registered', 'vitals_pending', 'vitals_done', 'ready'];
+/**
+ * Which stage a desk or a doctor may move a visit to by hand. The system's own moves (vitals recorded, note
+ * signed, tests finished) do not come through here. Closed and cancelled are final; a visit is cancelled only
+ * before the doctor has seen the patient; "consulted" only follows "in consultation".
+ */
+function stageMoveAllowed(from, to) {
+  if (from === 'cancelled' || from === 'closed') return false;
+  if (to === 'cancelled' || to === 'in_consult') return WAITING.includes(from);
+  if (to === 'consulted') return ['in_consult', 'services_pending'].includes(from);
+  if (to === 'services_pending') return ['in_consult', 'consulted'].includes(from);
+  return to === 'closed';
+}
 
 opd.post('/encounters/:id/stage', requireAuth, h((req) => {
   if (!can(req.user,'queue.manage') && !can(req.user,'consult.write')) fail(403,'visit_stage_permission_required');
@@ -259,6 +284,12 @@ opd.post('/encounters/:id/stage', requireAuth, h((req) => {
   if (!e) fail(404, 'encounter_not_found');
   const to = req.body.stage;
   if (!STAGE_ORDER.includes(to) && to !== 'cancelled') fail(400, 'bad_stage');
+  if (to === e.stage) fail(409, 'stage_unchanged', { stage: e.stage });
+  const reason = String(req.body.reason || '').trim().slice(0, 300);
+  if (e.stage === 'cancelled') fail(409, 'visit_cancelled');
+  // an administrator's override may set any stage (never out of a cancelled visit); everyone else follows the table
+  if (!req.body.force && !stageMoveAllowed(e.stage, to)) fail(409, 'stage_move_not_allowed', { from: e.stage, to });
+  if (to === 'cancelled' && !reason) fail(400, 'reason_required');
 
   // The money/vitals gate applies only when calling a patient in to the doctor.
   if (to === 'in_consult' && !req.body.force) {
@@ -272,14 +303,15 @@ opd.post('/encounters/:id/stage', requireAuth, h((req) => {
   if (to === 'in_consult') { patch.called_at = e.called_at || nowStamp; patch.consult_start = nowStamp; }
   if (to === 'consulted') patch.consult_end = nowStamp;
   if (to === 'closed') patch.closed_at = nowStamp;
-  if (to === 'cancelled') { patch.closed_at = nowStamp; patch.remarks = req.body.reason || e.remarks; }
+  if (to === 'cancelled') { patch.closed_at = nowStamp; patch.remarks = [e.remarks, `Cancelled: ${reason}`].filter(Boolean).join(' · ').slice(0, 500); }
   update('encounters', id, patch);
 
   const view = encounterView(id);
   emit(req, {
     topics: [...QUEUE_TOPICS, 'display', `encounter:${id}`, `patient:${e.patient_id}`],
     event: 'encounter.stage', data: view,
-    action: `encounter.${to}`, entity: 'encounters', entityId: id, detail: { from: e.stage, to },
+    action: `encounter.${to}`, entity: 'encounters', entityId: id,
+    detail: { from: e.stage, to, before: { stage: e.stage }, after: { stage: to }, ...(reason ? { reason } : {}), ...(req.body.force ? { forced: true } : {}) },
   });
   return view;
 }));
@@ -457,33 +489,74 @@ opd.post('/queue/call-next', requireAuth, h((req) => {
   return { called: view };
 }));
 
-opd.post('/encounters/:id/free', requirePerm('admin.view'), h((req) => {
+/**
+ * Approve an OP visit as free from the visit page. The same act as approving a free request in Approvals: what is
+ * still due on the consultation bill is settled as free treatment through the payment engine, so the books show it
+ * as a waiver. Money already received stays on the bill as received — nothing is cancelled and nothing vanishes.
+ */
+opd.post('/encounters/:id/free', requirePerm('payment.approve_free'), h((req) => tx(() => {
   const id = +req.params.id;
-  if (!req.body.reason) fail(400, 'reason_required');
+  const e = get('SELECT * FROM encounters WHERE id=?', id);
+  if (!e) fail(404, 'encounter_not_found');
+  const reason = String(req.body?.reason || '').trim().slice(0, 300);
+  if (!reason) fail(400, 'reason_required');
+  if (e.kind !== 'OP') fail(400, 'op_visit_only');
+  if (e.stage === 'cancelled') fail(409, 'visit_cancelled');
+  const before = { payment_status: e.payment_status, bills: [] };
+  for (const b of all(`SELECT * FROM bills WHERE encounter_id=? AND bill_type='OP' AND status IN ('unpaid','partial')`, id)) {
+    before.bills.push({ bill_no: b.bill_no, total: b.total, paid: b.paid, balance: b.balance });
+    if (b.balance > 0.005) addSettlement(req, { bill_id: b.id, mode: 'free', amount: money(b.balance), reason: `Approved free visit: ${reason}` });
+    update('bills', b.id, { approval_request: null, authorized_by: req.user.id, authorized_at: nowIso() });
+    recalcBill(b.id);
+  }
   update('encounters', id, {
-    payment_status: 'free', free_reason: req.body.reason, free_approved_by: req.user.id,
+    payment_status: 'free', free_reason: reason, free_approved_by: req.user.id,
+    ...(e.stage === 'vitals_done' ? { stage: 'ready' } : {}),
   });
-  // cancel the outstanding consultation bill
-  for (const b of all(`SELECT * FROM bills WHERE encounter_id=? AND bill_type='OP' AND status IN ('unpaid','partial')`, id))
-    update('bills', b.id, { status: 'cancelled', cancelled_at: nowIso(), cancel_reason: `Approved free visit: ${req.body.reason}` });
   const view = encounterView(id);
   emit(req, {
-    topics: [...QUEUE_TOPICS, 'billing', `encounter:${id}`], event: 'encounter.stage', data: view,
-    action: 'encounter.free_approved', entity: 'encounters', entityId: id, detail: req.body,
+    topics: [...QUEUE_TOPICS, 'billing', 'accounts', 'approvals', `encounter:${id}`], event: 'encounter.stage', data: view,
+    action: 'encounter.free_approved', entity: 'encounters', entityId: id,
+    detail: { before, after: { payment_status: 'free', waived: money(before.bills.reduce((t, b) => t + b.balance, 0)) }, reason },
   });
   return view;
-}));
+})));
 
 opd.patch('/encounters/:id', requireAuth, h((req) => {
   if (!can(req.user,'queue.manage') && !can(req.user,'op.register')) fail(403,'visit_update_permission_required');
   const id = +req.params.id;
-  const allowed = ['doctor_id', 'department_id', 'visit_type', 'priority', 'remarks', 'referred_by', 'counter_id'];
-  const patch = {};
-  for (const k of allowed) if (k in req.body) patch[k] = req.body[k];
+  const e = get('SELECT * FROM encounters WHERE id=?', id);
+  if (!e) fail(404, 'encounter_not_found');
+  if (['closed', 'cancelled'].includes(e.stage)) fail(409, 'visit_closed');
+  const b = req.body || {}, patch = {};
+  if ('visit_type' in b) patch.visit_type = oneOf(b.visit_type, ['new', 'followup', 'review'], { code: 'visit_type_invalid' }) || fail(400, 'visit_type_invalid');
+  if ('priority' in b) patch.priority = oneOf(b.priority, ['normal', 'urgent', 'emergency'], { code: 'priority_invalid' }) || fail(400, 'priority_invalid');
+  for (const k of ['remarks', 'referred_by']) if (k in b) patch[k] = b[k] === null ? null : String(b[k]).trim().slice(0, k === 'remarks' ? 500 : 120);
+  if ('counter_id' in b) patch.counter_id = b.counter_id === null || b.counter_id === '' ? null : (get('SELECT id FROM counters WHERE id=?', num(b.counter_id))?.id || fail(400, 'counter_not_found'));
+  if ('doctor_id' in b && num(b.doctor_id) !== e.doctor_id) {
+    const doctor = get("SELECT * FROM users WHERE id=? AND role='doctor' AND active=1", num(b.doctor_id));
+    if (!doctor) fail(400, 'doctor_required');
+    // the consultation was billed for the first doctor: another doctor is a plain change only while the fee is the same
+    const bill = get(`SELECT * FROM bills WHERE encounter_id=? AND bill_type='OP' AND status<>'cancelled' ORDER BY id LIMIT 1`, id);
+    const line = bill ? get(`SELECT * FROM bill_items WHERE bill_id=? AND category='consultation' AND amount>0 ORDER BY id LIMIT 1`, bill.id) : null;
+    if (line) {
+      const newFee = money((e.visit_type === 'followup' ? doctor.followup_fee ?? doctor.op_fee : doctor.op_fee) || 0);
+      if (Math.abs(newFee - money(line.rate)) > 0.005) fail(409, 'doctor_change_fee_differs', { billed: line.rate, new_fee: newFee, bill_no: bill.bill_no,
+        detail: `The visit was billed ${money(line.rate).toFixed(2)}; ${doctor.name}'s fee is ${newFee.toFixed(2)}. Cancel this visit and register a new one for the other doctor.` });
+      const old = get('SELECT name FROM users WHERE id=?', e.doctor_id)?.name;
+      if (old && String(line.description || '').includes(old)) update('bill_items', line.id, { description: line.description.replace(old, doctor.name) });
+      if (bill.doctor_id) update('bills', bill.id, { doctor_id: doctor.id });
+    }
+    patch.doctor_id = doctor.id; patch.department_id = doctor.department_id;
+  } else if ('department_id' in b && !('doctor_id' in b)) {
+    patch.department_id = get('SELECT id FROM departments WHERE id=?', num(b.department_id))?.id || fail(400, 'department_invalid');
+  }
+  if (!Object.keys(patch).length) fail(400, 'nothing_to_change');
+  const beforeVals = Object.fromEntries(Object.keys(patch).map((k) => [k, e[k]]));
   update('encounters', id, patch);
   const view = encounterView(id);
   emit(req, { topics: [...QUEUE_TOPICS, `encounter:${id}`], event: 'encounter.updated', data: view,
-    action: 'encounter.update', entity: 'encounters', entityId: id, detail: patch });
+    action: 'encounter.update', entity: 'encounters', entityId: id, detail: { before: beforeVals, after: patch } });
   return view;
 }));
 
@@ -493,6 +566,9 @@ opd.post('/vitals', requirePerm('vitals.record'), h((req) => {
   const b = req.body || {};
   const e = get('SELECT * FROM encounters WHERE id=?', num(b.encounter_id));
   if (!e) fail(400, 'encounter_required');
+  if (e.stage === 'cancelled') fail(409, 'visit_cancelled');
+  // values no living person shows are refused (checkVitals in lib.js); at least one reading is needed
+  if (!checkVitals(b)) fail(400, 'vitals_required');
   const w = num(b.weight_kg, null), ht = num(b.height_cm, null);
   const id = insert('vitals', {
     encounter_id: e.id, patient_id: e.patient_id,
@@ -501,7 +577,7 @@ opd.post('/vitals', requirePerm('vitals.record'), h((req) => {
     weight_kg: w, height_cm: ht,
     bmi: w && ht ? +(w / ((ht / 100) ** 2)).toFixed(1) : null,
     grbs: num(b.grbs, null), pain_score: num(b.pain_score, null),
-    notes: b.notes, recorded_by: req.user.id,
+    notes: b.notes === undefined || b.notes === null ? null : String(b.notes).trim().slice(0, 1000), recorded_by: req.user.id,
   });
   if (['registered', 'vitals_pending'].includes(e.stage)) {
     const gate = callGate({ ...e, id: e.id });
@@ -518,7 +594,7 @@ opd.post('/vitals', requirePerm('vitals.record'), h((req) => {
 
 /* ------------------------------------------------------------ appointments */
 
-opd.get('/appointments', requireAuth, h((req) => {
+opd.get('/appointments', requireAnyPerm('appt.view', 'appt.create', 'op.register', 'queue.view', 'consult.write'), h((req) => {
   const date = req.query.date || today();
   const w = where({ 'a.doctor_id = ?': req.query.doctor_id, 'a.status = ?': req.query.status },
     ['date(a.slot_start) = ?']);
@@ -552,27 +628,41 @@ opd.get('/appointments/:id', requirePerm('appt.view'), h((req) => {
 opd.post('/appointments', requirePerm('appt.create'), h((req) => {
   const b = req.body || {};
   if (!b.doctor_id || !b.slot_start) fail(400, 'doctor_and_slot_required');
-  const doctor = get("SELECT * FROM users WHERE id=? AND active=1", num(b.doctor_id));
+  const doctor = get("SELECT * FROM users WHERE id=? AND active=1 AND role='doctor'", num(b.doctor_id));
   if (!doctor) fail(400, 'doctor_required');
-  const slotMin = num(b.slot_minutes, 15);
+  // the same checks a reschedule makes: a real date and time, a slot of sensible length
+  const slotMin = b.slot_minutes === undefined || b.slot_minutes === null || b.slot_minutes === '' ? 15 : Number(b.slot_minutes);
   const start = String(b.slot_start).replace('T', ' ').slice(0, 16);
+  const when = new Date(start.replace(' ', 'T')), pad = (n) => String(n).padStart(2, '0');
+  const actual = Number.isFinite(when.getTime()) ? `${when.getFullYear()}-${pad(when.getMonth() + 1)}-${pad(when.getDate())} ${pad(when.getHours())}:${pad(when.getMinutes())}` : '';
+  if (!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(start) || actual !== start || !Number.isInteger(slotMin) || slotMin < 5 || slotMin > 120) fail(400, 'valid_appointment_slot_required');
+  if (start.slice(0, 10) < today()) fail(400, 'appointment_in_past');
+  if (when.getTime() - Date.now() > 370 * 864e5) fail(400, 'appointment_too_far_ahead');
+  const patient = b.patient_id ? get('SELECT id, name, mobile FROM patients WHERE id=?', num(b.patient_id)) : null;
+  if (b.patient_id && !patient) fail(400, 'patient_not_found');
+  const patientName = String(b.patient_name || patient?.name || '').trim().slice(0, 120);
+  if (!patientName) fail(400, 'patient_name_required');
+  const mobile = String(b.mobile || '').replace(/[\s-]/g, '').replace(/^(\+?91|0)(?=\d{10}$)/, '');
+  if (mobile && !/^[6-9]\d{9}$/.test(mobile)) fail(400, 'mobile_invalid');
+  const channel = oneOf(b.channel, ['phone', 'online', 'walkin', 'referral', 'whatsapp', 'portal'], { fallback: 'phone', code: 'channel_invalid' });
+  const apptType = oneOf(b.visit_type, ['new', 'followup', 'review'], { fallback: 'new', code: 'visit_type_invalid' });
   const clash = get(`SELECT appt_no, patient_name FROM appointments WHERE doctor_id=? AND status NOT IN ('cancelled','no_show')
       AND datetime(replace(slot_start,'T',' ')) < datetime(?, '+' || ? || ' minutes')
       AND datetime(?) < datetime(replace(slot_start,'T',' '), '+' || coalesce(slot_minutes,15) || ' minutes')`, doctor.id, start, slotMin, start);
   if (clash && !b.overbook) fail(409, 'slot_taken', { appt_no: clash.appt_no, patient: clash.patient_name });
   const id = insert('appointments', {
     appt_no: nextNo('appt'),
-    patient_id: b.patient_id || null,
-    patient_name: b.patient_name || (b.patient_id ? get('SELECT name FROM patients WHERE id=?', b.patient_id).name : ''),
-    mobile: b.mobile,
+    patient_id: patient?.id || null,
+    patient_name: patientName,
+    mobile: mobile || patient?.mobile || null,
     doctor_id: doctor.id, department_id: doctor.department_id,
-    slot_start: b.slot_start, slot_minutes: num(b.slot_minutes, 15),
-    channel: b.channel || 'phone', visit_type: b.visit_type || 'new',
-    status: 'booked', notes: b.notes,
+    slot_start: start, slot_minutes: slotMin,
+    channel, visit_type: apptType,
+    status: 'booked', notes: b.notes === undefined || b.notes === null ? null : String(b.notes).trim().slice(0, 500),
   });
   const row = get('SELECT a.*, u.name doctor_name FROM appointments a LEFT JOIN users u ON u.id=a.doctor_id WHERE a.id=?', id);
   emit(req, { topics: ['appointments', 'dashboard'], event: 'appointment.created', data: row,
-    action: 'appointment.create', entity: 'appointments', entityId: id, detail: row });
+    action: 'appointment.create', entity: 'appointments', entityId: id, detail: { ...row, ...(clash ? { overbooked: true, alongside: clash.appt_no } : {}) } });
   return row;
 }));
 
@@ -583,7 +673,10 @@ opd.patch('/appointments/:id', requirePerm('appt.edit'), h((req) => {
   for (const k of ['status', 'slot_start', 'slot_minutes', 'doctor_id', 'notes', 'visit_type']) if (k in req.body) patch[k] = req.body[k];
   if('status' in patch&&!['booked','confirmed','arrived','no_show','cancelled'].includes(patch.status)) fail(400,'appointment_status_invalid');
   if(before.status==='converted') fail(409,'converted_appointment_locked');
-  if(['slot_start','slot_minutes','doctor_id'].some(k=>k in patch)) {
+  const revived=('status' in patch)&&['cancelled','no_show'].includes(before.status)&&!['cancelled','no_show'].includes(patch.status);
+  if('notes' in patch&&patch.notes!==null)patch.notes=String(patch.notes).trim().slice(0,500);
+  if('visit_type' in patch&&!['new','followup','review'].includes(patch.visit_type))fail(400,'visit_type_invalid');
+  if(revived||['slot_start','slot_minutes','doctor_id'].some(k=>k in patch)) {
     const next={...before,...patch},start=String(next.slot_start).replace('T',' ').slice(0,16),mins=+next.slot_minutes;
     const date=new Date(start.replace(' ','T'));
     const pad=n=>String(n).padStart(2,'0');

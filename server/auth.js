@@ -13,7 +13,7 @@ export const DEFAULT_ROLE_PERMS = {
   owner: [
     'dash.owner', 'dash.ops', 'reports.*', 'finance.*', 'expense.*', 'audit.view', 'admin.view', 'payment.approve_free',
     'patient.view', 'billing.view', 'payment.view', 'ipd.view', 'quality.*', 'insurance.view',
-    'inventory.view', 'inventory.approve', 'purchase.view', 'books.reopen', 'stores.view',
+    'inventory.view', 'inventory.approve', 'purchase.view', 'books.reopen', 'stores.view', 'tariff.write', 'billing.discount_over',
   ],
   reception: [
     'payment.approve_free',
@@ -85,7 +85,7 @@ DEFAULT_ROLE_PERMS.maintenance = ['dash.work', 'maintenance.view', 'maintenance.
 for (const r of ['owner', 'medical_superintendent', 'nursing_incharge', 'ot_incharge', 'er_incharge', 'lab_admin', 'imaging_admin', 'pharmacy_admin', 'store']) DEFAULT_ROLE_PERMS[r].push('maintenance.view');
 STAFF_TEAMS.ot_incharge = ['nurse'];
 STAFF_TEAMS.er_incharge = ['nurse'];
-DEFAULT_ROLE_PERMS.manager = ['dash.work', 'staff.manage', 'reports.attendance', 'audit.view', 'inventory.view', 'purchase.view', 'quality.view', 'stores.view', 'payment.approve_free', 'roster.write'];
+DEFAULT_ROLE_PERMS.manager = ['dash.work', 'staff.manage', 'reports.attendance', 'audit.view', 'inventory.view', 'purchase.view', 'quality.view', 'stores.view', 'payment.approve_free', 'billing.discount_over', 'roster.write'];
 STAFF_TEAMS.manager = ['reception','reception_admin','cashier','pharmacy','pharmacy_admin','store','lab','lab_admin','radiology','imaging_admin','nurse','nursing_incharge','cleaning','cleaning_incharge','hr','hr_staff','medical_superintendent','quality','insurance','accounts','doctor'];
 // in-charges and HR read the attendance reports of the staff they roster
 for (const r of ['hr', 'reception_admin', 'pharmacy_admin', 'lab_admin', 'imaging_admin', 'nursing_incharge', 'cleaning_incharge']) DEFAULT_ROLE_PERMS[r].push('reports.attendance');
@@ -142,7 +142,7 @@ export const PERMISSION_CATALOG = [
     ['maternity.view', 'View maternity'], ['maternity.write', 'Maternity records']]],
   ['Diagnostics', [['lab.view', 'View lab'], ['lab.collect', 'Collect samples'], ['lab.result', 'Enter results'], ['lab.verify', 'Verify & publish results'],
     ['imaging.view', 'View imaging'], ['imaging.schedule', 'Schedule imaging'], ['imaging.report', 'Write & sign imaging reports']]],
-  ['Billing & payments', [['billing.view', 'View bills'], ['billing.create', 'Create bills / add charges'], ['billing.discount', 'Give discounts'],
+  ['Billing & payments', [['billing.view', 'View bills'], ['billing.create', 'Create bills / add charges'], ['billing.discount', 'Give discounts'], ['billing.discount_over', 'Give / approve discounts above the desk limit'],
     ['billing.edit', 'Edit bills — correct or remove a charge, change billing doctor (admin by default)'], ['billing.cancel', 'Cancel bills (admin by default)'], ['billing.payer_change', 'Change payer (self / credit / insurance / scheme)'], ['payment.view', 'View receipts'], ['payment.collect', 'Collect payments'],
     ['payment.authorize', 'Bill to payer / approve due'], ['payment.approve_free', 'Approve free visits & treatment'], ['payment.cancel', 'Cancel receipts (admin by default)'],
     ['payment.refund', 'Refunds'], ['scheme.patient_pay','Permit Aarogyasri patient payment on own desk lines'], ['insurance.view', 'View insurance claims'], ['insurance.write', 'Manage insurance claims']]],
@@ -155,7 +155,7 @@ export const PERMISSION_CATALOG = [
     ['finance.receivables', 'Payer receivables'], ['finance.payables', 'Pay suppliers'], ['expense.view', 'View expenses'], ['expense.write', 'Record expenses'],
     ['expense.approve', 'Approve expenses'], ['reports.view', 'Report centre (management)'], ['reports.collection', 'Daily collection reports'],
     ['reports.pharmacy', 'Pharmacy reports'], ['reports.reception', 'Reception reports']]],
-  ['Administration', [['staff.manage', 'Manage team staff'], ['roster.write', 'Manage staff rosters'], ['admin.view', 'Administration screens'], ['admin.write', 'Change users, roles & settings'], ['audit.view', 'Audit trail'],
+  ['Administration', [['staff.manage', 'Manage team staff'], ['roster.write', 'Manage staff rosters'], ['admin.view', 'Administration screens (view only)'], ['admin.write', 'Change users, roles & settings'], ['tariff.write', 'Change fees, tariffs & packages'], ['audit.view', 'Audit trail'],
     ['quality.view', 'View quality'], ['quality.write', 'Quality records']]],
   ['Maintenance & assets', [['maintenance.view', 'View assets & all tickets'], ['maintenance.write', 'Manage assets & work tickets']]],
 ];
@@ -191,7 +191,7 @@ export function verifyPassword(pw, stored) {
 /* ------------------------------------------------------------------- sessions */
 
 export function login(username, password, meta = {}) {
-  const u = get('SELECT * FROM users WHERE lower(username)=lower(?) AND active=1', username);
+  const u = get('SELECT * FROM users WHERE lower(trim(username))=lower(?) AND active=1', String(username ?? '').trim());
   if (!u || !verifyPassword(password, u.password_hash)) return null;
   const token = crypto.randomBytes(24).toString('hex');
   insert('sessions', {
@@ -201,31 +201,40 @@ export function login(username, password, meta = {}) {
   return { token, user: publicUser(u) };
 }
 
-/** Settings → Security → "Sign staff out after inactivity". Read at most every few seconds; 0 = never. */
-let idleMemo = { at: 0, minutes: 720 };
+/** Settings → Security → "Sign staff out after inactivity" and "Sign in again after". Read at most every few seconds; 0 = never. */
+let idleMemo = { at: 0, minutes: 720, maxHours: 720 };
 export function resetAuthSettings() { idleMemo.at = 0; }
-function idleMinutes() {
+function sessionLimits() {
   if (Date.now() - idleMemo.at > 5000) {
     const n = parseInt(get("SELECT value FROM settings WHERE key='session_idle_minutes'")?.value, 10);
-    idleMemo = { at: Date.now(), minutes: Number.isFinite(n) ? Math.min(10080, Math.max(0, n)) : 720 };
+    const m = parseInt(get("SELECT value FROM settings WHERE key='session_max_hours'")?.value, 10);
+    idleMemo = { at: Date.now(), minutes: Number.isFinite(n) ? Math.min(10080, Math.max(0, n)) : 720,
+      maxHours: Number.isFinite(m) ? Math.min(8760, Math.max(0, m)) : 720 };
   }
-  return idleMemo.minutes;
+  return idleMemo;
+}
+
+/** The session cookie: not readable by page scripts, sent only to this site. An empty token clears it. */
+export function sessionCookie(req, token) {
+  const secure = req.secure || String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim() === 'https';
+  return `surely_session=${token || ''}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${token ? 2592000 : 0}${secure ? '; Secure' : ''}`;
 }
 
 export function sessionForToken(token) {
   if (!token) return null;
   const row = get(
-    `SELECT s.token, s.user_id, s.counter_id, s.last_seen, u.name, u.role, u.staff_code, u.designation,
+    `SELECT s.token, s.user_id, s.counter_id, s.last_seen, s.created_at, u.name, u.role, u.staff_code, u.designation,
             u.department_id, u.op_fee, u.avatar, u.qualification, u.reg_no
        FROM sessions s JOIN users u ON u.id = s.user_id
       WHERE s.token = ? AND u.active = 1`, token);
   if (!row) return null;
-  const idle = idleMinutes();
-  if (idle > 0 && get(`SELECT 1 ok WHERE ? < datetime('now','localtime',?)`, row.last_seen, `-${idle} minutes`)) {
-    run('DELETE FROM sessions WHERE token=?', token);      // idle too long: sign in again
+  const { minutes: idle, maxHours } = sessionLimits();
+  if ((idle > 0 && get(`SELECT 1 ok WHERE ? < datetime('now','localtime',?)`, row.last_seen, `-${idle} minutes`))
+      || (maxHours > 0 && get(`SELECT 1 ok WHERE ? < datetime('now','localtime',?)`, row.created_at, `-${maxHours} hours`))) {
+    run('DELETE FROM sessions WHERE token=?', token);      // idle too long, or signed in too long ago: sign in again
     return null;
   }
-  delete row.last_seen;
+  delete row.last_seen; delete row.created_at;
   run(`UPDATE sessions SET last_seen = datetime('now','localtime') WHERE token=?`, token);
   return row;
 }
@@ -243,13 +252,19 @@ export function publicUser(u) {
 
 /* -------------------------------------------------------------- express glue */
 
+// The token rides in the address only where a page already open before this version still asks that way: an uploaded
+// file and a counselling recording. Everywhere else the header or the cookie carries it, so it stays out of logs and history.
+const QUERY_TOKEN_PATHS = /^\/api\/(attachments\/file\/\d+|counselling\/\d+\/audio)$/;
+
 export function authMiddleware(req, res, next) {
-  const token = req.headers['x-session'] ||
-    (req.headers.cookie || '').match(/surely_session=([^;]+)/)?.[1] ||
-    req.query.t;
+  const cookieToken = (req.headers.cookie || '').match(/surely_session=([^;]+)/)?.[1];
+  const token = req.headers['x-session'] || cookieToken ||
+    (req.method === 'GET' && QUERY_TOKEN_PATHS.test(req.path) ? req.query.t : null);
   const s = token ? sessionForToken(token) : null;
   if (s) {
     req.token = token;
+    // a signed-in browser whose cookie has lapsed gets it back: files and recordings then open without the token in the address
+    if (!cookieToken && req.headers['x-session'] && !res.headersSent) res.append('Set-Cookie', sessionCookie(req, token));
     req.user = {
       id: s.user_id, name: s.name, role: s.role, staff_code: s.staff_code,
       designation: s.designation, department_id: s.department_id,

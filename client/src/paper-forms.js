@@ -5,7 +5,7 @@
  */
 import { api } from './api.js';
 import { setting, can } from './store.js';
-import { modal, esc, toast, fmtDateTime, printDocument } from './ui.js';
+import { modal, esc, toast, fmtDateTime, printDocument, todayISO } from './ui.js';
 import { apiError, busy } from './views/_kit.js';
 import { mountAttachments } from './attachments.js';
 
@@ -87,7 +87,7 @@ function recordDocument(patient, form, title, mode, admissionId) {
   let doc = null;
   modal({ title: `Record — ${title}`, size: 'md', stack: true,
     body: `<div class="space-y-3" data-step1>
-      <div class="grid grid-cols-2 gap-3"><div><label class="field-label">Written on</label><input class="field" type="date" data-on value="${new Date().toISOString().slice(0, 10)}"></div>
+      <div class="grid grid-cols-2 gap-3"><div><label class="field-label">Written on</label><input class="field" type="date" data-on value="${todayISO()}"></div>
         <div><label class="field-label">Written by</label><input class="field" data-by placeholder="Name on the form"></div></div>
       <div><label class="field-label">${mode === 'paperless' ? 'Downtime reason *' : 'Notes'}</label><input class="field" data-notes placeholder="${mode === 'paperless' ? 'e.g. Network down 02:00–04:30' : ''}"></div></div>
       <div data-step2 class="hidden"><p class="text-body-md mb-2">Now attach the scan or photo of the signed form.</p><div data-att></div></div>`,

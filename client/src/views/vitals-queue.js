@@ -57,7 +57,7 @@ function layout() {
         { type: 'date', key: 'date', label: 'Date', value: f.date, width: 'w-[150px]' },
         { type: 'select', key: 'doctor_id', label: 'Doctor', options: doctorOptions(), value: f.doctor_id },
       ])}
-      <div class="grid grid-cols-1 xl:grid-cols-[1.4fr_1fr] gap-5 items-start">
+      <div class="grid grid-cols-1 min-[1680px]:grid-cols-2 gap-5 items-start">
         ${tableCard({
           title: 'Awaiting vitals',
           actions: `<span class="font-data-mono text-body-sm text-on-surface-variant" data-count></span>`,

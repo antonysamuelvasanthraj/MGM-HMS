@@ -51,11 +51,14 @@ maintenance.get('/maintenance/assets', requireAuth, h((req) => {
   if (req.query.status && req.query.status !== 'all') { where.push('a.status=?'); args.push(req.query.status); }
   if (req.query.type) { where.push('a.asset_type=?'); args.push(req.query.type); }
   if (req.query.q) { where.push('(a.asset_code LIKE ? OR a.name LIKE ? OR a.location LIKE ? OR a.vendor LIKE ?)'); const l = `%${req.query.q}%`; args.push(l, l, l, l); }
-  return all(`SELECT a.*, d.name department_name,
+  const rows = all(`SELECT a.*, d.name department_name,
       (SELECT count(*) FROM maintenance_tickets t WHERE t.asset_id=a.id AND t.status NOT IN ('resolved','closed')) open_tickets,
       (SELECT count(*) FROM preventive_maintenance p WHERE p.asset_id=a.id AND p.status='scheduled') open_pm
     FROM assets a LEFT JOIN departments d ON d.id=a.department_id ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
     ORDER BY a.status='retired', a.asset_code LIMIT 1000`, ...args);
+  // any member of staff picks the equipment when raising a repair ticket; what it cost and who sold it stay with the engineer
+  if (can(req.user, 'maintenance.view') || can(req.user, 'admin.view')) return rows;
+  return rows.map(({ purchase_cost, vendor, vendor_contact, notes, ...rest }) => rest);
 }));
 
 function cleanAsset(b) {

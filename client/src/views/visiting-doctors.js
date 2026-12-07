@@ -5,12 +5,12 @@
  * accrues it to Visiting Doctors Payable, and a payout clears it with TDS withheld.
  */
 import { page, eyebrow, liveChip, card, live, mountPage, api, can, esc, toast, apiError, busy, bind, kpiRow, kpi, emptyState,
-  money, fmtDate, fmtDateTime, modal, confirmDialog, pill, $, state, modeLabel,
+  money, fmtDate, fmtDateTime, modal, confirmDialog, pill, $, state, modeLabel, withConfirm,
 } from './_kit.js';
 
 const canEdit = () => can('admin.write') || can('finance.write');
 const canPay = () => can('finance.write') || can('admin.write');
-const rule = (d) => (d.share_type === 'fixed' ? `${money(d.share_value)} per case` : `${d.share_value}%`);
+const rule = (d) => (d.share_type === 'fixed' ? `${money(d.share_value)} per case` : `${esc(d.share_value)}%`);
 
 export async function mount(ctx) {
   let rows = [];
@@ -37,7 +37,7 @@ export async function mount(ctx) {
         <td><div class="text-body-md font-semibold">${esc(d.name)} ${d.active ? '' : pill('inactive', 'Inactive')}</div>
           <div class="text-label-sm text-on-surface-variant">${esc([d.speciality, d.qualification, d.mobile].filter(Boolean).join(' · '))}</div></td>
         <td class="text-body-md">${rule(d)}${d.rates?.length ? `<div class="text-label-sm text-on-surface-variant">${d.rates.length} procedure rate${d.rates.length > 1 ? 's' : ''}</div>` : ''}
-          <div class="text-label-sm text-on-surface-variant">TDS ${d.tds_pct}%</div></td>
+          <div class="text-label-sm text-on-surface-variant">TDS ${esc(d.tds_pct)}%</div></td>
         <td class="num">${d.cases ?? '—'}</td><td class="num">${d.earned !== undefined ? money(d.earned, 2) : '—'}</td>
         <td class="num">${d.accrued !== undefined ? money(d.accrued, 2) : '—'}</td><td class="num">${d.paid !== undefined ? money(d.paid, 2) : '—'}</td>
         <td class="num font-semibold ${d.payable > 0.005 ? 'text-warning' : ''}">${d.payable !== undefined ? money(d.payable, 2) : '—'}</td>
@@ -120,7 +120,7 @@ async function openLedger(id, after) {
   try { l = await api.get(`/visiting-doctors/${id}/ledger`); } catch (e) { apiError(e); return; }
   const d = l.doctor;
   modal({
-    title: `${d.name} — share ledger`, subtitle: `${rule(d)} · TDS ${d.tds_pct}%${d.pan ? ` · PAN ${esc(d.pan)}` : ''}`, size: 'xl',
+    title: `${d.name} — share ledger`, subtitle: `${rule(d)} · TDS ${esc(d.tds_pct)}%${d.pan ? ` · PAN ${esc(d.pan)}` : ''}`, size: 'xl',
     body: `<div class="grid grid-cols-2 md:grid-cols-5 gap-2 mb-3">
         ${[['Earned on collections', l.earned], ['Accrued', l.accrued], ['Not yet accrued', l.not_yet_accrued], ['Paid (gross)', l.paid], ['Payable', l.payable]]
           .map(([k, v]) => `<div class="rounded-lg border border-outline-variant p-2"><div class="text-label-sm text-on-surface-variant">${k}</div><div class="font-data-mono font-semibold">${money(v, 2)}</div></div>`).join('')}</div>
@@ -145,7 +145,7 @@ async function openLedger(id, after) {
       ${canPay() && Math.abs(l.not_yet_accrued) >= 0.01 ? `<button class="btn-secondary" data-stmt>Post statement (${money(l.not_yet_accrued, 2)})</button>` : ''}
       ${canPay() && l.payable >= 0.01 ? '<button class="btn-primary" data-pay>Pay</button>' : ''}`,
     onMount(root, close) {
-      root.querySelector('[data-adjust-fee]')?.addEventListener('click',()=>modal({title:'Approve clinical fee adjustment',stack:true,body:'<form data-adjustment class="space-y-3"><div><label class="field-label">Amount (+ increase, − deduction)</label><input class="field" name="amount" type="number" step="0.01" required></div><div><label class="field-label">Reason for clinical fee adjustment *</label><input class="field" name="reason" required></div><div><label class="field-label">Agreement / supporting reference</label><input class="field" name="reference"></div></form>',footer:'<button class="btn-secondary" data-close>Cancel</button><button class="btn-primary" data-approve>Approve adjustment</button>',onMount(dialog,done){dialog.querySelector('[data-approve]').onclick=async()=>{const form=dialog.querySelector('form');if(!form.reportValidity())return;try{await api.post(`/visiting-doctors/${id}/adjustments`,Object.fromEntries(new FormData(form)));done();close();after();openLedger(id,after);}catch(e){apiError(e);}};}}));
+      root.querySelector('[data-adjust-fee]')?.addEventListener('click',()=>modal({title:'Approve clinical fee adjustment',stack:true,body:'<form data-adjustment class="space-y-3"><div><label class="field-label">Amount (+ increase, − deduction)</label><input class="field" name="amount" type="number" step="0.01" required></div><div><label class="field-label">Reason for clinical fee adjustment *</label><input class="field" name="reason" required></div><div><label class="field-label">Agreement / supporting reference</label><input class="field" name="reference"></div></form>',footer:'<button class="btn-secondary" data-close>Cancel</button><button class="btn-primary" data-approve>Approve adjustment</button>',onMount(dialog,done){dialog.querySelector('[data-approve]').onclick=async()=>{const form=dialog.querySelector('form');if(!form.reportValidity())return;if(form.reason.value.trim().length<5){toast('Give the reason in a few words','warning');form.reason.focus();return;}try{await api.post(`/visiting-doctors/${id}/adjustments`,Object.fromEntries(new FormData(form)));done();close();after();openLedger(id,after);}catch(e){apiError(e);}};}}));
       root.querySelector('[data-stmt]')?.addEventListener('click', async (ev) => {
         const ok = await confirmDialog({ title: 'Post this statement?', message: `${money(l.not_yet_accrued, 2)} is booked to Doctor Professional Fees and Visiting Doctors Payable.${l.not_yet_accrued < 0 ? ' It is negative because refunds reduced what was collected.' : ''}`, confirmLabel: 'Post statement' });
         if (!ok) return;
@@ -161,7 +161,7 @@ async function openLedger(id, after) {
 function payDoctor(l, after) {
   const d = l.doctor;
   modal({
-    title: `Pay ${d.name}`, subtitle: `Payable ${money(l.payable, 2)} · TDS ${d.tds_pct}% is withheld and booked to TDS payable`, size: 'md', stack: true,
+    title: `Pay ${d.name}`, subtitle: `Payable ${money(l.payable, 2)} · TDS ${esc(d.tds_pct)}% is withheld and booked to TDS payable`, size: 'md', stack: true,
     body: `<form data-f class="grid grid-cols-2 gap-3">
       <div><label class="field-label">Gross amount *</label><input class="field" name="amount" type="number" min="0.01" step="0.01" max="${l.payable}" value="${l.payable}" required></div>
       <div><label class="field-label">Paid by *</label><select class="field" name="mode"><option value="bank_transfer">Bank transfer</option><option value="upi">UPI</option><option value="cheque">Cheque</option><option value="cash">Cash</option></select></div>
@@ -175,9 +175,14 @@ function payDoctor(l, after) {
       form.amount.addEventListener('input', net); net();
       root.querySelector('[data-save]').onclick = async (ev) => {
         if (!form.reportValidity()) return;
-        busy(ev.currentTarget, true);
-        try { const p = await api.post(`/visiting-doctors/${d.id}/payouts`, Object.fromEntries(new FormData(form))); toast(`${p.payout_no} — ${money(p.net, 2)} paid, TDS ${money(p.tds, 2)}`, 'success'); close(); after(); }
-        catch (e) { apiError(e); busy(ev.currentTarget, false); }
+        const btn = ev.currentTarget;
+        busy(btn, true);
+        try {
+          // cash paid out above the cash in hand is refused; the owner or administrator is asked first
+          const p = await withConfirm((flags) => api.post(`/visiting-doctors/${d.id}/payouts`, { ...Object.fromEntries(new FormData(form)), ...flags }));
+          if (!p) { busy(btn, false); return; }
+          toast(`${p.payout_no} — ${money(p.net, 2)} paid, TDS ${money(p.tds, 2)}`, 'success'); close(); after(); }
+        catch (e) { apiError(e); busy(btn, false); }
       };
     },
   });

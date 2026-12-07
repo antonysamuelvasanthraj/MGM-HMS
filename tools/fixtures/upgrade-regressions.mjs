@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 export async function upgradeRegressions({api,request,login,check,dataDir,stream}) {
   await login('admin');
   const db=new DatabaseSync(path.join(dataDir,'surelyhms.db'));
+  const consultantId=db.prepare("SELECT id FROM users WHERE role='doctor' AND active=1 ORDER BY id LIMIT 1").get().id;
   const day=new Date().toLocaleDateString('en-CA');
   const assertRejected=async(label,url,body,method='POST',status=400)=>{const r=await request(url,body,method);check(label,()=>assert.equal(r.status,status,JSON.stringify(r.body)));};
   try {
@@ -71,7 +72,7 @@ export async function upgradeRegressions({api,request,login,check,dataDir,stream
     const surgeon=await api('/visiting-doctors',{name:'Upgrade fixed surgeon',share_type:'fixed',share_value:30000,tds_pct:0,agreement_reference:'SURGERY-FIXED'});
     const anaesthetist=await api('/visiting-doctors',{name:'Upgrade fixed anaesthetist',share_type:'fixed',share_value:10000,tds_pct:0,agreement_reference:'ANAESTHESIA-FIXED'});
     const freeBed=db.prepare("SELECT id FROM beds WHERE status='vacant' LIMIT 1").get();db.prepare('UPDATE beds SET tariff=0 WHERE id=?').run(freeBed.id);db.prepare("UPDATE services SET price=0 WHERE code IN ('BED-GEN','BED-PVT','BED-ICU')").run();
-    const admission=await api('/ipd/admissions',{patient_id:patient.id,bed_id:freeBed.id,diagnosis:'Synthetic integrated surgery'});
+    const admission=await api('/ipd/admissions',{patient_id:patient.id,bed_id:freeBed.id,consultant_id:consultantId,diagnosis:'Synthetic integrated surgery'});
     const ot=await api('/ipd/ot',{patient_id:patient.id,admission_id:admission.id,procedure:'Upgrade complete surgery',scheduled_at:`${day} 10:00:00`,theatre:'OT-1',visiting_surgeon_id:surgeon.id,visiting_anaesthetist_id:anaesthetist.id,
       charges:[{description:'OT room fee',rate:25000,category:'ot'},{description:'Surgeon professional fee',rate:30000,role:'surgeon'},{description:'Anaesthetist professional fee',rate:10000,role:'anaesthetist'},{description:'Other hospital charges',rate:5000,category:'other'}]});
     await api(`/ipd/ot/${ot.id}`,{consent:1,checklist:{consent:true,site_marked:true,fasting:true,allergy:true,implants:true,blood:true,antibiotic:true,count:true},status:'completed'},'PATCH');
@@ -96,7 +97,7 @@ export async function upgradeRegressions({api,request,login,check,dataDir,stream
     const orders=await api('/orders',{encounter_id:visit.encounter.id,items:[{service_id:labService.id}]});const orderId=orders.orders[0].id;
     await api(`/lab/orders/${orderId}/collect`,{});
     const order=await api(`/lab/orders/${orderId}`);check('lab entry uses matched pregnancy range',()=>{const param=order.params.find(p=>p.id===parameter.id);assert.equal(param.ref_low,10);assert.equal(param.ref_high,14);});
-    const reported=await api(`/lab/orders/${orderId}/results`,{results:[{param_id:parameter.id,value:'15',ref_range:'Incorrect override'}]});
+    const reported=await api(`/lab/orders/${orderId}/results`,{results:[{param_id:parameter.id,value:'15',ref_range:'Incorrect override'}],release_incomplete:true});
     check('validated range flags high without guessing critical',()=>{assert.equal(reported.results[0].flag,'high');assert.ok(reported.results[0].ref_range.includes('Pregnancy'));assert.equal(reported.results[0].method,'Validated method');});
     await api(`/lab/orders/${orderId}/verify`,{});await api(`/lab/params/${parameter.id}`,{method:'New method'},'PATCH');
     const report=await api(`/lab/report/${orderId}`);check('authorised report preserves method snapshot',()=>assert.equal(report.results[0].method,'Validated method'));
@@ -105,7 +106,7 @@ export async function upgradeRegressions({api,request,login,check,dataDir,stream
     // the IP census and the IP register (all reading admissions.financial_category) still said self-pay.
     const creditPatient=await api('/patients',{name:'Collection desk credit patient',gender:'Male',age_years:44});
     const creditBed=db.prepare("SELECT id FROM beds WHERE status='vacant' LIMIT 1").get();
-    const creditAdmission=await api('/ipd/admissions',{patient_id:creditPatient.id,bed_id:creditBed.id,diagnosis:'Category sync regression'});
+    const creditAdmission=await api('/ipd/admissions',{patient_id:creditPatient.id,bed_id:creditBed.id,consultant_id:consultantId,diagnosis:'Category sync regression'});
     const creditBill=await api('/bills',{patient_id:creditPatient.id,bill_type:'IP',encounter_id:creditAdmission.encounter_id,items:[{description:'Ward charge',category:'other',qty:1,rate:500}]});
     const admissionCategory=()=>db.prepare('SELECT financial_category FROM admissions WHERE id=?').get(creditAdmission.id).financial_category;
     check('admission starts self-pay',()=>assert.equal(admissionCategory(),'self'));
@@ -117,7 +118,7 @@ export async function upgradeRegressions({api,request,login,check,dataDir,stream
     // A payer admission is the insurance desk's to move: a payment window must not silently unlink it.
     const payerBed=db.prepare("SELECT id FROM beds WHERE status='vacant' LIMIT 1").get();
     const payerPatient=await api('/patients',{name:'Payer admission guard patient',gender:'Female',age_years:51});
-    const payerAdmission=await api('/ipd/admissions',{patient_id:payerPatient.id,bed_id:payerBed.id,diagnosis:'Payer guard regression'});
+    const payerAdmission=await api('/ipd/admissions',{patient_id:payerPatient.id,bed_id:payerBed.id,consultant_id:consultantId,diagnosis:'Payer guard regression'});
     db.prepare("UPDATE admissions SET financial_category='corporate' WHERE id=?").run(payerAdmission.id);
     const payerBill=await api('/bills',{patient_id:payerPatient.id,bill_type:'IP',encounter_id:payerAdmission.encounter_id,items:[{description:'Ward charge',category:'other',qty:1,rate:400}]});
     await assertRejected('payer charge cannot be collected as patient cash',`/bills/${payerBill.id}/settle`,{request_key:`payer-guard-${payerBill.id}-regression`,category:'credit',lines:[{mode:'cash',amount:400}]});
@@ -128,7 +129,7 @@ export async function upgradeRegressions({api,request,login,check,dataDir,stream
       ||{id:Number(db.prepare("INSERT INTO payers(code,name,payer_type,active) VALUES('ARGREG','Aarogyasri regression','aarogyasri',1)").run().lastInsertRowid),name:'Aarogyasri regression'};
     const schemeBed=db.prepare("SELECT id FROM beds WHERE status='vacant' LIMIT 1").get();
     const schemePatient=await api('/patients',{name:'Mid-stay scheme patient',gender:'Male',age_years:60});
-    const schemeAdmission=await api('/ipd/admissions',{patient_id:schemePatient.id,bed_id:schemeBed.id,diagnosis:'Scheme conversion regression'});
+    const schemeAdmission=await api('/ipd/admissions',{patient_id:schemePatient.id,bed_id:schemeBed.id,consultant_id:consultantId,diagnosis:'Scheme conversion regression'});
     const schemeBill=await api('/bills',{patient_id:schemePatient.id,bill_type:'IP',encounter_id:schemeAdmission.encounter_id,items:[{description:'Ward charge',category:'other',qty:1,rate:900}]});
     await api(`/ipd/admissions/${schemeAdmission.id}/payer`,{financial_category:'aarogyasri',payer_id:schemePayer.id,policy_no:'ARG-REG-001',reason:'Patient produced scheme card after admission'},'PATCH');
     check('mid-stay scheme conversion moves the admission',()=>assert.equal(db.prepare('SELECT financial_category FROM admissions WHERE id=?').get(schemeAdmission.id).financial_category,'aarogyasri'));

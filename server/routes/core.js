@@ -1,12 +1,13 @@
 import { roleSummary, roleDashboard, defaultView, VIEWS, VIEW_PERM } from '../dashboards.js';
 import { Router } from 'express';
 import {
-  h, fail, all, get, one, insert, update, run, today, setting, setSetting, emit, where, nowIso, visibleSettings, SECRET_SETTING, SECRET_MASK, settingInt,
+  h, fail, all, get, one, insert, update, run, today, setting, setSetting, emit, where, nowIso, visibleSettings, SECRET_SETTING, SECRET_MASK, settingInt, dateField,
 } from '../lib.js';
 import { validateSetting, settingsSchema } from '../settings-schema.js';
 import { folderWritable } from '../backup.js';
 import { resetAuthSettings } from '../auth.js';
-import { login, logout, publicUser, requireAuth, requirePerm, can, ROLE_PERMS } from '../auth.js';
+import { login, logout, publicUser, requireAuth, requirePerm, can, ROLE_PERMS, sessionCookie, verifyPassword, hashPassword } from '../auth.js';
+import { checkPassword } from '../password-policy.js';
 import { demoBlocked } from './demo.js';
 import { unreadTotal } from './staff-work.js';
 import { billScope } from './billing.js';
@@ -28,9 +29,14 @@ const recent = (k) => (FAILS.get(k) || []).filter((t) => Date.now() - t < LOCK_M
 setInterval(() => { for (const [k] of FAILS) if (!recent(k).length) FAILS.delete(k); }, WINDOW).unref();
 
 core.post('/auth/login', h((req, res) => {
-  const { username, password, counter_id } = req.body || {};
-  const keys = [`ip:${req.ip}`, `user:${String(username || '').toLowerCase()}`];
-  if (keys.some((k) => recent(k).length >= LIMIT())) return res.status(429).json({ error: 'too_many_attempts', retry_after_minutes: LOCK_MINUTES() });
+  const { password, counter_id } = req.body || {};
+  const username = String(req.body?.username ?? '').trim();
+  // Counted per computer, and per user name on that computer — so wrong tries from elsewhere do not lock a colleague out.
+  // A name guessed from many computers is still slowed, at five times the limit.
+  const name = username.toLowerCase(), wide = `user:${name}`;
+  const keys = [`ip:${req.ip}`, `user:${name}@${req.ip}`];
+  if (keys.some((k) => recent(k).length >= LIMIT()) || recent(wide).length >= LIMIT() * 5) return res.status(429).json({ error: 'too_many_attempts', retry_after_minutes: LOCK_MINUTES() });
+  keys.push(wide);
   const failed = () => { for (const k of keys) FAILS.set(k, [...recent(k), Date.now()]); return res.status(401).json({ error: 'invalid_credentials' }); };
   if (demoBlocked(username)) return failed();   // demo accounts only work in demo mode
   const r = login(username || '', password || '', {
@@ -44,17 +50,36 @@ core.post('/auth/login', h((req, res) => {
   // Views render immediately after login, before /auth/me is called again.
   r.user.counter = counter_id ? get('SELECT * FROM counters WHERE id=?', counter_id) : null;
   insert('audit_log', { user_id: r.user.id, user_name: r.user.name, action: 'login', entity: 'session', ip: req.ip });
-  res.cookie?.('surely_session', r.token, { httpOnly: false, sameSite: 'Lax' });
-  res.setHeader('Set-Cookie', `surely_session=${r.token}; Path=/; SameSite=Lax; Max-Age=86400${req.secure ? '; Secure' : ''}`);
+  res.setHeader('Set-Cookie', sessionCookie(req, r.token));
   res.json(r);
 }));
 
-core.post('/auth/logout', h((req) => { if (req.token) logout(req.token); return { ok: true }; }));
+core.post('/auth/logout', h((req, res) => { if (req.token) logout(req.token); res.setHeader('Set-Cookie', sessionCookie(req, '')); return { ok: true }; }));
+
+/** Change my own password: the current one is asked for, and every other session of mine is signed out. */
+core.post('/auth/password', requireAuth, h((req) => {
+  const b = req.body || {};
+  const u = get('SELECT * FROM users WHERE id=?', req.user.id);
+  const key = `pw:${u.id}`;
+  if (recent(key).length >= LIMIT()) fail(429, 'too_many_attempts', { retry_after_minutes: LOCK_MINUTES() });
+  if (!verifyPassword(String(b.current ?? ''), u.password_hash)) { FAILS.set(key, [...recent(key), Date.now()]); fail(403, 'current_password_wrong'); }
+  FAILS.delete(key);
+  const next = String(b.password ?? '');
+  checkPassword(next, { required: true, username: u.username });
+  if (next === String(b.current)) fail(400, 'password_unchanged');
+  run('UPDATE users SET password_hash=? WHERE id=?', hashPassword(next), u.id);
+  run('DELETE FROM sessions WHERE user_id=? AND token<>?', u.id, req.token || '');
+  emit(req, { topics: ['admin'], event: 'user.saved', data: { id: u.id }, action: 'user.password.change', entity: 'users', entityId: u.id,
+    detail: { before: null, after: { password: '***' }, reason: 'Changed by the user' } });
+  return { ok: true };
+}));
 
 core.get('/auth/me', h((req, res) => {
   if (!req.user) return res.status(401).json({ error: 'not_authenticated' });
   const u = get('SELECT * FROM users WHERE id=?', req.user.id);
   const counter = req.user.counter_id ? get('SELECT * FROM counters WHERE id=?', req.user.counter_id) : null;
+  // every start of the app renews the cookie in its script-proof form (older sign-ins left a readable one)
+  if (req.token) res.setHeader('Set-Cookie', sessionCookie(req, req.token));
   res.json({ user: { ...publicUser(u), counter } });
 }));
 
@@ -160,13 +185,15 @@ core.get('/search', requireAuth, h((req) => {
 
 core.get('/dashboard/summary', requireAuth, h((req) => {
   const scoped=roleSummary(req.user,req.query.date); if(scoped)return scoped;
-  const d = req.query.date || today();
+  const d = dateField(req.query.date, { fallback: today(), code: 'report_date_invalid' });
   const opd = one('SELECT count(*) FROM encounters WHERE visit_date=? AND kind=?', d, 'OP') || 0;
   const pending = one("SELECT count(*) FROM encounters WHERE visit_date=? AND payment_status='pending'", d) || 0;
-  const collections = one('SELECT coalesce(sum(amount),0) FROM payments WHERE pay_date=? AND cancelled=0', d) || 0;
-  const cash = one("SELECT coalesce(sum(amount),0) FROM payments WHERE pay_date=? AND cancelled=0 AND mode='cash'", d) || 0;
-  const digital = collections - cash;
-  const outstanding = one("SELECT coalesce(sum(balance),0) FROM bills WHERE status IN ('unpaid','partial')") || 0;
+  // collections and dues are for the logins that work with money; everyone else gets the counts only
+  const seesMoney = ['finance.view', 'reports.collection', 'payment.collect', 'payment.view', 'dash.owner', 'dash.reception'].some((p) => can(req.user, p));
+  const collections = seesMoney ? one('SELECT coalesce(sum(amount),0) FROM payments WHERE pay_date=? AND cancelled=0', d) || 0 : null;
+  const cash = seesMoney ? one("SELECT coalesce(sum(amount),0) FROM payments WHERE pay_date=? AND cancelled=0 AND mode='cash'", d) || 0 : null;
+  const digital = seesMoney ? collections - cash : null;
+  const outstanding = seesMoney ? one("SELECT coalesce(sum(balance),0) FROM bills WHERE status IN ('unpaid','partial')") || 0 : null;
   const beds = get(`SELECT count(*) total,
                            sum(status='occupied') occupied,
                            sum(status='vacant') vacant,
@@ -315,7 +342,8 @@ core.get('/audit', requirePerm('audit.view'), h((req) => {
 
 /* ------------------------------------------------------------- system info */
 
-core.get('/system/health', h(() => ({
+// Anyone may ask whether the server is up; what it is connected to is for signed-in staff.
+core.get('/system/health', h((req) => (!req.user ? { ok: true, serverTime: nowIso() } : {
   ok: true,
   stations_online: clientCount(),
   db: 'sqlite (local)',

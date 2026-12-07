@@ -226,6 +226,51 @@ function showShell() {
   setInterval(refreshBadgesAndRail, 45000);
 }
 
+/** Change my own password: the current one is asked for, the new one is typed twice. */
+function changeMyPassword() {
+  const min = Math.max(4, parseInt(setting('password_min_length', '6'), 10) || 6);
+  modal({
+    title: 'Change my password', size: 'sm',
+    subtitle: `Signed in as ${esc(state.user.username || state.user.name)}`,
+    body: `<form class="space-y-3" autocomplete="off" data-pw-form>
+        <div><label class="field-label">Current password</label><input class="field" type="password" name="current" autocomplete="current-password" required></div>
+        <div><label class="field-label">New password</label><input class="field" type="password" name="password" autocomplete="new-password" minlength="${min}" required>
+          <p class="text-body-sm text-on-surface-variant mt-1">At least ${min} characters. Not your user name, one repeated character or a common word.</p></div>
+        <div><label class="field-label">New password again</label><input class="field" type="password" name="again" autocomplete="new-password" required></div>
+        <label class="flex items-center gap-2 text-body-md"><input type="checkbox" data-show> Show what I type</label>
+        <p class="text-body-sm text-on-surface-variant">Your other sign-ins (another computer or phone) are signed out when the password changes. This one stays signed in.</p>
+      </form>`,
+    footer: `<button class="btn-secondary" data-close>Cancel</button><button class="btn-primary" data-save>Change password</button>`,
+    onMount(root, close) {
+      const form = root.querySelector('[data-pw-form]');
+      const save = root.querySelector('[data-save]');
+      root.querySelector('[data-show]').onchange = (e) => form.querySelectorAll('input[name]').forEach((i) => { i.type = e.target.checked ? 'text' : 'password'; });
+      form.current.focus();
+      const send = async () => {
+        if (!form.reportValidity()) return;
+        if (form.password.value !== form.again.value) { toast('The two new passwords are not the same', 'warning'); form.again.focus(); form.again.select(); return; }
+        if (form.password.value === form.current.value) { toast('The new password is the same as the current one', 'warning'); form.password.focus(); return; }
+        save.disabled = true;
+        try {
+          await api.post('/auth/password', { current: form.current.value, password: form.password.value });
+          close();
+          toast('Password changed. Use the new one the next time you sign in.', 'success');
+        } catch (err) {
+          save.disabled = false;
+          const { apiError } = await import('./views/_kit.js');
+          apiError(err, 'Password not changed');
+          const wrong = err?.payload?.error === 'current_password_wrong';
+          (wrong ? form.current : form.password).focus();
+          (wrong ? form.current : form.password).select();
+        }
+      };
+      save.onclick = send;
+      form.onsubmit = (e) => { e.preventDefault(); send(); };
+      form.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.matches('input[name]')) { e.preventDefault(); const order = [form.current, form.password, form.again]; const i = order.indexOf(e.target); if (i < 2) order[i + 1].focus(); else send(); } });
+    },
+  });
+}
+
 function initTopbar() {
   /* --- user menu --- */
   $('#user-chip').onclick = () => {
@@ -240,12 +285,16 @@ function initTopbar() {
           ${u.counter ? `<dt class="text-on-surface-variant">Counter</dt><dd>${esc(u.counter.name)}</dd>` : ''}
         </dl>
         <div class="mt-4 pt-3 border-t border-outline-variant flex flex-wrap gap-2">
+          <button class="btn-secondary btn-sm" data-change-password><span class="material-symbols-outlined text-[16px]">key</span> Change my password</button>
           <a href="/my-access" class="btn-secondary btn-sm" data-close>My access & diagnostics</a>
           <a href="/local-sync" class="btn-secondary btn-sm" data-close>Server & sync</a>
         </div>`,
       footer: `<button class="btn-secondary" data-close>Close</button>
                <button class="btn-danger" id="do-signout"><span class="material-symbols-outlined text-[16px]">logout</span> Sign out</button>`,
-      onMount(root, close) { root.querySelector('#do-signout').onclick = () => { close(); signOut(); }; },
+      onMount(root, close) {
+        root.querySelector('#do-signout').onclick = () => { close(); signOut(); };
+        root.querySelector('[data-change-password]').onclick = () => { close(); changeMyPassword(); };
+      },
     });
   };
 
@@ -315,6 +364,10 @@ function initTopbar() {
         if (over()) env?.classList.add('!hidden');
       };
       fit(); setTimeout(fit, 700); window.addEventListener('resize', fit);
+      // widths change when the icon font arrives, the name is filled in or a chip appears: fit again each time
+      document.fonts?.ready?.then(fit).catch(() => {});
+      const right = document.querySelector('#topbar > div')?.lastElementChild;
+      if (right && window.ResizeObserver) new ResizeObserver(() => fit()).observe(right);
     }
   }
 

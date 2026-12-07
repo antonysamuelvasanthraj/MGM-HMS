@@ -31,7 +31,8 @@ else {
     const band = r.lab_section !== last ? `<div class="cat">${esc(r.lab_section || 'Others')}</div>` : '';
     last = r.lab_section;
     const comment = r.test_comment ? `<div class="note"><b>${esc(r.test_comment_title || 'Interpretation')}</b>\n${esc(r.test_comment)}</div>` : '';
-    return `${band}<h2>${esc(r.service_name)}</h2>
+    const amended = r.amended ? `<div class="note"><b>Amended report (version ${esc(String(r.amended.version))})</b>${r.amended.reason ? ` — ${esc(r.amended.reason)}` : ''}${r.amended.at ? ` — ${esc(String(r.amended.at).slice(0, 16))}` : ''}. It replaces the report released earlier.</div>` : '';
+    return `${band}<h2>${esc(r.service_name)}</h2>${amended}
       <table><thead><tr><th>Test</th><th style="text-align:right">Result</th><th>Flag</th><th>Unit</th><th>Reference</th></tr></thead><tbody>
       ${r.results.map((x) => x.heading ? `<tr><td colspan="5" style="font-weight:700;padding-top:10px">${esc(x.name)}</td></tr>` : `<tr><td>${esc(x.name)}${x.method ? `<div style="font-size:11px;color:var(--muted)">Method: ${esc(x.method)}</div>` : ''}</td>
         <td class="num ${x.flag === 'critical' ? 'crit' : ''}">${esc(x.value)}</td><td class="flag ${x.flag === 'critical' ? 'crit' : ''}">${flagText(x.flag)}</td>

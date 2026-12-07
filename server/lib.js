@@ -14,13 +14,110 @@ export const h = (fn) => (req, res) => {
     if (!res.headersSent) res.json(out === undefined ? null : out);
   } catch (e) {
     if (e && e.http) return res.status(e.http).json({ error: e.message, ...e.extra });
+    // a database rule refused the row (a missing value, a record that does not exist, a duplicate):
+    // that is the caller's mistake, answered in plain words — never the raw SQL text
+    const refused = databaseRefusal(e);
+    if (refused) {
+      console.error('[api]', req.method, req.originalUrl, String(e.message || e));
+      return res.status(refused.http).json({ error: refused.error, ...(refused.field ? { fields: [refused.field.replace(/_/g, ' ')] } : {}) });
+    }
     console.error('[api]', req.method, req.originalUrl, e);
-    res.status(500).json({ error: 'server_error', detail: String(e.message || e) });
+    res.status(500).json({ error: 'server_error' });
   }
 };
 
+/** A constraint the database enforced, as an answer a desk can act on. */
+function databaseRefusal(e) {
+  if (e?.code !== 'ERR_SQLITE_ERROR') return null;
+  const m = String(e.message || '');
+  let x;
+  if ((x = m.match(/^NOT NULL constraint failed: \w+\.(\w+)/))) return { http: 400, error: 'value_required', field: x[1] };
+  if (/^FOREIGN KEY constraint failed/.test(m)) return { http: 400, error: 'linked_record_not_found' };
+  if ((x = m.match(/^UNIQUE constraint failed: \w+\.(\w+)/))) return { http: 409, error: 'already_exists', field: x[1] };
+  if (/^CHECK constraint failed/.test(m)) return { http: 400, error: 'value_not_allowed' };
+  return null;
+}
+
 export function fail(http, message, extra) {
   const e = new Error(message); e.http = http; e.extra = extra || {}; throw e;
+}
+
+/** A real calendar date written YYYY-MM-DD (2026-02-30 and "yesterday" are not). */
+export function isDate(v) {
+  if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return false;
+  const d = new Date(`${v}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === v && v >= '1900-01-01';
+}
+/**
+ * A date a form sent, checked: empty gives the fallback; anything that is not a real date, or lies
+ * outside the allowed side of today, is refused with a plain error code.
+ *   dateField(b.spent_on, { code: 'expense_date_invalid', future: false })
+ */
+export function dateField(v, { fallback = null, code = 'date_invalid', future = true, past = true } = {}) {
+  if (v === undefined || v === null || v === '') return fallback;
+  const s = String(v).slice(0, 10);
+  if (!isDate(s)) fail(400, code);
+  if (!future && s > today()) fail(400, code, { reason: 'future_date' });
+  if (!past && s < today()) fail(400, code, { reason: 'past_date' });
+  return s;
+}
+/** A date-and-time a form sent ("2026-12-07 14:30" or with a T), or the fallback when empty. */
+export function stampField(v, { fallback = null, code = 'date_invalid' } = {}) {
+  if (v === undefined || v === null || v === '') return fallback;
+  const s = String(v).trim().replace('T', ' ');
+  if (!/^\d{4}-\d{2}-\d{2}( \d{2}:\d{2}(:\d{2})?)?$/.test(s) || !isDate(s.slice(0, 10))) fail(400, code);
+  const [hh, mm] = (s.slice(11, 16) || '00:00').split(':').map(Number);
+  if (hh > 23 || mm > 59) fail(400, code);
+  return s;
+}
+/** A person's name as it goes on the record: text with a letter in it, single-spaced, at most 120 characters. */
+export function personName(v, code = 'name_required') {
+  if (v === undefined || v === null || typeof v === 'object') fail(400, code);
+  const s = String(v).replace(/\s+/g, ' ').trim();
+  if (!s) fail(400, code);
+  if (s.length > 120) fail(400, 'name_too_long', { limit: 120 });
+  if (!/\p{L}/u.test(s)) fail(400, 'name_invalid');
+  return s;
+}
+const GENDER_WORDS = { male: 'Male', m: 'Male', female: 'Female', f: 'Female', other: 'Other', o: 'Other', transgender: 'Other' };
+/** Male / Female / Other however it was typed; anything else is refused. Empty gives the fallback. */
+export function genderOf(v, { fallback = null } = {}) {
+  if (v === undefined || v === null || typeof v === 'object' || String(v).trim() === '') return fallback;
+  return GENDER_WORDS[String(v).trim().toLowerCase()] || fail(400, 'gender_invalid', { allowed: ['Male', 'Female', 'Other'] });
+}
+/** One of a fixed list of words, or the fallback when empty; anything else is refused. */
+export function oneOf(v, list, { fallback = null, code = 'value_not_allowed' } = {}) {
+  if (v === undefined || v === null || v === '') return fallback;
+  if (!list.includes(v)) fail(400, code, { allowed: list });
+  return v;
+}
+
+// [field, lowest, highest, name on the form]
+export const VITAL_LIMITS = [
+  ['bp_sys', 40, 300, 'BP upper'], ['bp_dia', 20, 200, 'BP lower'], ['pulse', 20, 300, 'Pulse'], ['temp_f', 80, 113, 'Temperature °F'],
+  ['spo2', 30, 100, 'SpO₂'], ['resp_rate', 4, 80, 'Respiratory rate'], ['weight_kg', 0.2, 400, 'Weight kg'], ['height_cm', 20, 260, 'Height cm'],
+  ['grbs', 10, 1500, 'Blood sugar'], ['pain_score', 0, 10, 'Pain score'],
+];
+const ARREST_ZERO = ['bp_sys', 'bp_dia', 'pulse', 'spo2', 'resp_rate'];
+/**
+ * Typed vitals, checked. A value no living person shows is a slipped key, not a reading, and is refused
+ * (the screens' own warnings cover the merely unusual). Returns how many values were measured.
+ * `arrest` lets a zero through for pulse, pressure, SpO₂ and breathing — a collapsed arrival has none.
+ */
+export function checkVitals(b, { arrest = false } = {}) {
+  const bad = [];
+  let measured = 0;
+  for (const [k, lo, hi, label] of VITAL_LIMITS) {
+    const raw = b?.[k];
+    if (raw === undefined || raw === null || raw === '') continue;
+    const v = Number(raw);
+    if (arrest && v === 0 && ARREST_ZERO.includes(k)) { measured++; continue; }
+    if (!Number.isFinite(v) || v < lo || v > hi) bad.push(`${label} (${lo}–${hi})`); else measured++;
+  }
+  if (bad.length) fail(400, 'vitals_out_of_range', { fields: bad });
+  const s = num(b?.bp_sys, null), d = num(b?.bp_dia, null);
+  if (s !== null && d !== null && s > 0 && d >= s) fail(400, 'vitals_out_of_range', { fields: ['BP: the lower figure must be below the upper'] });
+  return measured;
 }
 
 export function requireOrderClearance(order) {
@@ -150,6 +247,9 @@ export function recalcBill(billId) {
     const closed=sums.received>0&&open<0.005&&patient<0.005;
     update('insurance_claims',linked.claim_id,{settled:money(sums.received),disallowed:money(sums.disallowed),...(closed?{status:'settled',settled_at:nowIso()}:c?.status==='settled'?{status:'claim_submitted',settled_at:null}:{})});
   }
+  // the visit's own "paid / pending" word follows its bill on every change — a new charge on a running
+  // stay, a refund, a cancelled receipt — not only when money is taken
+  if (b.encounter_id) syncEncounterPayment(b.encounter_id);
   return get('SELECT * FROM bills WHERE id=?', billId);
 }
 
@@ -161,8 +261,14 @@ export function syncEncounterPayment(encounterId) {
     `SELECT * FROM bills WHERE encounter_id=? AND bill_type=? AND status<>'cancelled'
       ORDER BY id LIMIT 1`, encounterId, enc.kind === 'EMG' ? 'ER' : enc.kind === 'IP' ? 'IP' : 'OP');
   if (!consultBill) return enc;
+  const nothingHeld = Math.abs(consultBill.paid || 0) <= 0.005 && !(consultBill.covered_amount > 0) && !(consultBill.waived_amount > 0);
+  // a bill with no lines yet and no money on it (a stay just admitted) says nothing about payment
+  if (nothingHeld && !one('SELECT count(*) FROM bill_items WHERE bill_id=?', consultBill.id)) return enc;
   const settled = ['paid', 'covered'].includes(consultBill.status);
-  const ps = settled ? 'paid' : consultBill.paid > 0 || consultBill.covered_amount > 0 ? 'partial' : 'pending';
+  // a fee handed back in full nets the bill to nothing, but that is not a paid visit
+  const refunded = settled && nothingHeld && consultBill.total <= 0.005
+    && one("SELECT count(*) FROM bill_items WHERE bill_id=? AND category='refund'", consultBill.id) > 0;
+  const ps = refunded ? 'refunded' : settled ? 'paid' : consultBill.paid > 0 || consultBill.covered_amount > 0 ? 'partial' : 'pending';
   if (ps !== enc.payment_status) {
     update('encounters', encounterId, { payment_status: ps });
     return get('SELECT * FROM encounters WHERE id=?', encounterId);
@@ -252,7 +358,9 @@ export function clearSettingCache(key) { if (key) settingsCache.delete(key); els
 export const REQUESTED_BY_SQL = `coalesce(nullif(o.referred_by,''), CASE WHEN u.role='doctor' THEN u.name END,
   (SELECT dn.name FROM users dn WHERE dn.id=e.doctor_id), nullif(e.referred_by,''), u.name)`;
 
-export const SECRET_SETTING = (k) => k === 'sms_gateway_header' || /secret|token|password|api_?key/i.test(k);
+// named like credentials, but plain choices every desk may read
+const PLAIN_SETTINGS = new Set(['token_reset', 'password_min_length']);
+export const SECRET_SETTING = (k) => !PLAIN_SETTINGS.has(k) && (k === 'sms_gateway_header' || /secret|token|password|api_?key/i.test(k));
 export const SECRET_MASK = '••••••••';
 /**
  * Settings as a screen or printout may see them. Gateway keys and secrets are masked unless the user

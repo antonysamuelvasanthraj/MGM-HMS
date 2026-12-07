@@ -300,6 +300,27 @@ export function migrateUpgrade(db) {
     setFlag(db, 'payer_approval_optional_2026_11');
   }
 
+  /* ---------------------------------------------- lab report amendments (old version kept) and an order's own cancel reason */
+  add('orders', 'lab_version_no', 'INTEGER NOT NULL DEFAULT 1');
+  add('orders', 'lab_amend_reason', 'TEXT');
+  add('orders', 'lab_amended_at', 'TEXT');
+  add('orders', 'lab_amended_by', 'INTEGER REFERENCES users(id)');
+  add('orders', 'cancel_reason', 'TEXT');
+  add('orders', 'cancelled_by', 'INTEGER REFERENCES users(id)');
+  add('orders', 'cancelled_at', 'TEXT');
+  /* an issued certificate is cancelled (with who and why) and a corrected one points back to it */
+  add('bills', 'approval_amount', 'REAL');                                  // a discount waiting for approval: the whole bill discount asked for
+  add('bills', 'approval_reason', 'TEXT');
+  add('certificates', 'cancel_reason', 'TEXT');
+  add('certificates', 'cancelled_by', 'INTEGER REFERENCES users(id)');
+  add('certificates', 'cancelled_at', 'TEXT');
+  add('certificates', 'replaces_id', 'INTEGER REFERENCES certificates(id)');
+  db.exec(`CREATE TABLE IF NOT EXISTS lab_report_versions (
+    id INTEGER PRIMARY KEY, order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE, version_no INTEGER NOT NULL,
+    results TEXT NOT NULL, remarks TEXT, verified_by INTEGER REFERENCES users(id), verified_at TEXT, amendment_reason TEXT,
+    superseded_by INTEGER REFERENCES users(id), superseded_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+    UNIQUE(order_id, version_no))`);
+
   /* ---------------------------------------------- demo tariffs: zero-priced lab tests and procedures get a demo amount (doctor fees stay unset) */
   if (!flag(db, 'demo_tariffs_2026_11')) {
     db.prepare("UPDATE services SET price=150, updated_at=datetime('now','localtime') WHERE active=1 AND category='lab' AND (price IS NULL OR price=0)").run();

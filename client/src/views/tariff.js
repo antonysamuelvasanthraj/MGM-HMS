@@ -7,6 +7,10 @@ import {
   $, $$, esc, bind, toast, modal, renderRows, pill, money, fmtDate, kpi, titleCase, emptyState,
 } from './_kit.js';
 
+// the same rules the server applies: rates belong to the tariff keeper; the lab in-charge may add a lab test; a kit is also the stores in-charge's
+const mayAddService = () => can('tariff.write') || (state.user?.role === 'lab_admin' && can('staff.manage') && can('lab.verify'));
+const mayKit = () => can('admin.write') || can('tariff.write') || can('inventory.approve');
+
 let tab = 'services';
 let f = { category: '', q: '' };
 let services = [];
@@ -30,7 +34,7 @@ export async function mount(ctx) {
       // an active service at ₹0 is billed free every time it is ordered
       { label: 'Priced at ₹0', value: services.filter((s) => s.active && !(s.price > 0)).length, icon: 'money_off',
         tone: services.some((s) => s.active && !(s.price > 0)) ? 'danger' : 'success',
-        sub: services.some((s) => s.active && !(s.price > 0)) ? `Billed free: ${services.filter((s) => s.active && !(s.price > 0)).slice(0, 3).map((s) => s.name).join(', ')}` : 'Every active service has a price' },
+        sub: services.some((s) => s.active && !(s.price > 0)) ? `Billed free: ${services.filter((s) => s.active && !(s.price > 0)).slice(0, 3).map((s) => esc(s.name)).join(', ')}` : 'Every active service has a price' },
     ].map(kpi).join('');
     paint(root);
   }
@@ -53,7 +57,7 @@ function layout() {
     title: 'Doctor Fees & Service Tariff',
     subtitle: 'Consultation fees, service prices and payer rates.',
     actions: `<button class="btn-secondary" data-export><span class="material-symbols-outlined text-[18px]">download</span> Export</button>
-      ${can('admin.view') ? `<button class="btn-primary" data-new-svc><span class="material-symbols-outlined text-[18px]">add</span> Add a service</button>` : ''}`,
+      ${mayAddService() ? `<button class="btn-primary" data-new-svc><span class="material-symbols-outlined text-[18px]">add</span> ${can('tariff.write') ? 'Add a service' : 'Add a lab test'}</button>` : ''}`,
     body: `
       ${kpiRow([], 4)}
       <div class="card p-3 mb-4 text-body-sm text-on-surface-variant">OP consultation: use the Doctor consultation fees tab. Bed charges: the bed rate in Wards &amp; Beds takes priority over the bed service tariff. Daily IP charges: added to the admission charge plan. Hospital packages: configure in Packages; TPA and scheme packages and agreed service rates: configure in Payers &amp; TPAs.</div>
@@ -111,8 +115,8 @@ function paint(root) {
         <td class="num">${s.gst_pct ? `${s.gst_pct}%` : '—'}</td>
         <td class="num">${s.tat_minutes ? `${s.tat_minutes}m` : '—'}</td>
         <td>${s.active ? '<span class="pill-success pill-dot">Active</span>' : '<span class="pill-neutral">Inactive</span>'}</td>
-        <td class="text-right whitespace-nowrap">${can('admin.view') && ['procedure', 'emergency'].includes(s.category) ? `<button class="btn-ghost btn-xs" data-kit="${s.id}" title="Standard consumables">Kit${s.consumables_included ? ' ✓' : ''}</button>` : ''}
-          ${can('admin.view') ? `<button class="btn-secondary btn-xs" data-edit-svc="${s.id}">Edit</button>` : ''}</td>
+        <td class="text-right whitespace-nowrap">${mayKit() && ['procedure', 'emergency'].includes(s.category) ? `<button class="btn-ghost btn-xs" data-kit="${s.id}" title="Standard consumables">Kit${s.consumables_included ? ' ✓' : ''}</button>` : ''}
+          ${can('tariff.write') ? `<button class="btn-secondary btn-xs" data-edit-svc="${s.id}">Edit</button>` : ''}</td>
       </tr>`).join('') || `<tr><td colspan="9" class="py-10 text-center text-on-surface-variant">No services match.</td></tr>`}
       </tbody></table>`;
   } else {

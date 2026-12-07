@@ -142,6 +142,10 @@ export function acct(key) {
   return a;
 }
 export const accountId = (ref) => (typeof ref === 'number' ? ref : acct(ref).id);
+/** What the books hold in an account right now (debits less credits) — cash in hand for 'cash'. */
+export function accountBalance(ref) {
+  return round2(one('SELECT coalesce(sum(debit-credit),0) FROM journal_lines WHERE account_id=?', accountId(ref)) || 0);
+}
 
 /* -------------------------------------------------------------- vocabulary */
 

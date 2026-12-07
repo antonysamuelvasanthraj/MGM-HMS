@@ -271,7 +271,7 @@ async function issueRequest(r, after) {
   try { list = await api.get('/stores/items?all=1'); } catch (e) { apiError(e); return; }
   const avail = (id, st) => list.find((i) => i.id === id)?.stock.find((s) => s.store === st)?.qty || 0;
   modal({
-    title: `Issue ${r.request_no}`, subtitle: `${esc(r.department_name)}${r.purpose ? ` · ${r.purpose}` : ''}`, size: 'lg',
+    title: `Issue ${r.request_no}`, subtitle: `${esc(r.department_name)}${r.purpose ? ` · ${esc(r.purpose)}` : ''}`, size: 'lg',
     body: `<form data-f class="space-y-3"><div class="grid grid-cols-2 gap-3"><div><label class="field-label">From store</label>${storeSelect('store', r.store)}</div>
         <div><label class="field-label">Handed to</label><input class="field" name="issued_to" placeholder="Name of the person collecting"></div></div>
       <table class="tbl"><thead><tr><th>Item</th><th class="text-right">Pending</th><th class="text-right">In this store</th><th>Issue now</th></tr></thead><tbody data-ilines></tbody></table></form>`,

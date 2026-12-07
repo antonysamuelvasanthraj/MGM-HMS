@@ -111,7 +111,7 @@ function layout() {
         { type: 'date', key: 'date', label: 'Date', value: f.date, width: 'w-[150px]' },
       ])}
       ${card({ title: 'With the doctor now', pad: false, body: `<table class="tbl"><tbody data-serving></tbody></table>` })}
-      <div class="grid grid-cols-1 xl:grid-cols-[1.5fr_1fr] gap-5 items-start">
+      <div class="grid grid-cols-1 2xl:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)] gap-5 items-start">
         ${tableCard({
           title: 'Waiting', subtitle: 'Token order; held-back patients show the exact reason',
           actions: `<span class="font-data-mono text-body-sm text-on-surface-variant" data-count></span>`,

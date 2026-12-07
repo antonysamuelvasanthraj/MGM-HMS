@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import {
   h, fail, all, get, one, insert, update, run, nextNo, today, where, emit, num, money,
-  recalcBill, patientCard, tx, nowIso, priceFor, publish, setting,
+  recalcBill, patientCard, tx, nowIso, priceFor, publish, setting, dateField, stampField, oneOf, checkVitals,
 } from '../lib.js';
 import { requireAuth, requirePerm, requireAnyPerm, can } from '../auth.js';
 import { ensurePayerCase, isApprovedStage } from '../payer-cases.js';
@@ -13,12 +13,16 @@ import { admissionForUser, canReadAdmissionClinical } from '../admission-access.
 import { refund, takePayment, tagPayments, tagReceiptRows } from '../payments.js';
 import { collectionPolicy } from '../collection-policy.js';
 import { feeSnapshot } from '../doctor-fees.js';
-import { convertPayer, mayChangePayer, needsApproval } from '../payer-convert.js';
+import { convertPayer, mayChangePayer, needsApproval, CATEGORIES as PAYER_CATEGORIES } from '../payer-convert.js';
+import { checkRateFloor } from '../discount-policy.js';
 import { paperAllowed } from '../operating-mode.js';
+import { cleanPatientFields, identityFields } from './patients.js';
 import { checklistGaps, OT_CHECKLIST_KEYS } from '../ot-checklist.js';
 
 export const ipd = Router();
 const TOPICS = ['ipd', 'dashboard'];
+/** The local calendar date some hours from now, as YYYY-MM-DD. */
+const dateAhead = (hours) => { const d = new Date(Date.now() + hours * 3600000), p = (n) => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`; };
 ipd.get('/admissions/:id/form-defaults', requirePerm('ipd.view'), h(req=>{
  if(!can(req.user,'ipd.admit')&&!can(req.user,'ipd.discharge')&&!can(req.user,'admin.manage'))fail(403,'forbidden');
  const a=get(`SELECT a.*,p.name patient_name,p.kin_name,p.kin_relation,p.kin_mobile,p.mobile FROM admissions a JOIN patients p ON p.id=a.patient_id WHERE a.id=?`,+req.params.id)||fail(404,'admission_not_found');
@@ -76,7 +80,8 @@ ipd.get('/admissions/:id/print-pack', requirePerm('ipd.view'), h(req=>{
   }
   const clinical=canReadAdmissionClinical(req.user),released=a.summary_status==='final'&&can(req.user,'ipd.discharge');
   const diagnostics=clinical||released?all(`SELECT id,order_no,label,category,status,verified_at FROM orders WHERE encounter_id IN (?,?) AND status<>'cancelled' ${clinical?'':"AND status IN ('verified','completed')"} ORDER BY id`,a.encounter_id,er||-1):[];
-  for(const o of diagnostics){o.results=all('SELECT name,value,unit,ref_range,flag FROM lab_results WHERE order_id=? ORDER BY id',o.id);o.reports=all(`SELECT technique,findings,impression,advice,status,signed_at FROM reports WHERE order_id=? ${clinical?'':"AND status IN ('final','amended')"} ORDER BY id`,o.id);}
+  // lab values show on the ward once the report is released; a part result is not shown
+  for(const o of diagnostics){o.results=['verified','completed'].includes(o.status)?all('SELECT name,value,unit,ref_range,flag FROM lab_results WHERE order_id=? ORDER BY id',o.id):[];o.reports=all(`SELECT technique,findings,impression,advice,status,signed_at FROM reports WHERE order_id=? ${clinical?'':"AND status IN ('final','amended')"} ORDER BY id`,o.id);}
   return {admission:{id:a.id,ip_no:a.ip_no,status:a.status,patient_name:a.patient_name,uhid:a.uhid,mobile:a.mobile,referral_name:a.referral_name,age_years:a.age_years,gender:a.gender,admitted_at:a.admitted_at,discharged_at:a.discharged_at,consultant_name:a.consultant_name,ward_name:a.ward_name,bed_no:a.bed_no,financial_category:a.financial_category,claim:a.claim,diagnosis:clinical||released?a.diagnosis:null},bills,clinical:clinical||released?{diagnosis:a.diagnosis,summary_status:a.summary_status,summary:a.discharge_summary,summary_json:a.summary_json,diagnostics,consultations:clinical?all('SELECT c.diagnosis,c.plan,c.advice,c.created_at,u.name doctor_name FROM consultations c LEFT JOIN users u ON u.id=c.doctor_id WHERE c.encounter_id IN (?,?) ORDER BY c.id',a.encounter_id,er||-1):[]}:null};
 }));
 
@@ -120,8 +125,10 @@ ipd.patch('/beds/:id', requirePerm('ipd.manage'), h((req) => {
   // Tariff, class and number are set-up changes: administrators only. A new tariff applies to new bed charges.
   for (const k of ['tariff', 'class', 'bed_no']) if (k in req.body) {
     if (!can(req.user, 'admin.write')) fail(403, 'forbidden', { need: 'admin.write' });
-    patch[k] = k === 'tariff' ? money(num(req.body.tariff)) : String(req.body[k]).trim();
+    patch[k] = k === 'tariff' ? bedTariff(req.body.tariff, before.ward_id) : String(req.body[k]).trim().slice(0, 40);
+    if (k !== 'tariff' && !patch[k]) fail(400, 'value_required', { fields: [k] });
   }
+  if (!Object.keys(patch).length) return before;
   update('beds', before.id, patch);
   const row = get('SELECT * FROM beds WHERE id=?', before.id);
   emit(req, { topics: TOPICS, event: 'bed.updated', data: row,
@@ -160,15 +167,26 @@ ipd.get('/wards', requireAuth, h(() => {
   return { wards, kinds: WARD_KINDS };
 }));
 
+/** The daily charge of a new bed: what was typed, else what the ward's other beds charge (never a silent ₹0 beside ₹1,500 beds). */
+function bedTariff(v, wardId) {
+  if (v === undefined || v === null || v === '') {
+    return wardId ? (one('SELECT tariff FROM beds WHERE ward_id=? AND tariff>0 GROUP BY tariff ORDER BY count(*) DESC, tariff DESC LIMIT 1', wardId) ?? 0) : 0;
+  }
+  const n = Number(v);
+  if (!Number.isFinite(n) || n < 0 || n > 1000000) fail(400, 'tariff_invalid');
+  return money(n);
+}
+
 ipd.post('/wards', requirePerm('admin.write'), h((req) => {
   const b = req.body || {};
   const code = String(b.code || '').trim().toUpperCase(), name = String(b.name || '').trim();
   if (!/^[A-Z0-9-]{2,12}$/.test(code) || !name) fail(400, 'code_and_name_required');
   if (!WARD_KINDS.includes(b.kind)) fail(400, 'ward_kind_invalid');
   if (get('SELECT 1 FROM wards WHERE upper(code)=? OR lower(name)=lower(?)', code, name)) fail(409, 'ward_exists');
+  const tariff = bedTariff(b.tariff, null);
   const id = insert('wards', { code, name, floor: b.floor || null, kind: b.kind });
   const count = Math.min(60, Math.max(0, num(b.beds, 0)));
-  for (let i = 1; i <= count; i++) insert('beds', { ward_id: id, bed_no: `${code}-${String(i).padStart(2, '0')}`, class: b.class || b.kind, tariff: money(num(b.tariff, 0)), status: 'vacant' });
+  for (let i = 1; i <= count; i++) insert('beds', { ward_id: id, bed_no: `${code}-${String(i).padStart(2, '0')}`, class: b.class || b.kind, tariff, status: 'vacant' });
   emit(req, { topics: TOPICS, event: 'bed.updated', data: { ward_id: id }, action: 'ward.create', entity: 'wards', entityId: id, detail: { after: { code, name, kind: b.kind, beds: count, tariff: b.tariff } } });
   return get('SELECT * FROM wards WHERE id=?', id);
 }));
@@ -188,16 +206,17 @@ ipd.post('/wards/:id/beds', requirePerm('admin.write'), h((req) => {
   const w = get('SELECT * FROM wards WHERE id=?', +req.params.id);
   if (!w) fail(404, 'ward_not_found');
   const count = Math.min(60, Math.max(1, num(req.body?.count, 1)));
+  const tariff = bedTariff(req.body?.tariff, w.id);
   const existing = all('SELECT bed_no FROM beds WHERE ward_id=?', w.id).map((b) => b.bed_no);
   let n = existing.length, made = 0;
   while (made < count) {
     n++;
     const bed_no = `${w.code}-${String(n).padStart(2, '0')}`;
     if (existing.includes(bed_no)) continue;
-    insert('beds', { ward_id: w.id, bed_no, class: req.body?.class || w.kind, tariff: money(num(req.body?.tariff, 0)), status: 'vacant' });
+    insert('beds', { ward_id: w.id, bed_no, class: req.body?.class || w.kind, tariff, status: 'vacant' });
     made++;
   }
-  emit(req, { topics: TOPICS, event: 'bed.updated', data: { ward_id: w.id }, action: 'bed.create', entity: 'wards', entityId: w.id, detail: { after: { beds: made, tariff: req.body?.tariff } } });
+  emit(req, { topics: TOPICS, event: 'bed.updated', data: { ward_id: w.id }, action: 'bed.create', entity: 'wards', entityId: w.id, detail: { after: { beds: made, tariff } } });
   return { ok: true, added: made };
 }));
 
@@ -346,7 +365,7 @@ function summaryPrefill(a) {
   const encs = [a.encounter_id, erCase?.encounter_id].filter(Boolean);
   const inEnc = `(${encs.map(() => '?').join(',')})`;
   const lab = all(`SELECT o.id, o.label, date(coalesce(o.verified_at,o.completed_at,o.ordered_at)) d FROM orders o
-    WHERE o.encounter_id IN ${inEnc} AND o.category='lab' AND o.status IN ('verified','completed','reported') ORDER BY o.id`, ...encs)
+    WHERE o.encounter_id IN ${inEnc} AND o.category='lab' AND o.status IN ('verified','completed') ORDER BY o.id`, ...encs)
     .map((o) => {
       const res = all('SELECT name, value, unit, flag FROM lab_results WHERE order_id=? ORDER BY id', o.id)
         .map((r) => `${r.name} ${r.value ?? ''}${r.unit ? ` ${r.unit}` : ''}${r.flag ? ` (${r.flag})` : ''}`).join(', ');
@@ -460,14 +479,20 @@ ipd.post('/admissions', requirePerm('ipd.admit'), h((req) => {
   if (!['vacant', 'reserved'].includes(bed.status)) fail(409, 'bed_unavailable', { status: bed.status });
   const already = get("SELECT ip_no FROM admissions WHERE patient_id=? AND status NOT IN ('discharged','requested')", patient.id);
   if (already) fail(409, 'already_admitted', { ip_no: already.ip_no });
+  // every stay has a treating doctor (the admit form asks for one)
+  const consultant = get("SELECT id FROM users WHERE id=? AND role='doctor' AND active=1", num(b.consultant_id, -1));
+  if (!consultant) fail(400, b.consultant_id ? 'consultant_invalid' : 'consultant_required');
+  if (b.financial_category && b.financial_category !== 'scheme' && !PAYER_CATEGORIES.includes(b.financial_category)) fail(400, 'category_invalid', { allowed: PAYER_CATEGORIES });
   const er = b.emergency_id ? get('SELECT * FROM emergency_cases WHERE id=?', num(b.emergency_id)) : null;
+  if (b.emergency_id && (!er || er.patient_id !== patient.id)) fail(400, 'emergency_case_patient_mismatch');
   return tx(() => {
     const encId = insert('encounters', {
       encounter_no: nextNo('encounter'), patient_id: patient.id, kind: 'IP', visit_type: 'new',
-      doctor_id: num(b.consultant_id, null), stage: 'services_pending', payment_status: 'pending',
+      doctor_id: consultant.id, stage: 'services_pending', payment_status: 'pending',
       created_by: req.user.id,
     });
-    const category = b.financial_category === 'scheme' ? 'aarogyasri' : (b.financial_category || patient.payer_type || 'self');
+    const category = b.financial_category === 'scheme' ? 'aarogyasri'
+      : (b.financial_category || (PAYER_CATEGORIES.includes(patient.payer_type) ? patient.payer_type : 'self'));
     if (category !== 'self' && (b.payer_id || b.policy_no)) {
       const py = b.payer_id ? get('SELECT * FROM payers WHERE id=?', num(b.payer_id)) : null;
       if (b.payer_id && !py) fail(400, 'payer_not_found');
@@ -476,8 +501,8 @@ ipd.post('/admissions', requirePerm('ipd.admit'), h((req) => {
     }
     const aid = insert('admissions', {
       ip_no: nextNo('ip'), patient_id: patient.id, encounter_id: encId, bed_id: bed.id,
-      consultant_id: num(b.consultant_id, null), status: 'admitted',
-      diagnosis: b.diagnosis, financial_category: category,
+      consultant_id: consultant.id, status: 'admitted',
+      diagnosis: b.diagnosis === undefined || b.diagnosis === null ? null : String(b.diagnosis).trim().slice(0, 2000), financial_category: category,
       deposit: 0, created_by: req.user.id, emergency_id: b.emergency_id ? num(b.emergency_id) : null,
       admission_type: ['emergency', 'planned', 'daycare', 'transfer_in'].includes(b.admission_type) ? b.admission_type : (er ? 'emergency' : 'planned'),
       attendant_name: b.attendant_name || patient.kin_name || er?.brought_by || null,
@@ -529,43 +554,72 @@ ipd.patch('/admissions/:id/payer', requireAuth, h(req => tx(() => {
   return {...admissionForUser({...updatedAdmission,claim_id:r.claim?.id || null}, req.user),conversion:r.after};
 })));
 
-ipd.patch('/admissions/:id', requireAuth, h((req) => {
+// What may be set on a running stay, and from which state. "discharged" is set only by the discharge route
+// (clearance, dues, bed release); the payer category only by the guarded payer change (PATCH …/payer).
+const STAY_STATUS_FROM = {
+  admitted: ['discharge_initiated', 'clinically_cleared', 'financially_cleared'],   // a discharge started by mistake is taken back
+  discharge_initiated: ['admitted'],
+  clinically_cleared: ['admitted', 'discharge_initiated'],
+};
+const DISCHARGE_TYPE_KEYS = [...Object.keys(DISCHARGE_TYPES), 'death', 'absconded'];
+
+ipd.patch('/admissions/:id', requireAuth, h((req) => tx(() => {
   if (!can(req.user, 'ipd.manage') && !can(req.user, 'ipd.order')) fail(403, 'forbidden', { need: 'ipd.manage' });
   const id = +req.params.id;
   const a = get('SELECT * FROM admissions WHERE id=?', id);
   if (!a) fail(404, 'admission_not_found');
-  if (a.status === 'discharged' && 'status' in (req.body || {})) fail(409, 'already_discharged');
+  const b = req.body || {};
   // the treating doctor gives clinical clearance and writes the summary; everything else is the ward's to change
   // clinical clearance is a doctor's decision, never the desk's
-  if (req.body?.status === 'clinically_cleared' && !can(req.user, 'ipd.order') && req.user.role !== 'admin') fail(403, 'forbidden', { need: 'ipd.order', hint: 'clinical_clearance_by_doctor' });
+  if (b.status === 'clinically_cleared' && !can(req.user, 'ipd.order') && req.user.role !== 'admin') fail(403, 'forbidden', { need: 'ipd.order', hint: 'clinical_clearance_by_doctor' });
   if (!can(req.user, 'ipd.manage')) {
-    const keys = Object.keys(req.body || {});
+    const keys = Object.keys(b);
     if (keys.some((k) => !['status', 'discharge_summary', 'diagnosis', 'discharge_type'].includes(k))
-        || ('status' in req.body && !['discharge_initiated', 'clinically_cleared'].includes(req.body.status))) fail(403, 'forbidden', { need: 'ipd.manage' });
+        || ('status' in b && !['discharge_initiated', 'clinically_cleared'].includes(b.status))) fail(403, 'forbidden', { need: 'ipd.manage' });
   }
+  // a closed stay is not edited here: its summary has its own route, and nothing else changes after discharge
+  if (a.status === 'discharged' && Object.keys(b).length) fail(409, 'already_discharged');
+  if ('financial_category' in b && b.financial_category !== a.financial_category) fail(400, 'payer_change_use_change_payer');
   const patch = {};
-  for (const k of ['status', 'diagnosis', 'financial_category', 'consultant_id', 'discharge_summary', 'discharge_type']) if (k in req.body) patch[k] = req.body[k];
-  if (req.body.bed_id && +req.body.bed_id !== a.bed_id) {
-    const nb = get('SELECT * FROM beds WHERE id=?', +req.body.bed_id);
-    if (!nb || nb.status === 'occupied') fail(409, 'bed_unavailable');
-    update('beds', a.bed_id, { status: 'cleaning' });
+  if ('status' in b && b.status !== a.status) {
+    if (!Object.hasOwn(STAY_STATUS_FROM, b.status)) {
+      fail(400, 'admission_status_invalid', { allowed: Object.keys(STAY_STATUS_FROM),
+        detail: b.status === 'discharged' ? 'A stay is discharged only with the Discharge button, after clearance and dues.' : undefined });
+    }
+    if (!STAY_STATUS_FROM[b.status].includes(a.status)) fail(409, 'admission_status_move_not_allowed', { from: a.status, to: b.status });
+    patch.status = b.status;
+  }
+  if ('diagnosis' in b) patch.diagnosis = String(b.diagnosis ?? '').trim().slice(0, 2000) || null;
+  if ('discharge_summary' in b) patch.discharge_summary = String(b.discharge_summary ?? '').slice(0, 40000);
+  if ('discharge_type' in b && (b.discharge_type || null) !== a.discharge_type) {
+    patch.discharge_type = oneOf(b.discharge_type, DISCHARGE_TYPE_KEYS, { code: 'discharge_type_invalid' });
+  }
+  if ('consultant_id' in b && num(b.consultant_id, null) !== a.consultant_id) {
+    const doc = get("SELECT id FROM users WHERE id=? AND role='doctor' AND active=1", num(b.consultant_id, -1));
+    if (!doc) fail(400, 'consultant_invalid');
+    patch.consultant_id = doc.id;
+  }
+  for (const k of Object.keys(patch)) if (patch[k] === a[k]) delete patch[k];
+  if (b.bed_id && +b.bed_id !== a.bed_id) {
+    const nb = get('SELECT * FROM beds WHERE id=?', +b.bed_id);
+    // same rule as a new admission: only a free bed (or one held for the patient) takes a patient
+    if (!nb || !['vacant', 'reserved'].includes(nb.status)) fail(409, 'bed_unavailable', { status: nb?.status });
+    if (a.bed_id) update('beds', a.bed_id, { status: 'cleaning' });
     update('beds', nb.id, { status: 'occupied' });
     patch.bed_id = nb.id;
     accrueAdmission(a.id);
-    const choice = Array.isArray(req.body.stop_charge_ids) || Array.isArray(req.body.start_service_ids)
-      ? { stop_charge_ids: req.body.stop_charge_ids || [], start_service_ids: req.body.start_service_ids || [] } : null;
+    const choice = Array.isArray(b.stop_charge_ids) || Array.isArray(b.start_service_ids)
+      ? { stop_charge_ids: b.stop_charge_ids || [], start_service_ids: b.start_service_ids || [] } : null;
     transferBed(a, nb.id, req.user.id, choice);
   }
+  if (!Object.keys(patch).length) return admissionForUser(a, req.user);
   update('admissions', id, patch);
-  if ('financial_category' in patch && patch.financial_category !== a.financial_category) {
-    run("UPDATE bills SET payer_type=? WHERE encounter_id=? AND bill_type='IP' AND status<>'cancelled'", patch.financial_category, a.encounter_id);
-    ensurePayerCase(get('SELECT * FROM admissions WHERE id=?', id));
-  }
   const row = get('SELECT * FROM admissions WHERE id=?', id);
+  const before = Object.fromEntries(Object.keys(patch).map((k) => [k, a[k]]));
   emit(req, { topics: TOPICS, event: 'admission.updated', data: row,
-    action: 'ipd.update', entity: 'admissions', entityId: id, detail: patch });
+    action: 'ipd.update', entity: 'admissions', entityId: id, detail: { before, after: patch, reason: String(b.reason || '').trim() || undefined } });
   return admissionForUser(row, req.user);
-}));
+})));
 
 /** Use the unused IP advance to pay the stay's other open bills (e.g. the ER bill) — a refund out of the IP bill and a receipt into each due bill. */
 ipd.post('/admissions/:id/apply-advance', requirePerm('payment.collect'), h((req) => tx(() => {
@@ -683,6 +737,17 @@ ipd.post('/admissions/:id/charges', requireAuth, h((req) => {
   if (!a || a.status === 'discharged') fail(409, 'admission_not_active');
   const b = req.body || {};
   if(b.request_key){const previous=get("SELECT entity_id FROM audit_log WHERE action='ipd.charge.add' AND json_extract(detail,'$.charge_request_key')=?",String(b.request_key));if(previous){const charge=get('SELECT admission_id FROM admission_charges WHERE id=?',previous.entity_id);if(charge?.admission_id!==a.id)fail(409,'request_key_conflict');return chargePlan(a.id);}}
+  if (b.service_id && b.rate !== undefined && b.rate !== null && b.rate !== '') {
+    const svc = get('SELECT * FROM services WHERE id=?', num(b.service_id));
+    if (svc && Number.isFinite(Number(b.rate))) checkRateFloor(req, svc, money(Number(b.rate)), a.patient_id);
+  }
+  if (Number(b.rate) > 100000000) fail(400, 'rate_invalid');
+  // a charge may be back-dated to the admission, or set to begin by tomorrow — not a year ahead
+  if (b.started_at) {
+    const start = stampField(b.started_at, { code: 'charge_start_invalid' });
+    if (start.slice(0, 10) > dateAhead(24)) fail(400, 'charge_start_invalid', { reason: 'future_date' });
+  }
+  if (b.description !== undefined && b.description !== null) b.description = String(b.description).trim().slice(0, 200);
   const cid = tx(() => {
     try { return addCharge(a, b, req.user.id); } catch (e) { fail(e.http || 400, e.message); }
   });
@@ -803,7 +868,10 @@ ipd.post('/nursing/notes', requirePerm('nursing.write'), h((req) => {
   if (!String(b.body ?? '').trim() && (b.value === undefined || b.value === null || String(b.value).trim() === '')) fail(400, 'note_required');
   const id = insert('nursing_notes', {
     admission_id: a.id, encounter_id: a.encounter_id, patient_id: a.patient_id,
-    kind: b.kind || 'note', body: b.body, value: b.value, shift: b.shift,
+    kind: oneOf(b.kind, ['note', 'observation', 'intake', 'output', 'medication', 'handover'], { fallback: 'note', code: 'note_kind_invalid' }),
+    body: b.body === undefined || b.body === null ? null : String(b.body).slice(0, 20000),
+    value: b.value === undefined || b.value === null ? null : String(b.value).slice(0, 200),
+    shift: oneOf(b.shift, ['morning', 'evening', 'night'], { code: 'shift_invalid' }),
     recorded_by: req.user.id,
   });
   const row = get('SELECT * FROM nursing_notes WHERE id=?', id);
@@ -872,14 +940,22 @@ ipd.post('/nursing/mar/:id', requirePerm('emar.write'), h((req) => {
 }));
 
 ipd.post('/nursing/mar', requirePerm('emar.write'), h((req) => {
-  const b = req.body;
+  const b = req.body || {};
+  const a = get('SELECT id, ip_no, status FROM admissions WHERE id=?', num(b.admission_id, -1));
+  if (!a) fail(400, 'admission_required');
+  if (a.status === 'discharged') fail(409, 'already_discharged');
+  const drug = String(b.drug ?? '').trim().slice(0, 200);
+  if (!drug) fail(400, 'drug_required');
+  const due = stampField(b.due_at, { code: 'due_time_invalid' });
+  if (!due) fail(400, 'due_time_required');
+  const text = (v, max) => (v === undefined || v === null ? null : String(v).trim().slice(0, max) || null);
   const id = insert('med_admin', {
-    admission_id: num(b.admission_id), drug: b.drug, dose: b.dose, route: b.route || 'PO',
-    due_at: b.due_at, status: 'due',
+    admission_id: a.id, drug, dose: text(b.dose, 80), route: text(b.route, 30) || 'PO',
+    due_at: due.length === 10 ? `${due} 00:00:00` : due.length === 16 ? `${due}:00` : due, status: 'due',
   });
   const row = get('SELECT * FROM med_admin WHERE id=?', id);
-  emit(req, { topics: TOPICS, event: 'mar.updated', data: row,
-    action: 'emar.schedule', entity: 'med_admin', entityId: id, detail: b });
+  emit(req, { topics: [...TOPICS, `admission:${a.id}`], event: 'mar.updated', data: row,
+    action: 'emar.schedule', entity: 'med_admin', entityId: id, detail: { before: null, after: { drug, dose: row.dose, route: row.route, due_at: row.due_at }, admission: a.ip_no } });
   return row;
 }));
 
@@ -952,9 +1028,22 @@ ipd.get('/emergency', requirePerm('emergency.view'), h((req) => {
   };
 }));
 
+const TRIAGE_LEVELS = ['1', '2', '3', '4', '5'];
+// what the ER desk sets while the patient is in the department; leaving it goes through Close case or Admit
+const ER_OPEN_STATUSES = ['triage', 'in_treatment', 'observation', 'awaiting_admission'];
+const ER_CLOSED_STATUSES = ['discharged', 'admitted', 'referred', 'lama', 'death'];
+
 ipd.post('/emergency', requirePerm('emergency.triage'), h((req) => {
   const b = req.body || {};
   if (!String(b.complaint || '').trim()) fail(400, 'complaint_required');
+  const triage = oneOf(b.triage === undefined || b.triage === null ? '' : String(b.triage).trim(), TRIAGE_LEVELS, { fallback: '3', code: 'triage_invalid' });
+  if (b.patient_id && !get('SELECT 1 FROM patients WHERE id=?', num(b.patient_id, -1))) fail(400, 'patient_not_found');
+  const attending = b.attending_id ? get('SELECT id FROM users WHERE id=? AND active=1', num(b.attending_id, -1)) : null;
+  if (b.attending_id && !attending) fail(400, 'doctor_invalid');
+  if (b.age_years !== undefined && b.age_years !== '' && b.age_years !== null && !(Number(b.age_years) >= 0 && Number(b.age_years) <= 130)) fail(400, 'age_invalid');
+  // door vitals: a collapsed arrival may show no pulse or pressure, anything else impossible is a slipped key
+  checkVitals(b, { arrest: true });
+  const short = (v, max) => (v === undefined || v === null ? null : String(v).trim().slice(0, max) || null);
   // an MLC number often arrives later from the police: registration is never held for it (POST /emergency/:id/mlc)
   return tx(() => {
   const caseNo = nextNo('emergency');
@@ -972,7 +1061,7 @@ ipd.post('/emergency', requirePerm('emergency.triage'), h((req) => {
   const encId = insert('encounters', {
     encounter_no: nextNo('encounter'), patient_id: patientId, kind: 'EMG',
     visit_type: 'new', stage: 'registered', payment_status: 'pending',
-    priority: 'emergency', doctor_id: b.attending_id || null, created_by: req.user.id,
+    priority: 'emergency', doctor_id: attending?.id || null, created_by: req.user.id,
   });
   // triage vitals taken at the door
   const vit = {};
@@ -980,10 +1069,10 @@ ipd.post('/emergency', requirePerm('emergency.triage'), h((req) => {
   if (Object.values(vit).some((v) => v !== null)) insert('vitals', { encounter_id: encId, patient_id: patientId, ...vit, notes: b.gcs ? `GCS ${b.gcs}` : 'Triage', recorded_by: req.user.id });
   const id = insert('emergency_cases', {
     case_no: caseNo, patient_id: patientId, encounter_id: encId,
-    unknown_name: b.unknown_name, arrival_mode: b.arrival_mode, triage: b.triage || '3',
-    complaint: b.complaint, bay: b.bay, status: 'triage',
-    mlc: b.mlc ? 1 : 0, mlc_no: b.mlc_no, attending_id: b.attending_id || req.user.id,
-    brought_by: b.brought_by || null, brought_by_mobile: b.brought_by_mobile || null, police_station: b.police_station || null,
+    unknown_name: short(b.unknown_name, 120), arrival_mode: short(b.arrival_mode, 60), triage,
+    complaint: String(b.complaint).trim().slice(0, 2000), bay: short(b.bay, 30), status: 'triage',
+    mlc: b.mlc ? 1 : 0, mlc_no: short(b.mlc_no, 60), attending_id: attending?.id || req.user.id,
+    brought_by: short(b.brought_by, 120), brought_by_mobile: short(b.brought_by_mobile, 20), police_station: short(b.police_station, 120),
   });
   const row = get('SELECT * FROM emergency_cases WHERE id=?', id);
   emit(req, { topics: ['emergency', 'dashboard', 'queue'], event: 'emergency.created', data: row,
@@ -1008,14 +1097,35 @@ ipd.post('/emergency/:id/mlc', requireAnyPerm('emergency.triage', 'emergency.tre
 
 ipd.patch('/emergency/:id', requirePerm('emergency.treat'), h((req) => {
   const id = +req.params.id;
+  const c = erCase(id);
+  const b = req.body || {};
+  const closed = ER_CLOSED_STATUSES.includes(c.status);
+  const short = (v, max) => (v === undefined || v === null ? null : String(v).trim().slice(0, max) || null);
   const patch = {};
-  for (const k of ['triage', 'status', 'bay', 'complaint', 'disposition', 'attending_id', 'mlc', 'mlc_no']) if (k in req.body) patch[k] = req.body[k];
-  if (patch.status === 'admitted' && !get('SELECT 1 FROM admissions WHERE emergency_id=?', id)) fail(409, 'admit_through_admission');
-  if (['discharged', 'admitted', 'referred', 'lama', 'death'].includes(patch.status)) patch.closed_at = nowIso();
+  if ('triage' in b) patch.triage = oneOf(String(b.triage ?? '').trim(), TRIAGE_LEVELS, { fallback: c.triage, code: 'triage_invalid' });
+  if ('status' in b && b.status !== c.status) {
+    if (b.status === 'admitted') { if (!get('SELECT 1 FROM admissions WHERE emergency_id=?', id)) fail(409, 'admit_through_admission'); }
+    else if (ER_CLOSED_STATUSES.includes(b.status)) fail(400, 'close_case_through_close');      // POST /emergency/:id/close takes the outcome and its reason
+    else if (!ER_OPEN_STATUSES.includes(b.status)) fail(400, 'status_invalid', { allowed: ER_OPEN_STATUSES });
+    if (closed) fail(409, 'case_already_closed');
+    patch.status = b.status;
+    if (b.status === 'admitted') patch.closed_at = nowIso();
+  }
+  if ('bay' in b) patch.bay = short(b.bay, 30);
+  if ('complaint' in b) { patch.complaint = String(b.complaint ?? '').trim().slice(0, 2000); if (!patch.complaint) fail(400, 'complaint_required'); }
+  if ('disposition' in b) patch.disposition = short(b.disposition, 500);
+  if ('attending_id' in b && b.attending_id) {
+    patch.attending_id = get('SELECT id FROM users WHERE id=? AND active=1', num(b.attending_id, -1))?.id || fail(400, 'doctor_invalid');
+  }
+  if ('mlc' in b) patch.mlc = b.mlc && b.mlc !== '0' ? 1 : 0;
+  if ('mlc_no' in b) patch.mlc_no = short(b.mlc_no, 60);
+  for (const k of Object.keys(patch)) if (patch[k] === c[k]) delete patch[k];
+  if (!Object.keys(patch).length) return c;
   update('emergency_cases', id, patch);
   const row = get('SELECT * FROM emergency_cases WHERE id=?', id);
   emit(req, { topics: ['emergency', 'dashboard'], event: 'emergency.updated', data: row,
-    action: 'emergency.update', entity: 'emergency_cases', entityId: id, detail: patch });
+    action: 'emergency.update', entity: 'emergency_cases', entityId: id,
+    detail: { before: Object.fromEntries(Object.keys(patch).map((k) => [k, c[k]])), after: patch } });
   return row;
 }));
 
@@ -1061,8 +1171,11 @@ ipd.post('/emergency/:id/charges', requireAuth, h((req) => {
   if (it.service_id && !svc) fail(404, 'service_not_found');
   const description = String(it.description || svc?.name || '').trim();
   if (!description) fail(400, 'description_required');
-  const qty = num(it.qty, 1), rate = money(it.rate !== undefined && it.rate !== '' ? num(it.rate) : priceFor(svc, c.patient_id));
-  if (!(qty > 0) || rate < 0) fail(400, 'qty_or_rate_invalid');
+  const typed = it.rate !== undefined && it.rate !== null && it.rate !== '';
+  const qty = num(it.qty, 1), rate = money(typed ? num(it.rate, NaN) : priceFor(svc, c.patient_id));
+  if (!(qty > 0) || qty > 100000 || !Number.isFinite(rate) || rate < 0 || rate > 100000000) fail(400, 'qty_or_rate_invalid');
+  // care is never held for money, but a charge below the tariff is still a discount: it is given as one, with a reason
+  if (typed) checkRateFloor(req, svc, rate, c.patient_id);
   return tx(() => {
     const bill = erBill(c, req.user.id);
     const before = { ...bill };
@@ -1106,7 +1219,8 @@ ipd.post('/emergency/:id/link-patient', requirePerm('emergency.triage'), h((req)
   // the patient has never been here: the temporary record simply becomes theirs
   if (temp?.temporary && req.body?.details) {
     const d = req.body.details;
-    if (!String(d.name || '').trim() || !d.gender) fail(400, 'name_and_gender_required');
+    if (typeof d !== 'object' || !String(d.name || '').trim() || !d.gender) fail(400, 'name_and_gender_required');
+    cleanPatientFields(identityFields(d));
     return tx(() => {
       const patch = { temporary: 0, updated_at: nowIso() };
       for (const k of ['name', 'gender', 'age_years', 'age_months', 'mobile', 'address', 'city', 'kin_name', 'kin_relation', 'kin_mobile']) if (d[k] !== undefined && d[k] !== '') patch[k] = typeof d[k] === 'string' ? d[k].trim() : d[k];
@@ -1331,8 +1445,8 @@ ipd.post('/maternity', requirePerm('maternity.write'), h((req) => {
   const id = insert('maternity_cases', {
     patient_id: patient.id, admission_id: admission?.id || null,
     gravida: num(b.gravida, null), para: num(b.para, null), abortions: num(b.abortions, 0), living: num(b.living, null),
-    lmp: b.lmp || null, edd: b.edd || null, gestation_wks: num(b.gestation_wks, null),
-    risk: b.risk || 'low', stage: b.stage || 'antenatal', notes: b.notes || null,
+    lmp: dateField(b.lmp, { code: 'lmp_invalid', future: false }), edd: dateField(b.edd, { code: 'edd_invalid' }), gestation_wks: num(b.gestation_wks, null),
+    risk: b.risk || 'low', stage: b.stage || 'antenatal', notes: b.notes === undefined || b.notes === null ? null : String(b.notes).trim().slice(0, 4000) || null,
   });
   const row = get('SELECT * FROM maternity_cases WHERE id=?', id);
   emit(req, { topics: ['maternity', 'ipd', `patient:${patient.id}`], event: 'maternity.updated', data: row,
@@ -1351,15 +1465,33 @@ ipd.get('/maternity/:id', requirePerm('maternity.view'), h((req) => {
   return c;
 }));
 
+// [field, lowest, highest, name on the labour chart]
+const PARTOGRAPH_LIMITS = [['cervix_cm', 0, 10, 'Cervix cm'], ['descent', 0, 5, 'Descent'], ['contractions_10min', 0, 10, 'Contractions in 10 min'], ['fhr', 0, 240, 'Fetal heart rate']];
+
 ipd.post('/maternity/:id/partograph', requirePerm('maternity.write'), h((req) => {
   const id = +req.params.id;
-  const b = req.body;
+  const b = req.body || {};
+  if (!get('SELECT 1 FROM maternity_cases WHERE id=?', id)) fail(404, 'case_not_found');
+  const bad = [];
+  let filled = 0;
+  for (const [k, lo, hi, label] of PARTOGRAPH_LIMITS) {
+    if (b[k] === undefined || b[k] === null || b[k] === '') continue;
+    const v = Number(b[k]);
+    if (!Number.isFinite(v) || v < lo || v > hi) bad.push(`${label} (${lo}–${hi})`); else filled++;
+  }
+  if (bad.length) fail(400, 'vitals_out_of_range', { fields: bad });
+  filled += checkVitals({ bp_sys: b.bp_sys, bp_dia: b.bp_dia, pulse: b.pulse, temp_f: b.temp_f });
+  const short = (v, max) => (v === undefined || v === null ? null : String(v).trim().slice(0, max) || null);
+  const texts = { oxytocin: short(b.oxytocin, 120), drugs: short(b.drugs, 300), urine: short(b.urine, 120) };
+  if (!filled && !Object.values(texts).some(Boolean)) fail(400, 'entry_required');
   const eid = insert('partograph_entries', {
     case_id: id, cervix_cm: num(b.cervix_cm, null), descent: num(b.descent, null),
-    contractions_10min: num(b.contractions_10min, null), contraction_strength: b.contraction_strength,
-    fhr: num(b.fhr, null), liquor: b.liquor, moulding: b.moulding,
+    contractions_10min: num(b.contractions_10min, null),
+    contraction_strength: oneOf(b.contraction_strength, ['mild', 'moderate', 'strong'], { code: 'contraction_strength_invalid' }),
+    fhr: num(b.fhr, null), liquor: oneOf(b.liquor, ['I', 'C', 'M', 'B', 'A'], { code: 'liquor_invalid' }),
+    moulding: oneOf(b.moulding, ['0', '+', '++', '+++'], { code: 'moulding_invalid' }),
     bp_sys: num(b.bp_sys, null), bp_dia: num(b.bp_dia, null), pulse: num(b.pulse, null),
-    temp_f: num(b.temp_f, null), oxytocin: b.oxytocin, drugs: b.drugs, urine: b.urine,
+    temp_f: num(b.temp_f, null), ...texts,
     recorded_by: req.user.id,
   });
   const row = get('SELECT * FROM partograph_entries WHERE id=?', eid);
@@ -1370,11 +1502,30 @@ ipd.post('/maternity/:id/partograph', requirePerm('maternity.write'), h((req) =>
 
 ipd.patch('/maternity/:id', requirePerm('maternity.write'), h((req) => {
   const id = +req.params.id;
+  const c = get('SELECT * FROM maternity_cases WHERE id=?', id) || fail(404, 'case_not_found');
+  const b = req.body || {};
+  const blank = (v) => v === undefined || v === null || v === '';
+  const within = (k, lo, hi) => { if (blank(b[k])) return null; const v = Number(b[k]); if (!Number.isFinite(v) || v < lo || v > hi) fail(400, 'invalid_' + k, { allowed: `${lo}–${hi}` }); return v; };
   const patch = {};
-  for (const k of ['stage', 'risk', 'delivery_type', 'delivered_at', 'baby_weight', 'baby_sex', 'apgar1', 'apgar5', 'notes', 'gestation_wks']) if (k in req.body) patch[k] = req.body[k];
+  if ('stage' in b) patch.stage = oneOf(b.stage, ['antenatal', 'latent', 'active_labour', 'second_stage', 'delivered', 'postnatal'], { fallback: c.stage, code: 'invalid_stage' });
+  if ('risk' in b) patch.risk = oneOf(b.risk, ['low', 'moderate', 'high'], { fallback: c.risk, code: 'invalid_risk' });
+  if ('delivery_type' in b) patch.delivery_type = blank(b.delivery_type) ? null : String(b.delivery_type).trim().slice(0, 60);
+  if ('delivered_at' in b) {
+    patch.delivered_at = stampField(b.delivered_at, { code: 'delivered_at_invalid' });
+    if (patch.delivered_at && patch.delivered_at.slice(0, 10) > dateAhead(24)) fail(400, 'delivered_at_invalid', { reason: 'future_date' });
+  }
+  if ('baby_weight' in b) patch.baby_weight = within('baby_weight', 0.2, 8);
+  if ('baby_sex' in b) patch.baby_sex = oneOf(b.baby_sex, ['Male', 'Female', 'Other'], { code: 'invalid_baby_sex' });
+  if ('apgar1' in b) patch.apgar1 = within('apgar1', 0, 10);
+  if ('apgar5' in b) patch.apgar5 = within('apgar5', 0, 10);
+  if ('gestation_wks' in b) patch.gestation_wks = within('gestation_wks', 0, 45);
+  if ('notes' in b) patch.notes = blank(b.notes) ? null : String(b.notes).trim().slice(0, 4000);
+  for (const k of Object.keys(patch)) if (patch[k] === c[k]) delete patch[k];
+  if (!Object.keys(patch).length) return c;
   update('maternity_cases', id, patch);
   const row = get('SELECT * FROM maternity_cases WHERE id=?', id);
   emit(req, { topics: ['maternity'], event: 'maternity.updated', data: row,
-    action: 'maternity.update', entity: 'maternity_cases', entityId: id, detail: patch });
+    action: 'maternity.update', entity: 'maternity_cases', entityId: id,
+    detail: { before: Object.fromEntries(Object.keys(patch).map((k) => [k, c[k]])), after: patch } });
   return row;
 }));

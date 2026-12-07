@@ -5,14 +5,14 @@
  */
 import {
   page, eyebrow, liveChip, kpiRow, live, mountPage, card,
-  api, can, setting, esc, bind, toast, modal, apiError, busy, priorityPill, money, fmtDateTime, kpi, printDocument, headCount, todayISO, services,
+  api, can, setting, esc, bind, toast, modal, apiError, busy, priorityPill, money, fmtDateTime, kpi, printDocument, headCount, todayISO, services, withConfirm,
 } from './_kit.js';
 import { mountAttachments } from '../attachments.js';
 import { recordReportDialog, acceptReportDialog } from '../outsource.js';
 
 const TABS = [['send', 'To send'], ['sent', 'Sent — awaiting report'], ['accept', 'Reports to accept'], ['dispatches', 'Dispatches'], ['rates', 'Centres & rates'], ['bills', 'Centre bills']];
 const canFinance = () => can('finance.view');
-const canMaster = () => can('admin.view') || (can('staff.manage') && (can('lab.verify') || can('imaging.report')));
+const canMaster = () => can('admin.write') || can('tariff.write') || (can('staff.manage') && (can('lab.verify') || can('imaging.report')));
 
 export async function mount(ctx) {
   let tab = ctx.query.tab || 'send';
@@ -281,10 +281,16 @@ async function billForm(providerId, p, after) {
       const total = () => { m.querySelector('[data-total]').textContent = money(items().reduce((s, i) => s + i.cost, 0)); };
       m.addEventListener('input', total); m.addEventListener('change', total); total();
       m.querySelector('[data-ok]').onclick = async (ev) => {
-        busy(ev.currentTarget, true);
-        try { const inv = await api.post('/outsource/invoices', { provider_id: providerId, invoice_no: m.querySelector('[data-no]').value.trim(), invoice_date: m.querySelector('[data-date]').value, items: items() });
+        const btn = ev.currentTarget;
+        if (!m.querySelector('[data-no]').value.trim()) { toast('Type the centre\'s bill number', 'warning'); m.querySelector('[data-no]').focus(); return; }
+        if (!items().length) { toast('Tick at least one order that is on their bill', 'warning'); return; }
+        busy(btn, true);
+        try {
+          // a charge above the rate agreed with the centre is asked about before it is saved
+          const inv = await withConfirm((flags) => api.post('/outsource/invoices', { provider_id: providerId, invoice_no: m.querySelector('[data-no]').value.trim(), invoice_date: m.querySelector('[data-date]').value, items: items(), ...flags }));
+          if (!inv) { busy(btn, false); return; }
           close(); toast(`${inv.ref_no} saved — ${money(inv.total)} payable`, 'success'); after(); }
-        catch (err) { apiError(err, 'Bill not saved'); busy(ev.currentTarget, false); }
+        catch (err) { apiError(err, 'Bill not saved'); busy(btn, false); }
       };
     } });
 }
@@ -297,7 +303,11 @@ function payForm(p, after) {
       <div><label class="field-label">Reference (UTR / cheque no.)</label><input class="field" data-ref></div></div>`,
     footer: '<button class="btn-secondary" data-close>Cancel</button><button class="btn-primary" data-ok>Record payment</button>',
     onMount(m, close) { m.querySelector('[data-ok]').onclick = async (ev) => {
-      busy(ev.currentTarget, true);
-      try { await api.post('/outsource/payments', { provider_id: p.id, amount: +m.querySelector('[data-amt]').value, mode: m.querySelector('[data-mode]').value, reference: m.querySelector('[data-ref]').value.trim() });
-        close(); toast('Payment recorded', 'success'); after(); } catch (err) { apiError(err); busy(ev.currentTarget, false); } }; } });
+      const btn = ev.currentTarget;
+      busy(btn, true);
+      try {
+        // cash paid out above the cash in hand is refused; the owner or administrator is asked first
+        const paid = await withConfirm((flags) => api.post('/outsource/payments', { provider_id: p.id, amount: +m.querySelector('[data-amt]').value, mode: m.querySelector('[data-mode]').value, reference: m.querySelector('[data-ref]').value.trim(), ...flags }));
+        if (!paid) { busy(btn, false); return; }
+        close(); toast('Payment recorded', 'success'); after(); } catch (err) { apiError(err); busy(btn, false); } }; } });
 }

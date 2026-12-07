@@ -23,17 +23,20 @@ import { ipBill } from '../ipd-charges.js';
 export const consumption = Router();
 const STORES = ['OP', 'IP', 'ICU', 'ER', 'OT', 'Ward'];
 const mayRecord = (u) => can(u, 'pharmacy.dispense') || can(u, 'emergency.treat') || can(u, 'ot.schedule') || can(u, 'nursing.write') || can(u, 'ipd.manage') || can(u, 'billing.create');
+// reading a kit or what was used: the desks that record, bill, stock or run the procedure
+const mayRead = (u) => mayRecord(u) || ['billing.view', 'pharmacy.view', 'inventory.view', 'ot.view', 'ipd.view', 'emergency.view', 'finance.view', 'admin.view', 'tariff.write'].some((p) => can(u, p));
 const TOPICS = ['pharmacy', 'inventory', 'billing', 'dashboard'];
 
 /* ------------------------------------------------------------- standard kits */
 
 consumption.get('/procedure-kits/:serviceId', requireAuth, h((req) => {
+  if (!mayRead(req.user)) fail(403, 'forbidden', { need: 'billing.view' });
   const svc = get('SELECT id, code, name, price, category, consumables_included FROM services WHERE id=?', +req.params.serviceId) || fail(404, 'service_not_found');
   return { service: svc, items: all(`SELECT k.medicine_id, k.qty, m.name, m.kind, m.dispensing_unit FROM procedure_kits k JOIN medicines m ON m.id=k.medicine_id WHERE k.service_id=? ORDER BY m.name`, svc.id) };
 }));
 
 consumption.put('/procedure-kits/:serviceId', requireAuth, h((req) => tx(() => {
-  if (!can(req.user, 'admin.view') && !can(req.user, 'inventory.approve')) fail(403, 'forbidden', { need: 'admin.view' });
+  if (!can(req.user, 'admin.write') && !can(req.user, 'tariff.write') && !can(req.user, 'inventory.approve')) fail(403, 'forbidden', { need: 'tariff.write' });
   const svc = get('SELECT * FROM services WHERE id=?', +req.params.serviceId) || fail(404, 'service_not_found');
   const before = all('SELECT medicine_id, qty FROM procedure_kits WHERE service_id=?', svc.id);
   const items = (req.body?.items || []).map((i) => ({ medicine_id: num(i.medicine_id), qty: Number(i.qty) })).filter((i) => i.medicine_id && i.qty > 0);
@@ -92,6 +95,7 @@ function resolveSource(b, userId) {
 
 /** The standard kit for a procedure line / OT case, to pre-fill the form. */
 consumption.get('/consumptions/kit', requireAuth, h((req) => {
+  if (!mayRead(req.user)) fail(403, 'forbidden', { need: 'billing.view' });
   let serviceIds = [];
   if (req.query.source_type === 'bill_item') serviceIds = [get('SELECT service_id FROM bill_items WHERE id=?', num(req.query.source_id))?.service_id].filter(Boolean);
   if (req.query.source_type === 'ot') serviceIds = JSON.parse(get('SELECT charges FROM ot_bookings WHERE id=?', num(req.query.source_id))?.charges || '[]').map((c) => c.service_id).filter(Boolean);
@@ -185,6 +189,7 @@ consumption.post('/consumptions/:id/reverse', requireAuth, h((req) => tx(() => {
 
 /** Consumables recorded for a procedure line / OT case / ER case / admission. */
 consumption.get('/consumptions', requireAuth, h((req) => {
+  if (!mayRead(req.user)) fail(403, 'forbidden', { need: 'billing.view' });
   const w = [], a = [];
   for (const k of ['source_type', 'bill_id', 'encounter_id', 'patient_id']) if (req.query[k]) { w.push(`c.${k}=?`); a.push(k === 'source_type' ? req.query[k] : num(req.query[k])); }
   if (req.query.source_id) { w.push('c.source_id=?'); a.push(num(req.query.source_id)); }

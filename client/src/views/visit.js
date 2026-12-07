@@ -162,7 +162,7 @@ function view(e) {
               ${can('queue.manage') && ['vitals_done', 'ready'].includes(e.stage) ? `<button class="btn-secondary btn-sm" data-stage="in_consult">Call in</button>` : ''}
               ${can('consult.write') && e.stage === 'in_consult' ? `<button class="btn-secondary btn-sm" data-stage="consulted">Mark consulted</button>` : ''}
               ${(can('queue.manage') || can('consult.write')) && !['closed', 'cancelled'].includes(e.stage) ? `<button class="btn-secondary btn-sm" data-stage="closed">Close visit</button>` : ''}
-              ${can('admin.view') && e.payment_status === 'pending' ? `<button class="btn-secondary btn-sm" data-free>Approve free visit</button>` : ''}
+              ${can('payment.approve_free') && e.kind === 'OP' && ['pending', 'partial'].includes(e.payment_status) && e.stage !== 'cancelled' ? `<button class="btn-secondary btn-sm" data-free>Approve free visit</button>` : ''}
               ${can('order.create') ? `<a class="btn-secondary btn-sm" href="/orders?encounter=${e.id}">Place orders</a>` : ''}
               ${receptionBillsTests() && !['closed', 'cancelled'].includes(e.stage) ? `<button class="btn-secondary btn-sm" data-dx-bill>Bill lab / scan tests</button>` : ''}
             </div>
@@ -256,7 +256,7 @@ function wire(root, e, reload) {
   root.querySelector('[data-free]')?.addEventListener('click', async () => {
     const r = await confirmDialog({
       title: 'Approve a free visit?',
-      message: 'The outstanding consultation bill is cancelled and your approval is recorded against this visit.',
+      message: 'What is still due on the consultation bill is written off as free treatment and your approval is recorded against this visit. Money already received stays on the bill.',
       confirmLabel: 'Approve free visit', requireReason: true, reasonLabel: 'Reason for waiving the fee',
     });
     if (!r) return;

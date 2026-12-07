@@ -82,12 +82,18 @@ export async function render(path) {
 
   // Only live controllers run; exported design scripts are reference material.
   let mod;
+  // an address that names no screen at all is answered plainly, without trying to load anything
+  if (!/^[a-z][a-z0-9-]*$/.test(ctx.name)) { host.removeAttribute('aria-busy'); host.innerHTML = notFound(ctx.name); return; }
   try {
-    if (!/^[a-z][a-z0-9-]*$/.test(ctx.name)) throw new Error('Unknown screen');
     mod = await import(`./views/${ctx.name}.js`);
   } catch (e) {
     if (my !== navToken) return;
     host.removeAttribute('aria-busy');
+    // the server answers 404 for a screen file that does not exist: that is a mistyped address, not a failed download
+    let missing = false;
+    try { missing = (await fetch(new URL(`./views/${ctx.name}.js`, import.meta.url), { method: 'HEAD', cache: 'no-store' })).status === 404; } catch { /* offline: fall through to the reload message */ }
+    if (my !== navToken) return;
+    if (missing) { host.innerHTML = notFound(ctx.name); return; }
     console.error(`[view ${ctx.name}]`, e);
     host.innerHTML = `<div class="p-6"><h2 class="text-headline-md">Could not load ${esc(title)}</h2>
       <p class="mt-2 text-on-surface-variant">The screen files could not be loaded. Reload to get the latest version.</p>
@@ -137,8 +143,8 @@ export async function render(path) {
 function notFound(name) {
   return `<div class="grid place-items-center py-24 text-center">
     <span class="material-symbols-outlined text-[44px] text-on-surface-variant/40">explore_off</span>
-    <div class="font-headline-md text-headline-md mt-2">No screen at /${esc(name)}</div>
-    <p class="text-body-lg text-on-surface-variant mt-1">Pick a module from the sidebar.</p>
+    <div class="font-headline-md text-headline-md mt-2">No such screen</div>
+    <p class="text-body-lg text-on-surface-variant mt-1">There is nothing at <span class="font-data-mono">/${esc(name)}</span>. Check the address, or pick a screen from the menu.</p>
     <a href="/dashboard" class="btn-primary mt-4">Go to my dashboard</a>
   </div>`;
 }

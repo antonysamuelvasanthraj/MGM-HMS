@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 export async function pharmacyRegressions({ api, request, login, check, dataDir }) {
   await login('admin');
   const db = new DatabaseSync(path.join(dataDir,'surelyhms.db'));
+  const consultantId = db.prepare("SELECT id FROM users WHERE role='doctor' AND active=1 ORDER BY id LIMIT 1").get().id;
   try {
     const supplier = await api('/pharmacy/suppliers',{name:'Pharmacy regression distributor',state:'Telangana'});
     const med = await api('/pharmacy/medicines',{name:'Pharmacy regression item',brand:'Regression',generic:'Regression ingredient',strength:'1mg',form:'tablet',hsn:'TESTHSN',gst_pct:0});
@@ -97,7 +98,7 @@ export async function pharmacyRegressions({ api, request, login, check, dataDir 
     const used=await request(`/pharmacy/purchases/${replacement.id}/correct`,correction);
     check('used or transferred GRN cannot be rewritten',()=>assert.equal(used.status,409));
     const bed=(await api('/ipd/beds')).beds.find(b=>b.status==='vacant');
-    const admission=await api('/ipd/admissions',{patient_id:patient.id,bed_id:bed.id,diagnosis:'Pharmacy regression'});
+    const admission=await api('/ipd/admissions',{patient_id:patient.id,bed_id:bed.id,consultant_id:consultantId,diagnosis:'Pharmacy regression'});
     const ipBatch=(await api(`/pharmacy/batches?medicine_id=${med.id}&location=IP`))[0];
     const sale1=await api('/pharmacy/dispense',{patient_id:patient.id,admission_id:admission.id,location:'IP',collect:false,notes:'FIRST IP NOTE',items:[{medicine_id:med.id,batch_id:ipBatch.id,qty:1}]});
     const sale2=await api('/pharmacy/dispense',{patient_id:patient.id,admission_id:admission.id,location:'IP',collect:false,notes:'SECOND IP NOTE',items:[{medicine_id:med.id,batch_id:ipBatch.id,qty:1}]});

@@ -18,7 +18,7 @@ export async function mount(ctx) {
     $('[data-kpis]', root).innerHTML = [
       { label: 'Beds to clean', value: rows.length, icon: 'cleaning_services', tone: rows.length ? 'warning' : 'success', sub: rows.length ? 'Not available to admit' : 'Every bed is ready' },
       { label: 'Waiting over an hour', value: long, icon: 'timer', tone: long ? 'danger' : 'success', sub: 'Turn these round first' },
-      { label: 'Longest wait', value: rows[0] ? mins(rows[0].waiting_minutes) : '—', icon: 'hourglass_top', tone: 'info', sub: rows[0] ? `${rows[0].ward_name} · ${rows[0].bed_no}` : '' },
+      { label: 'Longest wait', value: rows[0] ? mins(rows[0].waiting_minutes) : '—', icon: 'hourglass_top', tone: 'info', sub: rows[0] ? `${esc(rows[0].ward_name)} · ${esc(rows[0].bed_no)}` : '' },
     ].map(kpi).join('');
     $('[data-list]', root).innerHTML = rows.length ? `<table class="tbl"><thead><tr><th>Bed</th><th>Ward</th><th>Last patient</th><th>Waiting</th><th></th></tr></thead><tbody>
       ${rows.map((r) => `<tr data-bed="${r.id}">

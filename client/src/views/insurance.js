@@ -6,7 +6,7 @@ import { receiveForm } from './accounts.js';
  */
 import {
   page, eyebrow, liveChip, kpiRow, tableCard, filterBar, wireFilters, live, mountPage, card,
-  apiError, busy, api, qs, can, navigate, downloadCSV, compactMoney, patientPicker,
+  apiError, busy, api, qs, can, navigate, downloadCSV, compactMoney, patientPicker, withConfirm,
   $, $$, esc, bind, toast, modal, drawer, renderRows, pill, money, fmtDate, fmtDateTime, kpi, emptyState, headCount,
 } from './_kit.js';
 import { payerRequestsPanel } from '../payer-change.js';
@@ -264,7 +264,9 @@ function openClaim(c, after) {
             body.sub_limits = Object.fromEntries(pairs.map(([k, v]) => [k.toLowerCase(), +v]));
             delete body.sub_limits_text;
           }
-          const r = await api.patch(`/insurance/claims/${c.id}`, body);
+          // an approved amount above the estimate is asked about before it is saved
+          const r = await withConfirm((flags) => api.patch(`/insurance/claims/${c.id}`, { ...body, ...flags }));
+          if (!r) { busy(actionButton, false); return; }
           const bits = [r.released_orders ? `${r.released_orders} lab / imaging order(s) released` : '', r.billed_to_payer ? `${money(r.billed_to_payer)} billed to the payer` : '',
             r.package_adjustment ? `${money(r.package_adjustment)} package adjustment` : '', r.reversed ? `${r.reversed} payer entr${r.reversed > 1 ? 'ies' : 'y'} reversed to the patient` : ''].filter(Boolean);
           close(); toast(bits.length ? `Case updated — ${bits.join(' · ')}` : 'Case updated', 'success'); after();

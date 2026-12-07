@@ -39,7 +39,7 @@ export async function openPayerChange(encounterId, after, { category: preset = n
   const receivedHTML = chk.receipts.length ? `<ul class="mt-1 text-body-sm">${chk.receipts.map((r) => `<li class="flex justify-between"><span class="font-data-mono">${esc(r.receipt_no)} · ${esc(r.bill_no)}</span><span>${esc(MODES[r.mode]?.label || r.mode)} ${money(r.amount, 2)}</span></li>`).join('')}</ul>` : '';
   modal({
     stack,
-    title: ip ? `Change payer — admission ${esc(chk.ip_no || '')}` : `Change payer — visit ${esc(chk.encounter_no)}`,
+    title: ip ? `Change payer — admission ${chk.ip_no || ''}` : `Change payer — visit ${chk.encounter_no}`,
     subtitle: `Now: ${esc(label(cur))}${chk.current.payer_name ? ` · ${esc(chk.current.payer_name)}` : ''}. Open bills of this ${ip ? 'admission' : 'visit'} move to the new payer; the visit stage does not change.`,
     body: `<div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <div><label class="field-label">New billing category *</label><select class="field" data-cat>${CATS.filter(([v])=>v!=='aarogyasri'||chk.admission_id).map(([v, l]) => `<option value="${v}" ${(preset || cur) === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
@@ -119,7 +119,7 @@ const actionText = (b) => [b.money_action === 'keep' ? 'keep money as patient sh
 function pendingNotice(r, after, stack=false) {
   modal({
     stack,
-    title: `Payer change ${esc(r.request_no)} is waiting`, size: 'sm',
+    title: `Payer change ${r.request_no} is waiting`, size: 'sm',
     body: `<p class="text-body-md">${esc(CAT_LABEL(r.from_category))} → <strong>${esc(CAT_LABEL(r.to_category))}</strong>${r.payer_name ? ` · ${esc(r.payer_name)}` : ''}</p>
       <p class="text-body-sm text-on-surface-variant mt-1">Asked by ${esc(r.requested_by_name || '')} · ${esc(r.requested_at)} — ${esc(r.reason)}</p>
       ${actionText(r.body) ? `<p class="text-body-sm mt-1">${esc(actionText(r.body))}</p>` : ''}

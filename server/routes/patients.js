@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import {
   h, fail, all, get, one, insert, update, nextNo, today, where, emit, patientCard, num,
-  nowIso,
+  nowIso, personName, genderOf, dateField, oneOf,
 } from '../lib.js';
 import { requireAuth, requirePerm, can } from '../auth.js';
 import { collectionPolicy } from '../collection-policy.js';
@@ -13,8 +13,9 @@ import { openVisitsForPayer } from '../payer-convert.js';
 import {visitBillingCategory} from '../payer-context.js';
 
 /** A payer picked from the master sets the patient's payer name and category; self pay clears it. */
+const PATIENT_PAYER_TYPES = ['self', 'credit', 'insurance', 'tpa', 'aarogyasri', 'corporate', 'trust'];
 function payerFields(b) {
-  const type = b.payer_type || 'self';
+  const type = oneOf(b.payer_type, PATIENT_PAYER_TYPES, { fallback: 'self', code: 'payer_type_invalid' });
   if (type === 'self') return { payer_type: 'self', payer_id: null, payer_name: null };
   const py = b.payer_id ? get('SELECT * FROM payers WHERE id=?', num(b.payer_id)) : null;
   if (b.payer_id && !py) fail(400, 'payer_not_found');
@@ -183,15 +184,66 @@ export function cleanPatientFields(b) {
   return b;
 }
 
+const TEXT_LIMITS = { title: 20, marital: 30, occupation: 80, address: 300, city: 80, district: 80, state: 80,
+  kin_name: 120, kin_relation: 60, policy_no: 60, notes: 2000, payer_name: 120 };
+const BLOOD_GROUPS = ['A+', 'A-', 'B+', 'B-', 'O+', 'O-', 'AB+', 'AB-'];
+const blank = (v) => v === undefined || v === null || String(v).trim() === '';
+
+/**
+ * Who the patient is, as typed, checked in place: a real name, Male / Female / Other, a date of birth that has
+ * happened, an age in whole years, and short text where text is expected. With { create } a name, a gender and
+ * an age (or a date of birth, which gives the age) are required.
+ */
+export function identityFields(b, { create = false } = {}) {
+  if (create || 'name' in b) b.name = personName(b.name);
+  if (create || 'gender' in b) b.gender = genderOf(b.gender) || fail(400, 'gender_required');
+  if ('dob' in b) {
+    b.dob = dateField(b.dob, { code: 'dob_invalid', future: false });
+    if (b.dob && b.dob < `${+today().slice(0, 4) - 125}${today().slice(4)}`) fail(400, 'dob_invalid');
+  }
+  for (const k of ['age_years', 'age_months']) if (k in b) {
+    if (blank(b[k])) { b[k] = k === 'age_months' ? 0 : null; continue; }
+    const v = Number(b[k]);
+    if (!Number.isInteger(v) || v < 0 || v > (k === 'age_years' ? 120 : 11)) fail(400, 'age_invalid');
+    b[k] = v;
+  }
+  if (create && blank(b.age_years)) {
+    if (!b.dob) fail(400, 'age_required');
+    // a date of birth alone gives the age
+    const t = today();
+    const months = Math.max(0, (+t.slice(0, 4) - +b.dob.slice(0, 4)) * 12 + (+t.slice(5, 7) - +b.dob.slice(5, 7)) - (t.slice(8) < b.dob.slice(8) ? 1 : 0));
+    b.age_years = Math.floor(months / 12);
+    if (blank(b.age_months)) b.age_months = months % 12;
+  }
+  if ('blood_group' in b) b.blood_group = blank(b.blood_group) ? null : oneOf(String(b.blood_group).trim().toUpperCase(), BLOOD_GROUPS, { code: 'blood_group_invalid' });
+  if ('aadhaar_last4' in b && !blank(b.aadhaar_last4)) {
+    if (!/^\d{4}$/.test(String(b.aadhaar_last4).trim())) fail(400, 'aadhaar_last4_invalid');
+    b.aadhaar_last4 = String(b.aadhaar_last4).trim();
+  }
+  for (const [k, max] of Object.entries(TEXT_LIMITS)) if (k in b && b[k] !== null && b[k] !== undefined) {
+    if (typeof b[k] === 'object') fail(400, 'text_expected', { fields: [k.replace(/_/g, ' ')] });
+    b[k] = String(b[k]).trim().slice(0, max);
+  }
+  return b;
+}
+
+/** One allergy as typed: the substance is required, the severity is one of three words. */
+function allergyRow(a) {
+  const substance = a && typeof a.substance !== 'object' ? String(a.substance ?? '').trim().slice(0, 120) : '';
+  if (!substance) fail(400, 'substance_required');
+  return { substance, reaction: blank(a.reaction) || typeof a.reaction === 'object' ? null : String(a.reaction).trim().slice(0, 300),
+    severity: oneOf(a.severity, ['mild', 'moderate', 'severe'], { fallback: 'moderate', code: 'severity_invalid' }) };
+}
+
 patients.post('/', requirePerm('patient.create'), h((req) => {
-  const b = cleanPatientFields(req.body || {});
-  if (!b.name) fail(400, 'name_required');
+  const b = cleanPatientFields(identityFields(req.body && typeof req.body === 'object' ? req.body : {}, { create: true }));
   // one person, one UHID for life: the same mobile and first name is almost always a returning patient
   if (!b.confirm_new_patient) { const same = likelySame(b.name, b.mobile); if (same.length) fail(409, 'possible_duplicate', { matches: same }); }
-  if (!b.gender) fail(400, 'gender_required');
-  const uhid = b.uhid || nextNo('uhid');
+  const allergies = Array.isArray(b.allergies) ? b.allergies.slice(0, 30).map(allergyRow) : [];
+  // the UHID is always the hospital's next number, never one a request carries
+  const uhid = nextNo('uhid');
   const id = insert('patients', {
-    uhid, title: b.title, name: b.name.trim(), gender: b.gender,
+    uhid, title: b.title, name: b.name, gender: b.gender,
     dob: b.dob || null, age_years: num(b.age_years, null), age_months: num(b.age_months, 0),
     mobile: b.mobile, alt_mobile: b.alt_mobile, email: b.email,
     blood_group: b.blood_group, marital: b.marital, occupation: b.occupation,
@@ -204,12 +256,7 @@ patients.post('/', requirePerm('patient.create'), h((req) => {
     created_by: req.user.id,
     ...referralFields(b), pregnant: b.pregnant === true || b.pregnant === 1 || b.pregnant === '1' ? 1 : 0,
   });
-  if (Array.isArray(b.allergies)) {
-    for (const a of b.allergies) insert('allergies', {
-      patient_id: id, substance: a.substance, reaction: a.reaction,
-      severity: a.severity || 'moderate', recorded_by: req.user.id,
-    });
-  }
+  for (const a of allergies) insert('allergies', { patient_id: id, ...a, recorded_by: req.user.id });
   const p = patientCard(id);
   emit(req, {
     topics: ['patients'], event: 'patient.created', data: p,
@@ -220,24 +267,28 @@ patients.post('/', requirePerm('patient.create'), h((req) => {
 
 patients.patch('/:id', requirePerm('patient.edit'), h((req) => {
   const id = +req.params.id;
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const old = get('SELECT * FROM patients WHERE id=?', id);
+  if (!old) fail(404, 'patient_not_found');
   const allowed = ['title', 'name', 'gender', 'dob', 'age_years', 'age_months', 'mobile', 'alt_mobile',
     'email', 'blood_group', 'marital', 'occupation', 'address', 'city', 'district', 'state',
     'pincode', 'aadhaar_last4', 'abha', 'kin_name', 'kin_relation', 'kin_mobile',
     'payer_type', 'payer_name', 'policy_no', 'vip', 'notes'];
   const patch = {};
-  Object.assign(patch, referralFields(req.body || {}));
-  if ('pregnant' in (req.body || {})) {
+  Object.assign(patch, referralFields(body));
+  if ('pregnant' in body) {
     if (!can(req.user, 'patient.clinical') && !can(req.user, 'patient.edit')) fail(403, 'forbidden');
-    patch.pregnant = req.body.pregnant === true || req.body.pregnant === 1 || req.body.pregnant === '1' ? 1 : 0;
+    patch.pregnant = body.pregnant === true || body.pregnant === 1 || body.pregnant === '1' ? 1 : 0;
   }
-  cleanPatientFields(req.body || {});
-  for (const k of allowed) if (k in (req.body || {})) patch[k] = req.body[k];
-  if ('payer_id' in (req.body || {}) || 'payer_type' in (req.body || {})) {
-    const current = get('SELECT payer_type, payer_name, payer_id FROM patients WHERE id=?', id);
-    Object.assign(patch, payerFields(Object.assign({}, current, req.body)));
+  cleanPatientFields(identityFields(body));
+  for (const k of allowed) if (k in body) patch[k] = k === 'vip' ? (body.vip === true || body.vip === 1 || body.vip === '1' ? 1 : 0) : body[k];
+  if ('payer_id' in body || 'payer_type' in body) {
+    const current = { payer_type: old.payer_type, payer_name: old.payer_name, payer_id: old.payer_id };
+    Object.assign(patch, payerFields(Object.assign({}, current, body)));
   }
-  const old = get('SELECT * FROM patients WHERE id=?', id);
-  if (!old) fail(404, 'patient_not_found');
+  // a record that has an age keeps one: the age and the date of birth are not both wiped
+  const after = { ...old, ...patch };
+  if ((old.age_years !== null || old.dob) && blank(after.age_years) && !after.dob) fail(400, 'age_required');
   // a temporary ER record given its real name is no longer temporary
   if (old.temporary === 1 && patch.name && !/^Unidentified/i.test(String(patch.name))) patch.temporary = 0;
   patch.updated_at = nowIso();
@@ -250,44 +301,48 @@ patients.patch('/:id', requirePerm('patient.edit'), h((req) => {
   emit(req, {
     topics: ['patients', `patient:${id}`], event: 'patient.updated', data: { id },
     action: 'patient.update', entity: 'patients', entityId: id,
-    detail: { before: Object.fromEntries(changed.map((k) => [k, old[k]])), after: Object.fromEntries(changed.map((k) => [k, patch[k]])), reason: req.body?.reason || 'Patient details updated' },
+    detail: { before: Object.fromEntries(changed.map((k) => [k, old[k]])), after: Object.fromEntries(changed.map((k) => [k, patch[k]])),
+      reason: String(body.reason || '').trim().slice(0, 300) || 'Patient details updated' },
   });
   return p;
 }));
 
 patients.post('/:id/allergies', requirePerm('patient.clinical'), h((req) => {
   const id = +req.params.id;
-  const b = req.body || {};
-  if (!b.substance) fail(400, 'substance_required');
-  insert('allergies', {
-    patient_id: id, substance: b.substance, reaction: b.reaction,
-    severity: b.severity || 'moderate', recorded_by: req.user.id,
-  });
+  if (!get('SELECT id FROM patients WHERE id=?', id)) fail(404, 'patient_not_found');
+  const a = allergyRow(req.body || {});
+  insert('allergies', { patient_id: id, ...a, recorded_by: req.user.id });
   const p = patientCard(id);
   emit(req, {
     topics: ['patients', `patient:${id}`], event: 'patient.updated', data: p,
-    action: 'allergy.add', entity: 'allergies', entityId: id, detail: b,
+    action: 'allergy.add', entity: 'allergies', entityId: id, detail: a,
   });
   return p;
 }));
 
 patients.delete('/:id/allergies/:aid', requirePerm('patient.clinical'), h((req) => {
   const id = +req.params.id;
+  const before = get('SELECT substance, reaction, severity FROM allergies WHERE id=? AND patient_id=?', +req.params.aid, id);
+  if (!before) fail(404, 'allergy_not_found');
   get('DELETE FROM allergies WHERE id=? AND patient_id=?', +req.params.aid, id);
   const p = patientCard(id);
   emit(req, { topics: ['patients', `patient:${id}`], event: 'patient.updated', data: p,
-    action: 'allergy.remove', entity: 'allergies', entityId: +req.params.aid });
+    action: 'allergy.remove', entity: 'allergies', entityId: +req.params.aid, detail: { before } });
   return p;
 }));
 
 patients.post('/:id/problems', requirePerm('patient.clinical'), h((req) => {
   const id = +req.params.id;
-  insert('problems', {
-    patient_id: id, label: req.body.label, code: req.body.code,
-    status: req.body.status || 'active', onset: req.body.onset,
-  });
+  if (!get('SELECT id FROM patients WHERE id=?', id)) fail(404, 'patient_not_found');
+  const b = req.body || {};
+  const label = typeof b.label === 'object' ? '' : String(b.label ?? '').trim().slice(0, 500);
+  if (!label) fail(400, 'problem_required');
+  const row = { label, code: blank(b.code) || typeof b.code === 'object' ? null : String(b.code).trim().slice(0, 40),
+    status: oneOf(b.status, ['active', 'resolved', 'chronic'], { fallback: 'active', code: 'problem_status_invalid' }),
+    onset: dateField(b.onset, { code: 'onset_invalid', future: false }) };
+  insert('problems', { patient_id: id, ...row });
   const p = patientCard(id);
   emit(req, { topics: [`patient:${id}`], event: 'patient.updated', data: p,
-    action: 'problem.add', entity: 'problems', entityId: id, detail: req.body });
+    action: 'problem.add', entity: 'problems', entityId: id, detail: row });
   return p;
 }));

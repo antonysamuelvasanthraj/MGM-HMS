@@ -88,7 +88,7 @@ function rowHTML(r) {
 
 function updateCase(r, after) {
   modal({
-    title: `Update — ${r.patient_name}`, subtitle: `G${r.gravida} P${r.para} · ${r.gestation_wks} weeks`, size: 'md',
+    title: `Update — ${r.patient_name}`, subtitle: `G${esc(r.gravida)} P${esc(r.para)} · ${esc(r.gestation_wks)} weeks`, size: 'md',
     body: `<form data-mf class="space-y-3">
       <div class="grid grid-cols-2 gap-3">
         <div><label class="field-label">Stage</label><select class="field" name="stage">

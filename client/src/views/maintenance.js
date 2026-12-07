@@ -7,6 +7,7 @@ import {
   page, eyebrow, liveChip, kpiRow, kpi, card, mountPage, api, qs, can, state, esc, bind, fmtDate, fmtDateTime,
   money, modal, toast, busy, apiError, live, pill, emptyState,
 } from './_kit.js';
+import { todayISO, shiftDate } from '../ui.js';
 
 const STATUS_LABEL = { active: 'Active', maintenance: 'Under maintenance', out_of_service: 'Out of service', retired: 'Retired',
   open: 'Open', assigned: 'Assigned', in_progress: 'In progress', resolved: 'Resolved', closed: 'Closed',
@@ -69,13 +70,13 @@ export async function mount(ctx) {
         </tbody></table></div>` : `<div class="p-6">${emptyState('build', 'No tickets', viewAll ? 'Nothing matches this filter.' : 'Faults you report appear here with their progress.')}</div>` });
     } else if (f.tab === 'assets') {
       const rows = await api.get(`/maintenance/assets${qs({ status: f.status, q: f.q })}`);
-      const soon = (d) => d && d <= new Date(Date.now() + 15 * 864e5).toISOString().slice(0, 10);
+      const soon = (d) => d && d <= shiftDate(todayISO(), 15);
       list.innerHTML = card({ title: `${rows.length} asset(s)`, pad: false, body: rows.length ? `<div class="overflow-auto max-h-[64vh]"><table class="tbl"><thead><tr>
         <th>Asset ID</th><th>Asset</th><th>Department / location</th><th>Warranty / AMC</th><th>Vendor</th><th>Last / next service</th><th>Status</th><th></th></tr></thead><tbody>
         ${rows.map((a) => `<tr data-id="${a.id}"><td class="font-data-mono text-body-sm">${esc(a.asset_code)}</td>
           <td><div class="font-label-lg">${esc(a.name)}</div><div class="text-body-sm text-on-surface-variant">${esc(a.asset_type)}${a.make_model ? ` · ${esc(a.make_model)}` : ''}${a.serial_no ? ` · S/N ${esc(a.serial_no)}` : ''}</div></td>
           <td><div>${esc(a.department_name || '—')}</div><div class="text-body-sm text-on-surface-variant">${esc(a.location || '')}</div></td>
-          <td class="text-body-sm"><div>Warranty ${a.warranty_until ? fmtDate(a.warranty_until) : '—'}</div><div class="${a.amc_until && a.amc_until < new Date().toISOString().slice(0, 10) ? 'text-danger font-semibold' : ''}">AMC ${a.amc_until ? fmtDate(a.amc_until) : '—'}</div></td>
+          <td class="text-body-sm"><div>Warranty ${a.warranty_until ? fmtDate(a.warranty_until) : '—'}</div><div class="${a.amc_until && a.amc_until < todayISO() ? 'text-danger font-semibold' : ''}">AMC ${a.amc_until ? fmtDate(a.amc_until) : '—'}</div></td>
           <td class="text-body-sm">${esc(a.vendor || '—')}</td>
           <td class="text-body-sm"><div>${a.last_service ? fmtDate(a.last_service) : '—'}</div><div class="${soon(a.next_service) ? 'text-warning font-semibold' : ''}">Next ${a.next_service ? fmtDate(a.next_service) : '—'}${soon(a.next_service) ? ' · due' : ''}</div></td>
           <td>${tag(a.status)}${a.open_tickets ? `<div class="text-label-sm text-on-surface-variant mt-1">${a.open_tickets} open ticket(s)</div>` : ''}${a.open_pm ? `<div class="text-label-sm text-on-surface-variant mt-1">${a.open_pm} PM scheduled</div>` : ''}</td>
@@ -176,7 +177,7 @@ async function pmForm(after) {
       <div class="md:col-span-2"><label class="field-label">Asset *</label><select class="field" name="asset_id" required><option value="">Select equipment</option>
         ${assets.map((a) => `<option value="${a.id}">${esc(a.asset_code)} · ${esc(a.name)}${a.location ? ` — ${esc(a.location)}` : ''}</option>`).join('')}</select></div>
       <div class="md:col-span-2"><label class="field-label">Service plan *</label><input class="field" name="title" required placeholder="e.g. Quarterly performance and safety check"></div>
-      <div><label class="field-label">Scheduled date *</label><input class="field" type="date" name="scheduled_date" required value="${new Date().toISOString().slice(0, 10)}"></div>
+      <div><label class="field-label">Scheduled date *</label><input class="field" type="date" name="scheduled_date" required value="${todayISO()}"></div>
       <div><label class="field-label">Repeat interval (days)</label><input class="field" type="number" name="interval_days" min="1" max="3650" step="1" placeholder="Blank for one-off service"></div>
       <div><label class="field-label">Assigned to</label><select class="field" name="assigned_to"><option value="">—</option>${staff.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join('')}</select></div>
       <div class="md:col-span-2"><label class="field-label">Checklist / instructions</label><textarea class="field" name="checklist" rows="4" placeholder="Inspection, calibration, cleaning, electrical safety and performance checks"></textarea></div>
@@ -199,7 +200,7 @@ function completePM(p, after) {
     title: `Complete service — ${p.asset_code}`, subtitle: `${esc(p.asset_name)} · ${esc(p.title)}`, size: 'md',
     body: `<form data-pmc class="space-y-3">
       <div class="grid grid-cols-2 gap-3">
-        <div><label class="field-label">Service date *</label><input class="field" type="date" name="service_date" required value="${new Date().toISOString().slice(0, 10)}"></div>
+        <div><label class="field-label">Service date *</label><input class="field" type="date" name="service_date" required value="${todayISO()}"></div>
         <div><label class="field-label">Next service due</label><input class="field" type="date" name="next_service_date"><div class="field-help">Calculated from the repeat interval if left blank.</div></div>
       </div>
       <div><label class="field-label">Work performed and checks completed *</label><textarea class="field" name="work_done" rows="4" required>${esc(p.checklist || '')}</textarea></div>
@@ -239,7 +240,7 @@ function workTicket(t, after) {
   if (!t) return;
   const staff = (state.meta.staff || []).filter((s) => ['maintenance', 'admin', 'store'].includes(s.role));
   modal({
-    title: `${t.ticket_no} — ${t.title}`, subtitle: `${esc(t.asset_name || 'General')}${t.location ? ` · ${t.location}` : ''} · raised by ${t.raised_by_name || '—'}`, size: 'md',
+    title: `${t.ticket_no} — ${t.title}`, subtitle: `${esc(t.asset_name || 'General')}${t.location ? ` · ${esc(t.location)}` : ''} · raised by ${esc(t.raised_by_name || '—')}`, size: 'md',
     body: `<form data-wf class="space-y-3">
       <div class="flex flex-wrap gap-2 items-center">${tag(t.status)} ${tag(t.priority)}</div>
       <div class="grid grid-cols-2 gap-3">

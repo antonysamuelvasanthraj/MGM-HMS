@@ -58,9 +58,11 @@ inventory.get('/locations', requirePerm('inventory.view'), h(() => ({
 
 /* ------------------------------------------------------- product masters */
 
-inventory.get('/product-masters', requireAuth, h((req) => all(
-  `SELECT * FROM product_masters ${req.query.kind ? 'WHERE kind=?' : ''} ORDER BY kind, name`,
-  ...(req.query.kind ? [req.query.kind] : []))));
+inventory.get('/product-masters', requireAuth, h((req) => {
+  if (!['patient.view', 'pharmacy.view', 'inventory.view', 'stores.view', 'purchase.view', 'admin.view'].some((p) => can(req.user, p))) fail(403, 'forbidden', { need: 'pharmacy.view' });
+  return all(`SELECT * FROM product_masters ${req.query.kind ? 'WHERE kind=?' : ''} ORDER BY kind, name`,
+    ...(req.query.kind ? [req.query.kind] : []));
+}));
 
 inventory.post('/product-masters', requirePerm('inventory.write'), h((req) => {
   const kind = req.body.kind, name = String(req.body.name || '').trim().replace(/\s+/g, ' ');
@@ -289,6 +291,7 @@ inventory.post('/indents', requireAuth, h((req) => tx(() => {
   if (!adm) fail(409, 'admission_not_active');
   const lines = (b.lines || []).filter((l) => qtyOk(Number(l.qty)));
   if (!lines.length) fail(400, 'lines_required');
+  if (lines.some((l) => !Number.isInteger(Number(l.qty)) || Number(l.qty) > 100000)) fail(400, 'whole_units_only');
   const location = LOCATIONS.includes(b.location) && b.location !== 'Central' ? b.location : 'IP';
   const id = insert('ward_indents', { indent_no: nextNo('indent'), admission_id: adm.id, patient_id: adm.patient_id,
     location, kind: b.kind === 'consumable' ? 'consumable' : 'medicine', requested_by: req.user.id, notes: b.notes });
@@ -379,9 +382,12 @@ inventory.post('/sales-returns', requirePerm('pharmacy.dispense'), h((req) => tx
   if(disposed)disposeStock({batchId:batch.id,qty,reason:`Patient return ${reason}`,userId:req.user.id,expiredOnly:batch.expiry<=today(),refType:'sales_return_disposal',refId:rid});
   let after = recalcBill(bill.id);
   let refunded = null;
-  if (after.balance < -0.005) {
+  // Money goes back only for what was returned, and never from a running stay bill: an in-patient's advance is
+  // held against the whole stay, so the credit stays on the bill and any surplus is settled at discharge.
+  const giveBack = bill.bill_type === 'IP' ? 0 : money(Math.min(-after.balance, amount));
+  if (giveBack > 0.005) {
     // Overpaid now. Refund the excess (a pure money-out; the credit note is already on the bill).
-    refunded = refund(req, { bill_id: bill.id, amount: -after.balance, mode: b.refund_mode || 'cash',
+    refunded = refund(req, { bill_id: bill.id, amount: giveBack, mode: b.refund_mode || 'cash',
       reason: `Return ${reason}`, noCreditNote: true });
     after = refunded.bill;
   }

@@ -266,7 +266,7 @@ const JOBS = {
   ],
   insurance: [
     ['add_moderator', 'New insurance / scheme case', 'Start a case for an insured, Aarogyasri or corporate patient', '/insurance', () => can('insurance.view')],
-    ['fact_check', 'Requests waiting for me', 'Payer changes, free and due approvals', '/approvals', () => can('payment.approve_free')],
+    ['fact_check', 'Requests waiting for me', 'Payer changes, free, due and discount approvals', '/approvals', () => can('payment.approve_free') || can('billing.discount_over')],
     ['request_quote', 'Money owed by payers', 'Insurer, scheme and company dues by age', '/accounts?tab=receivables', () => can('finance.receivables') || can('finance.view')],
     ['handshake', 'Payers and agreed rates', 'Insurers, TPAs, corporates and their tariffs', '/payers', () => can('insurance.view')],
     ['inventory', 'Packages', 'Fixed-price packages and what they include', '/packages', () => can('insurance.view') || can('billing.view')],
@@ -493,7 +493,7 @@ function pharmacy(d, f) {
 /* -------------------------------------------------------------- reception */
 
 const STAGE_TONE = { registered: 'neutral', vitals_pending: 'warning', vitals_done: 'info', ready: 'info', in_consult: 'info', consulted: 'success', services_pending: 'warning', closed: 'success', cancelled: 'danger' };
-const payState = (s) => ({ paid: ['success', 'Paid'], free: ['info', 'Free'], waived: ['info', 'Free'], pending: ['danger', 'Fee pending'], approval_pending: ['warning', 'Free — awaiting approval'], due: ['danger', 'Due'] }[s] || ['neutral', s || '—']);
+const payState = (s) => ({ paid: ['success', 'Paid'], free: ['info', 'Free'], waived: ['info', 'Free'], pending: ['danger', 'Fee pending'], approval_pending: ['warning', 'Free — awaiting approval'], due: ['danger', 'Due'], partial: ['warning', 'Part paid'], refunded: ['neutral', 'Refunded'] }[s] || ['neutral', s || '—']);
 
 function visitTable(rows, kind) {
   return tbl([['Token'], ['Patient'], ['Doctor'], ['Department'], ['Category'], ['Stage'], ['Payment'], ['Waiting', 'r'], ['', 'r']], rows.map((v) => {
@@ -557,7 +557,7 @@ function reception(d, f) {
       { label: 'Collected today', value: m2(k.collected), tone: 'success' },
       { label: 'Due today', value: m2(k.due_today), tone: k.due_today ? 'danger' : '', sub: 'Billed today, unpaid' },
       { label: 'Patient receivables', value: m2(k.receivables), sub: 'All open patient dues', tone: k.receivables ? 'warning' : '' },
-      { label: 'Free / due approvals', value: n0(k.approvals), go: can('payment.approve_free') ? '/approvals' : '' },
+      { label: 'Free / discount approvals', value: n0(k.approvals), go: can('payment.approve_free') || can('billing.discount_over') ? '/approvals' : '' },
     ])}
     <div class="card p-3"><div class="flex flex-wrap items-center gap-2"><span class="font-label-md text-label-md uppercase tracking-wider text-on-surface-variant mr-1">Patients today by category</span>
       ${d.categories.map((x) => `<span class="rounded-full border border-outline-variant px-3 py-1 text-body-md">${esc(x.label)} <b class="tabular-nums">${n0(x.value)}</b></span>`).join('')}</div></div>

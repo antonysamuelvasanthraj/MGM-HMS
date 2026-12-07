@@ -10,8 +10,8 @@
  */
 import { Router } from 'express';
 import { requireAuth, can } from '../auth.js';
-import { h, fail, all, get, one, insert, update, run, num, money, nowIso, today, tx, emit } from '../lib.js';
-import { postVoucher, MONEY_MODES } from '../accounting.js';
+import { h, fail, all, get, one, insert, update, run, num, money, nowIso, today, tx, emit, settingInt } from '../lib.js';
+import { postVoucher, MONEY_MODES, accountBalance } from '../accounting.js';
 import { feeSnapshot, PROFESSIONAL_CATEGORIES } from '../doctor-fees.js';
 import { eligibleDiscount } from '../discount-policy.js';
 
@@ -102,7 +102,7 @@ visiting.get('/visiting-doctors', requireAuth, h((req) => {
 }));
 
 visiting.post('/visiting-doctors', requireAuth, h((req) => tx(() => {
-  if (!canEdit(req.user)) fail(403, 'forbidden', { need: 'admin.view' });
+  if (!canEdit(req.user)) fail(403, 'forbidden', { need: 'finance.write' });
   const row = clean(req.body || {}, false);
   const id = insert('visiting_doctors', { share_type: 'percent', share_value: 0, tds_pct: 10, active: 1, ...row, created_by: req.user.id, created_at: nowIso() });
   saveRates(id, req.body?.rates);
@@ -111,7 +111,7 @@ visiting.post('/visiting-doctors', requireAuth, h((req) => tx(() => {
 })));
 
 visiting.patch('/visiting-doctors/:id', requireAuth, h((req) => tx(() => {
-  if (!canEdit(req.user)) fail(403, 'forbidden', { need: 'admin.view' });
+  if (!canEdit(req.user)) fail(403, 'forbidden', { need: 'finance.write' });
   const before = get('SELECT * FROM visiting_doctors WHERE id=?', +req.params.id) || fail(404, 'visiting_doctor_not_found');
   const row = clean(req.body || {}, true);
   if ((row.share_type || before.share_type) === 'percent' && Number(row.share_value ?? before.share_value) > 100) fail(400, 'share_value_invalid');
@@ -152,10 +152,21 @@ visiting.patch('/bills/:id/items/:itemId/visiting', requireAuth, h((req) => {
 visiting.post('/visiting-doctors/:id/adjustments',requireAuth,h(req=>{
   if(!canPay(req.user))fail(403,'forbidden',{need:'finance.write'});
   if(!get('SELECT id FROM visiting_doctors WHERE id=?',+req.params.id))fail(404,'visiting_doctor_not_found');
-  const amount=Number(req.body?.amount),reason=String(req.body?.reason||'').trim();
+  const amount=Number(req.body?.amount),reason=String(req.body?.reason||'').trim().slice(0,300);
   if(!Number.isFinite(amount)||Math.abs(amount)<0.01||!reason)fail(400,'adjustment_amount_and_reason_required');
-  const id=insert('visiting_fee_adjustments',{doctor_id:+req.params.id,amount:money(amount),reason,reference:req.body?.reference||null,approved_by:req.user.id});
-  emit(req,{topics:['finance','accounts'],event:'visiting.adjusted',action:'visiting.adjustment.approve',entity:'visiting_fee_adjustments',entityId:id,detail:{amount,reason,doctor_id:+req.params.id}});
+  if(reason.length<5)fail(400,'reason_required',{detail:'Write why the fee is being adjusted (at least a few words).'});
+  if(Math.abs(amount)>100000000)fail(400,'amount_invalid');
+  // Settings → Billing → "Second person above": a large adjustment creates a payable out of nothing, so it is
+  // entered by a login that may correct the books (administrator / owner), never by the desk that pays it out
+  const senior=settingInt('second_person_above',25000,0,1000000000);
+  if(senior>0&&Math.abs(amount)>senior&&!can(req.user,'books.reopen')){
+    fail(403,'adjustment_above_limit',{limit:senior,need:'books.reopen',
+      detail:`A fee adjustment above ${senior} is entered by an administrator or a login with the right to correct the books.`});
+  }
+  const reference=req.body?.reference===undefined||req.body?.reference===null||typeof req.body.reference==='object'?null:String(req.body.reference).trim().slice(0,80)||null;
+  const id=insert('visiting_fee_adjustments',{doctor_id:+req.params.id,amount:money(amount),reason,reference,approved_by:req.user.id});
+  emit(req,{topics:['finance','accounts'],event:'visiting.adjusted',action:'visiting.adjustment.approve',entity:'visiting_fee_adjustments',entityId:id,
+    detail:{before:null,after:{amount:money(amount),doctor_id:+req.params.id,reference},reason}});
   return get('SELECT * FROM visiting_fee_adjustments WHERE id=?',id);
 }));
 
@@ -185,8 +196,17 @@ visiting.post('/visiting-doctors/:id/payouts', requireAuth, h((req) => tx(() => 
   if (!['cash', 'bank_transfer', 'upi', 'cheque'].includes(mode) || !MONEY_MODES[mode]) fail(400, 'payment_mode_invalid');
   const tds = money((gross * (Number(l.doctor.tds_pct) || 0)) / 100);
   const net = money(gross - tds);
-  const pid = insert('visiting_payouts', { payout_no: `VDP-${Date.now().toString(36).toUpperCase()}`, doctor_id: l.doctor.id, gross, tds, net, mode, reference: req.body?.reference || null,
-    status: 'paid', paid_by: req.user.id, paid_at: nowIso(), notes: req.body?.notes || null });
+  if (mode === 'cash') {
+    const inHand = accountBalance('cash');
+    const mayConfirm = can(req.user, 'books.reopen');
+    if (net > inHand + 0.005 && !(mayConfirm && req.body?.confirm_cash_short)) {
+      fail(409, 'cash_short', { cash_in_hand: inHand, amount: net, may_confirm: mayConfirm,
+        detail: `The books show ${inHand.toFixed(2)} cash in hand; this payout is ${net.toFixed(2)}. Pay by bank, or count the cash and record what is missing first.` });
+    }
+  }
+  const short = (v, max) => (v === undefined || v === null || typeof v === 'object' ? null : String(v).trim().slice(0, max) || null);
+  const pid = insert('visiting_payouts', { payout_no: `VDP-${Date.now().toString(36).toUpperCase()}`, doctor_id: l.doctor.id, gross, tds, net, mode, reference: short(req.body?.reference, 80),
+    status: 'paid', paid_by: req.user.id, paid_at: nowIso(), notes: short(req.body?.notes, 500) });
   postVoucher({ type: 'PV', source: 'visiting_payout', sourceId: pid, narration: `Payout to ${l.doctor.name}${tds ? ` (TDS ${l.doctor.tds_pct}% withheld)` : ''}`,
     lines: [{ account: 'visiting_payable', debit: gross, party_type: 'visiting_doctor', party_id: l.doctor.id }, { account: MONEY_MODES[mode], credit: net },
       ...(tds > 0 ? [{ account: 'statutory_payable', credit: tds }] : [])] });

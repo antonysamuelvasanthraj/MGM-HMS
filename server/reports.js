@@ -8,6 +8,7 @@
  * The three are never mixed in one number.
  */
 import { all, get, one, today, localStamp } from './db.js';
+import { fail, isDate } from './lib.js';
 import { can } from './auth.js';
 import {
   trialBalance, profitAndLoss, balanceSheet, cashFlow, accountLedger, acct, SEGMENTS, naturalBalance,
@@ -420,6 +421,9 @@ export function modeReconciliation(q) {
 /* ---------------------------------------------------------------- running */
 
 export function presetRange(preset, from, to) {
+  // a typed date that is not a date gives a message, not an empty report
+  for (const v of [from, to]) if (v !== undefined && v !== null && v !== '' && !isDate(String(v))) fail(400, 'report_date_invalid');
+  if (from && to && String(from) > String(to)) fail(400, 'report_range_invalid');
   if (['7d', '30d', 'fy', 'custom'].includes(preset)) return mrange(preset, from, to);
   const d = new Date();
   const iso = (x) => `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`;
