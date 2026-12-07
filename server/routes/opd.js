@@ -4,7 +4,7 @@ import {
   patientCard, queueRows, callGate, recalcBill, syncEncounterPayment, setting, tx, nowIso,
 } from '../lib.js';
 import { billNewToPayer } from '../payer-billing.js';
-import { takePayment } from '../payments.js';
+import { takePayment, tagReceiptRows } from '../payments.js';
 import { requireAuth, requirePerm, can } from '../auth.js';
 import { requestFree } from './approvals.js';
 import { collectionPolicy } from '../collection-policy.js';
@@ -36,6 +36,7 @@ function encounterView(id) {
   e.payments = all(`SELECT pm.*, u.name received_by_name FROM payments pm
                       LEFT JOIN users u ON u.id=pm.received_by
                      WHERE pm.encounter_id=? AND pm.cancelled=0 ORDER BY pm.id`, id);
+  tagReceiptRows(e.payments);
   e.orders = all(`SELECT o.*, u.name ordered_by_name,
       (SELECT count(*) FROM lab_results r WHERE r.order_id=o.id AND r.flag IS NOT NULL AND r.flag<>'') abnormal_count
     FROM orders o LEFT JOIN users u ON u.id=o.ordered_by

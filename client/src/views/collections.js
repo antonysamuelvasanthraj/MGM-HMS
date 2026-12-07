@@ -3,7 +3,7 @@ import {
   page, eyebrow, liveChip, kpiRow, tableCard, filterBar, wireFilters, live, mountPage, card,
   apiError, busy, api, qs, state, can, navigate, downloadCSV, counterOptions, donut, compactMoney, barChart,
   $, $$, esc, bind, toast, modal, renderRows, pill, money, fmtDate, fmtDateTime, fmtTime, kpi, todayISO,
- modeLabel,
+ modeLabel, receiptKind,
 } from './_kit.js';
 import { openCollect, printReceipt } from './op-registration.js';
 
@@ -82,7 +82,7 @@ function layout() {
         ${tableCard({
           title: 'Receipts', actions: `<span class="font-data-mono text-body-sm text-on-surface-variant" data-count></span>`,
           maxHeight: '56vh',
-          columns: [{ label: 'Receipt', width: '150px' }, { label: 'Patient' }, { label: 'Bill' },
+          columns: [{ label: 'Receipt', width: '150px' }, { label: 'Patient' }, { label: 'Bill' }, { label: 'Type' },
             { label: 'Mode' }, { label: 'Amount', cls: 'text-right' }, { label: 'Counter / by' }, { label: '', width: '60px' }],
         })}
         ${card({ title: 'Still to collect', subtitle: 'Outstanding across all dates', pad: false,
@@ -101,6 +101,7 @@ function rowHTML(p) {
       <div class="font-data-mono text-label-sm text-on-surface-variant">${esc(p.uhid)}</div></td>
     <td><div class="font-data-mono text-body-sm">${esc(p.bill_no || '—')}</div>
       <div class="text-label-sm text-on-surface-variant">${esc(p.bill_type || '')}</div></td>
+    <td>${receiptKind(p)}</td>
     <td><span class="pill-neutral">${esc(modeLabel(p.mode))}</span>
       ${p.reference ? `<div class="font-data-mono text-label-sm text-on-surface-variant">${esc(p.reference)}</div>` : ''}</td>
     <td class="num font-semibold ${p.amount < 0 ? 'text-danger' : 'text-success'}">${money(p.amount, 2)}</td>

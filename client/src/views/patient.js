@@ -4,7 +4,7 @@ import {
   api, qs, state, can, navigate,
   $, $$, esc, bind, toast, modal, confirmDialog, pill, flagPill, money,
   fmtDate, fmtDateTime, fmtTime, ago, spinner, emptyState, kpi, renderRows, billStatus, payerFieldsHTML, wirePayerFields,
- modeLabel,
+ modeLabel, receiptKind,
 } from './_kit.js';
 import {collectBill} from '../collect.js';
 import { openDischargeSummary } from '../discharge-summary.js';
@@ -245,10 +245,10 @@ const moneyTab = (d) => `
         <td class="whitespace-nowrap">${can('payment.collect')&&(b.patient_due??b.balance)>0.005&&(b.bill_type!=='PHARM'||can('pharmacy.dispense'))?`<button class="btn-primary btn-xs" data-patient-collect="${b.id}">Collect</button> `:''}<a class="btn-secondary btn-xs" href="/bill/${b.id}">Bill details</a> <button class="btn-ghost btn-xs" data-print-bill="${b.id}" title="Print — each bill prints on its own and can be reprinted any time"><span class="material-symbols-outlined text-[15px]">print</span></button></td></tr>`,
       'No bills') })}
     ${card({ title: 'Receipts', pad: false, body: T(d.payments,
-      `<th>Receipt</th><th>Mode</th><th class="text-right">Amount</th><th>Received by</th>`,
+      `<th>Receipt</th><th>Type</th><th>Mode</th><th class="text-right">Amount</th><th>Received by</th>`,
       (p) => `<tr><td><div class="font-data-mono text-body-sm">${esc(p.receipt_no)}</div>
           <div class="text-label-sm text-on-surface-variant">${fmtDateTime(p.created_at)}</div></td>
-        <td>${esc(modeLabel(p.mode))}</td>
+        <td>${receiptKind(p)}</td><td>${esc(modeLabel(p.mode))}</td>
         <td class="num ${p.amount < 0 ? 'text-danger' : 'text-success'} font-semibold">${money(p.amount)}</td>
         <td class="text-body-md">${esc(p.received_by_name || '')}</td></tr>`,
       'No receipts') })}

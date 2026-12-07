@@ -1,5 +1,5 @@
 /** All of one patient's bills on their own page — dues banner, every bill, receipts. Each bill opens its own page. Route: /patient-bills/<patient id> */
-import { page, eyebrow, liveChip, card, live, mountPage, api, can, esc, bind, money, fmtDate, fmtDateTime, billStatus, emptyState, apiError, navigate } from './_kit.js';
+import { page, eyebrow, liveChip, card, live, mountPage, api, can, esc, bind, money, fmtDate, fmtDateTime, billStatus, emptyState, apiError, navigate, modeLabel, receiptKind } from './_kit.js';
 import { newBill, canRaiseReceptionBill, printBill } from './bills.js';
 import { collectBill } from '../collect.js';
 import { printReceipt } from './op-registration.js';
@@ -45,6 +45,6 @@ function view(d) {
           <td class="text-body-sm capitalize">${esc(String(b.categories || '').replaceAll(',', ', '))}</td><td>${billStatus(b)}</td>
           <td><span class="pill-neutral">${esc(TYPE[b.bill_type] || b.bill_type)}</span></td>
           <td class="whitespace-nowrap">${can('payment.collect') && due(b) > 0.005 && b.status !== 'cancelled' && (b.bill_type !== 'PHARM' || can('pharmacy.dispense')) ? `<button class="btn-primary btn-xs" data-collect="${b.id}">Collect</button> ` : ''}<a class="btn-secondary btn-xs" href="/bill/${b.id}">Bill details</a> <button class="btn-ghost btn-xs" data-print="${b.id}" title="Print"><span class="material-symbols-outlined text-[15px]">print</span></button></td></tr>`).join('') || '<tr><td colspan="11" class="text-center py-8 text-on-surface-variant">No bills for this patient</td></tr>'}</tbody></table></div>` })}
-      ${(d.payments || []).length ? card({ title: 'Receipts', pad: false, body: `<table class="tbl"><thead><tr><th>Receipt</th><th>Date</th><th>Mode</th><th class="num">Amount</th><th>Received by</th><th></th></tr></thead><tbody>${d.payments.map((p) => `<tr><td class="font-data-mono">${esc(p.receipt_no)}</td><td>${fmtDateTime(p.created_at)}</td><td>${esc(p.mode)}</td><td class="num ${p.amount < 0 ? 'text-danger' : 'text-success'} font-semibold">${money(p.amount, 2)}</td><td>${esc(p.received_by_name || '')}</td><td class="text-right"><button class="btn-ghost btn-xs" data-rec="${p.id}">Print receipt</button></td></tr>`).join('')}</tbody></table>` }) : ''}`,
+      ${(d.payments || []).length ? card({ title: 'Receipts', pad: false, body: `<table class="tbl"><thead><tr><th>Receipt</th><th>Date</th><th>Type</th><th>Mode</th><th class="num">Amount</th><th>Received by</th><th></th></tr></thead><tbody>${d.payments.map((p) => `<tr><td class="font-data-mono">${esc(p.receipt_no)}</td><td>${fmtDateTime(p.created_at)}</td><td>${receiptKind(p)}</td><td>${esc(modeLabel(p.mode))}</td><td class="num ${p.amount < 0 ? 'text-danger' : 'text-success'} font-semibold">${money(p.amount, 2)}</td><td>${esc(p.received_by_name || '')}</td><td class="text-right"><button class="btn-ghost btn-xs" data-rec="${p.id}">Print receipt</button></td></tr>`).join('')}</tbody></table>` }) : ''}`,
   });
 }

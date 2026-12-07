@@ -8,7 +8,7 @@ import {
   api, qs, state, can, navigate,
   $, $$, esc, bind, toast, modal, confirmDialog, pill, priorityPill, flagPill, money,
   fmtDateTime, fmtTime, fmtDate, ago, spinner, emptyState, kpi, mins, billStatus,
- modeLabel,printDocument,
+ modeLabel, receiptKind,printDocument,
 } from './_kit.js';
 import { openCollect, printReceipt } from './op-registration.js';
 import { mergeLines, mergedNote, mergedDate } from '../patient-print.js';
@@ -150,8 +150,8 @@ function view(e) {
             body: e.payments.length ? `<table class="tbl"><tbody>${e.payments.map((p) => `<tr>
                 <td><div class="font-data-mono text-body-sm">${esc(p.receipt_no)}</div>
                   <div class="text-label-sm text-on-surface-variant">${fmtDateTime(p.created_at)} · ${esc(p.received_by_name || '')}</div></td>
-                <td class="text-body-md">${esc(modeLabel(p.mode))}</td>
-                <td class="num text-success font-semibold">${money(p.amount)}</td>
+                <td>${receiptKind(p)}</td><td class="text-body-md">${esc(modeLabel(p.mode))}</td>
+                <td class="num ${p.amount < 0 ? 'text-danger' : 'text-success'} font-semibold">${money(p.amount)}</td>
                 <td class="text-right"><button class="btn-ghost btn-xs" data-print-receipt="${p.id}" title="Print">
                   <span class="material-symbols-outlined text-[15px]">print</span></button></td></tr>`).join('')}</tbody></table>`
               : `<p class="p-4 text-body-md text-on-surface-variant">No money received on this visit yet.</p>`,

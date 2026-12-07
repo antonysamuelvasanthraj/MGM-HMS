@@ -92,6 +92,21 @@ export function tagPayments(payments, bill) {
   return sums;
 }
 
+/** The same tag on any list of receipts (money ledger, patient page, visit page). Rows need id, bill_id and amount. */
+export function tagReceiptRows(rows) {
+  const byBill = new Map();
+  for (const r of rows || []) {
+    if (r.bill_id && !byBill.has(r.bill_id)) {
+      const bill = get('SELECT id, bill_type, encounter_id, balance FROM bills WHERE id=?', r.bill_id);
+      const pays = bill?.bill_type === 'IP' ? all('SELECT id, amount, purpose, cancelled, pay_date, created_at FROM payments WHERE bill_id=? ORDER BY id', r.bill_id) : [];
+      if (pays.length) tagPayments(pays, bill);
+      byBill.set(r.bill_id, new Map(pays.map((p) => [p.id, p.kind])));
+    }
+    r.kind = byBill.get(r.bill_id)?.get(r.id) || (Number(r.amount) < 0 ? 'refund' : 'payment');
+  }
+  return rows;
+}
+
 /** Money received against a bill. Negative amounts are refunds. */
 export function takePayment(req, { bill_id, amount, mode, reference, remarks, transaction_id, collection_group, allow_advance = false, patient_share_authorized = false, purpose }) {
   return tx(() => {

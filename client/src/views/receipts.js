@@ -4,7 +4,7 @@ import {
   apiError, busy, api, qs, state, can, downloadCSV, counterOptions, compactMoney,
   $, $$, esc, bind, toast, modal, confirmDialog, renderRows, pill, money,
   fmtDate, fmtDateTime, fmtTime, kpi, todayISO, shiftDate,
- modeLabel,
+ modeLabel, receiptKind,
 } from './_kit.js';
 import { printReceipt } from './op-registration.js';
 
@@ -31,7 +31,8 @@ export async function mount(ctx) {
     ].map(kpi).join('');
     renderRows($('[data-rows]', root), pay.rows, rowHTML, { empty: 'No receipts in this period.' });
     renderRows($('[data-refunds]', root), refunds, refundRow, { empty: 'No refunds issued.' });
-    $('[data-count]', root).textContent = `${pay.rows.length} receipt(s) · ${money(pay.summary.total)}`;
+    const advances = pay.rows.filter((r) => !r.cancelled && r.kind === 'advance').reduce((s, r) => s + r.amount, 0);
+    $('[data-count]', root).textContent = `${pay.rows.length} receipt(s) · ${money(pay.summary.total)}${advances > 0.005 ? ` · of which in-patient advances ${money(advances)}` : ''}`;
   }
 
   bind(root, 'click', '[data-print]', async (e, b) => printReceipt(await api.get(`/payments/${b.dataset.print}/receipt`)));
@@ -71,7 +72,7 @@ function layout() {
         ${tableCard({
           title: 'Receipts', actions: `<span class="font-data-mono text-body-sm text-on-surface-variant" data-count></span>`,
           maxHeight: '60vh',
-          columns: [{ label: 'Receipt', width: '150px' }, { label: 'Patient' }, { label: 'Bill' },
+          columns: [{ label: 'Receipt', width: '150px' }, { label: 'Patient' }, { label: 'Bill' }, { label: 'Type' },
             { label: 'Mode' }, { label: 'Amount', cls: 'text-right' }, { label: 'Counter / by' }, { label: 'Print again', width: '250px' }],
         })}
         ${card({ title: 'Refunds', pad: false,
@@ -89,6 +90,7 @@ function rowHTML(p) {
     <td><div class="font-label-lg text-label-lg">${esc(p.patient_name)}</div>
       <div class="font-data-mono text-label-sm text-on-surface-variant">${esc(p.uhid)}</div></td>
     <td class="font-data-mono text-body-sm">${esc(p.bill_no || '—')}</td>
+    <td>${receiptKind(p)}</td>
     <td><span class="pill-neutral">${esc(modeLabel(p.mode))}</span>
       ${p.cancelled ? `<div class="mt-1"><span class="pill-danger">Cancelled</span></div>
         <div class="text-label-sm text-on-surface-variant">${esc(p.cancelled_by_name || '')}${p.cancelled_at ? ` · ${fmtDateTime(p.cancelled_at)}` : ''}</div>` : ''}</td>

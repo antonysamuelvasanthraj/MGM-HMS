@@ -13,7 +13,7 @@ import {
   apiError, busy, api, qs, state, can, setting, navigate, downloadCSV, patientPicker, compactMoney,
   $, $$, esc, bind, toast, modal, drawer, confirmDialog, renderRows, pill, money,
   fmtDate, fmtDateTime, kpi, emptyState, todayISO, printDocument, billStatus, remindBill,
- modeLabel, headCount,
+ modeLabel, receiptKind, headCount,
 } from './_kit.js';
 import { openCollect, printReceipt } from './op-registration.js';
 import { showBillingContext } from '../billing-context.js';
@@ -207,7 +207,7 @@ export async function openBill(id, after) {
         <tbody>${b.payments.map((p) => `<tr>
           <td><div class="font-data-mono text-body-sm">${esc(p.receipt_no)}</div>
             <div class="text-label-sm text-on-surface-variant">${fmtDateTime(p.created_at)} · ${esc(p.received_by_name || '')}</div></td>
-          <td>${p.kind === 'advance' ? '<span class="pill-info">Advance</span>' : p.kind === 'refund' ? '<span class="pill-warning">Refund</span>' : '<span class="pill-neutral">Payment</span>'} ${esc(modeLabel(p.mode))}${p.cancelled ? ' · <span class="text-danger font-semibold">Cancelled</span>' : ''}</td>
+          <td>${receiptKind(p)} ${esc(modeLabel(p.mode))}${p.cancelled ? ' · <span class="text-danger font-semibold">Cancelled</span>' : ''}</td>
           <td class="num ${p.cancelled ? 'line-through text-on-surface-variant' : p.amount < 0 ? 'text-danger' : 'text-success'} font-semibold">${money(p.amount, 2)}</td>
           <td class="text-right"><button class="btn-ghost btn-xs" data-rec="${p.id}">Print</button>
             ${can('payment.cancel') && !p.cancelled && p.amount > 0 ? `<button class="btn-ghost btn-xs" data-cancel-pay="${p.id}">Cancel</button>` : ''}</td>

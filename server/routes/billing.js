@@ -7,7 +7,7 @@ import {
 import { requireAuth, requirePerm, can } from '../auth.js';
 import {
   takePayment, settleBill, cancelPayment, cancelSettlement, receiveSettlement, refund,
-  billSettlements, collectionReceipt, CATEGORIES, PAYERS, MODE_LABEL, tagPayments,
+  billSettlements, collectionReceipt, CATEGORIES, PAYERS, MODE_LABEL, tagPayments, tagReceiptRows,
 } from '../payments.js';
 
 import { accrueAdmission, ipBill } from '../ipd-charges.js';
@@ -664,6 +664,7 @@ billing.get('/payments', requirePerm('billing.view'), h((req) => {
        LEFT JOIN users cu ON cu.id=pm.cancelled_by
        LEFT JOIN counters c ON c.id=pm.counter_id
        ${req.query.include_cancelled === '1' ? wAll : w} ORDER BY pm.id DESC LIMIT ?`, ...args, Math.min(num(req.query.limit, 300), 1000));
+  tagReceiptRows(rows);                     // Advance / Payment / Refund — the word the bill and the prints use
   const byMode = all(
     `SELECT pm.mode, count(*) n, coalesce(sum(pm.amount),0) total FROM payments pm
        JOIN patients p ON p.id=pm.patient_id ${w} GROUP BY pm.mode`, ...args);

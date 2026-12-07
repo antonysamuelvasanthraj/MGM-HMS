@@ -115,6 +115,11 @@ const expiry = (v) => { const s = String(v || ''); return /^\d{4}-\d{2}/.test(s)
 const neg = (v, dp = 2) => (Number(v) < 0 ? `− ${money(-v, dp)}` : money(v, dp));
 const cleanName = (t) => String(t || '').replace(/\s*\(B:[^)]*\)\s*$/, '');
 const ageSex = (p) => [p.age_years ?? '', p.gender || ''].filter((x) => x !== '').join(' / ');
+/** A discount reason as printed: "<reason> — approved by <name>". Older entries carry leftovers (a percent note, the approver twice): they are dropped. */
+const tidyReason = (t) => {
+  const parts = String(t || '').split(/\s+—\s+approved by\s+/i).map((s) => s.replace(/\s*\(\d+(\.\d+)?%\)\s*$/, '').trim()).filter(Boolean);
+  return parts.length > 1 ? `${parts[0]} — approved by ${parts[parts.length - 1]}` : parts[0] || '';
+};
 
 /** Service lines: S.No · Particulars · Date · Qty · Rate · (Discount) · Amount — grouped by department when the bill spans several. */
 function serviceItems(items, { stamp = '', billCol = false } = {}) {
@@ -158,7 +163,7 @@ function chargeRows({ gross, tax, lineDisc, discount, reason, total, totalLabel 
     if (lineDisc > 0.005) rows.push(['Charges before discount', money(sum + lineDisc, 2)], ['Service discount', '− ' + money(lineDisc, 2)]);
     else rows.push([`Gross charges${tax > 0.005 ? ` <small>(includes GST ${money(tax, 2)})</small>` : ''}`, money(sum, 2)]);
   }
-  if (discount > 0.005) rows.push([`Bill discount${reason ? ` <small>(${esc(reason)})</small>` : ''}`, '− ' + money(discount, 2)]);
+  if (discount > 0.005) rows.push([`Bill discount${tidyReason(reason) ? ` <small>(${esc(tidyReason(reason))})</small>` : ''}`, '− ' + money(discount, 2)]);
   rows.push([esc(totalLabel), money(total, 2), 'big']);
   return rows;
 }
@@ -361,6 +366,44 @@ export function visitDoc(visit, bills) {
     pairs: [['Patient', b.patient_name], ['Age / gender', ageSex(b)], ['Visit', visit.encounter_no], ['UHID', b.uhid], ['Mobile', b.mobile || '—'], ['Printed on', when(nowDate())],
       ['Doctor', b.doctor_name || visit.doctor_name || '—'], ['Payer', payer || PAYER[b.payer_type] || 'Self-pay'], ['Bills', bills.map((x) => x.bill_no).join(', ')]],
   }, bills, { payerName: payer, ip: visit.kind === 'IP' });
+}
+
+/**
+ * Insurance / TPA case: the claim statement for the payer, then the patient-payable statement on its own page —
+ * the same sheet as every bill, every charge listed on both. `d` = GET /insurance/claims/:id/statement.
+ */
+export function claimDoc(d) {
+  const c = d.claim, s = d.share, payer = c.tpa || 'the payer', lines = s.lines || [];
+  const pairs = [['Patient', c.patient_name], ['Age / gender', ageSex(c)], ['Claim no', c.claim_no], ['UHID', c.uhid], ['Payer', c.tpa || '—'], ['IP no', c.ip_no || '—'],
+    ['Policy no', c.policy_no || '—'], ['Pre-auth no', c.preauth_no || '—'], ['Approved amount', Number(c.approved) > 0 ? money(c.approved, 2) : '—'],
+    ...(c.admitted_at ? [['Admitted', when(c.admitted_at)], ['Discharged', c.discharged_at ? when(c.discharged_at) : 'Still admitted']] : [])];
+  const items = (forPayer) => `<table class="items"><thead><tr><th style="width:38px">S.No</th><th>Particulars</th><th>Bill</th><th class="n">Billed</th><th class="n">${forPayer ? 'Not payable' : 'Patient pays'}</th><th class="n">${forPayer ? 'Claimed' : 'Payer covers'}</th><th>Reason</th></tr></thead><tbody>
+    ${lines.map((l, k) => `<tr><td>${k + 1}</td><td>${esc(cleanName(l.description))} <small>${esc(headOf(l.category))}</small></td><td><small>${esc(l.bill_no || '')}</small></td><td class="n">${money(l.amount, 2)}</td>
+      <td class="n">${Number(l.patient) > 0.005 ? money(l.patient, 2) : ''}</td><td class="n">${money(l.claimed, 2)}</td><td><small>${esc(l.reason || '')}</small></td></tr>`).join('')
+      || '<tr><td colspan="7" style="text-align:center">No charges on this case</td></tr>'}</tbody></table>`;
+  const forPayer = sheet({ title: 'CLAIM STATEMENT', ref: `${c.claim_no}${c.tpa ? ` · ${c.tpa}` : ''}`, pairs, items: items(true),
+    receipts: `<p class="cap">For ${esc(payer)}</p><p>Every charge of the stay is listed with what is claimed and what is not payable under the policy. The patient's share is worked out on the patient payable statement.</p>`,
+    tot: totals([['Total billed', money(s.gross, 2)], ['Patient share <small>(see patient statement)</small>', '− ' + money(s.patient_total, 2)], [`Claimed from ${esc(payer)}`, money(s.payer_total, 2), 'due']]),
+    words: inWords('Claimed amount in words', s.payer_total), signLeft: 'Prepared by (insurance desk)', signRight: 'Authorised signatory' });
+  const pct = Math.round((1 - (Number(s.ratio) || 1)) * 1000) / 10;
+  const fixed = Math.min(Number(s.copay_fixed) || 0, Number(s.patient_total) || 0);
+  const forPatient = sheet({ title: 'PATIENT PAYABLE STATEMENT', ref: `${c.claim_no}${c.tpa ? ` · ${c.tpa}` : ''}`, pairs, items: items(false),
+    receipts: `<p class="cap">Paid by ${esc(payer)}</p><p>${esc(payer)} covers <b>${money(s.payer_total, 2)}</b> of this bill; the hospital claims it directly. The rest is the patient's share, worked out on the right.</p>`,
+    tot: totals([['Total hospital bill', money(s.gross, 2)],
+      s.exclusions > 0.005 && ['Not covered by the policy (exclusions)', money(s.exclusions, 2)],
+      s.room_excess > 0.005 && [`Room rent above the limit of ${money(c.room_rent_limit)} per day`, money(s.room_excess, 2)],
+      s.proportional > 0.005 && [`Proportional deduction <small>(${pct}% of associated charges)</small>`, money(s.proportional, 2)],
+      ...(s.sublimits || []).map((x) => [`Above the ${esc(headOf(x.category))} sub-limit of ${money(x.limit)}`, money(x.excess, 2)]),
+      s.deductible > 0.005 && ['Deductible', money(s.deductible, 2)],
+      s.copay_pct_amount > 0.005 && [`Co-pay ${Number(c.copay_pct) || 0}%`, money(s.copay_pct_amount, 2)],
+      fixed > 0.005 && ['Co-pay (fixed)', money(fixed, 2)],
+      s.over_approval > 0.005 && ['Above the approved amount', money(s.over_approval, 2)],
+      ['Patient share', money(s.patient_total, 2), 'big'],
+      ['Paid by the patient so far', '− ' + money(d.patient_paid, 2)],
+      ['Balance to pay at reception / pharmacy', money(d.patient_balance, 2), 'due']]),
+    words: inWords('Patient share in words', s.patient_total),
+    note: `<p class="fine">Payer amounts are as per the approval and policy terms on record. Any amount ${esc(payer)} later disallows is shown on a revised statement.</p>` });
+  return { title: `Statements ${c.claim_no} — ${c.patient_name || ''}`, html: `${forPayer}<div style="page-break-before:always"></div>${forPatient}`, paper: 'A4' };
 }
 
 /** Medicines sent to the ward for an in-patient: not a receipt — the amount is on the in-patient bill. */

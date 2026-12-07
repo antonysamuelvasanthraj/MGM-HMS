@@ -24,6 +24,10 @@ anyone (or anything) editing the code.
   settle, refund) and posting rules in `server/accounting.js`. Never insert
   `journal_lines` directly; `recalcBill()` re-syncs a bill's revenue postings.
   Money received lives in `payments`; payer / free / due live in `bill_settlements`.
+- **One print sheet for every money paper.** Bills (OP, lab, scan, procedure, pharmacy, in-patient), receipts, advance
+  receipts, refund vouchers, visit bills, issue slips and insurance statements are all built in `client/src/bill-print.js`:
+  every line item listed, advances / payments / refunds apart. Never add another bill layout. A receipt's type comes from
+  `tagPayments()` / `tagReceiptRows()` in `server/payments.js` and is shown with `receiptKind()` from `ui.js`.
 - **Stock enters only through a GRN into Central**, and reaches other locations
   only by `stock_transfers`. Quantities are in dispensing units.
 - **Audit with before/after.** Pass `detail: { before, after, reason }` to `emit()`.

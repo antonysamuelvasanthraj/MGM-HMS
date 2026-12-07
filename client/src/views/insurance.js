@@ -7,7 +7,7 @@ import { receiveForm } from './accounts.js';
 import {
   page, eyebrow, liveChip, kpiRow, tableCard, filterBar, wireFilters, live, mountPage, card,
   apiError, busy, api, qs, can, navigate, downloadCSV, compactMoney, patientPicker,
-  $, $$, esc, bind, toast, modal, drawer, renderRows, pill, money, fmtDate, fmtDateTime, kpi, emptyState, headCount, printDocument,
+  $, $$, esc, bind, toast, modal, drawer, renderRows, pill, money, fmtDate, fmtDateTime, kpi, emptyState, headCount,
 } from './_kit.js';
 import { payerRequestsPanel } from '../payer-change.js';
 
@@ -274,32 +274,10 @@ function openClaim(c, after) {
   });
 }
 
-/** TPA claim statement and patient-payable statement for one case, from the same calculation the bills use. */
+/** TPA claim statement and patient-payable statement for one case, from the same calculation the bills use — on the same sheet as every bill. */
 async function printStatements(id) {
-  const d = await api.get(`/insurance/claims/${id}/statement`);
-  const c = d.claim, s = d.share;
-  const head = (t) => `<div style="display:flex;justify-content:space-between;border-bottom:2px solid #881D2C;padding-bottom:8px">
-    <div><div style="font-size:18px;font-weight:700;color:#881D2C">${esc(d.hospital.name)}</div><div style="font-size:11px">${esc(d.hospital.address)} ${d.hospital.gstin ? `· GSTIN ${esc(d.hospital.gstin)}` : ''}</div></div>
-    <div style="text-align:right"><div style="font-weight:700">${t}</div><div style="font-size:11px">${esc(c.claim_no)} · ${esc(c.tpa)}</div></div></div>
-    <table style="width:100%;margin-top:8px;font-size:12px"><tr><td><b>Patient</b> ${esc(c.patient_name)} (${c.age_years ?? ''} y ${esc(c.gender || '')})</td><td><b>UHID</b> ${esc(c.uhid)}</td><td><b>IP no.</b> ${esc(c.ip_no || '—')}</td></tr>
-      <tr><td><b>Policy</b> ${esc(c.policy_no || '—')}</td><td><b>Pre-auth</b> ${esc(c.preauth_no || '—')}</td><td><b>Approved</b> ${money(c.approved)}</td></tr></table>`;
-  const row = (l, v, b = false) => `<tr><td>${b ? `<b>${l}</b>` : l}</td><td style="text-align:right">${b ? `<b>${money(v)}</b>` : money(v)}</td></tr>`;
-  const payer = `${head('CLAIM STATEMENT')}
-    <table style="width:100%;border-collapse:collapse;margin-top:10px"><thead><tr><th>Bill</th><th>Item</th><th>Category</th><th style="text-align:right">Billed</th><th style="text-align:right">Not payable</th><th style="text-align:right">Claimed</th><th>Reason</th></tr></thead>
-      <tbody>${s.lines.map((l) => `<tr><td>${esc(l.bill_no)}</td><td>${esc(l.description)}</td><td>${esc(l.category)}</td><td style="text-align:right">${money(l.amount)}</td><td style="text-align:right">${l.patient ? money(l.patient) : ''}</td><td style="text-align:right">${money(l.claimed)}</td><td style="font-size:11px">${esc(l.reason)}</td></tr>`).join('')}</tbody></table>
-    <table style="width:55%;margin:12px 0 0 auto">${row('Total billed', s.gross)}${row('Less: patient share (see patient statement)', s.patient_total)}${row('Claimed from payer', s.payer_total, true)}</table>`;
-  const patient = `${head('PATIENT PAYABLE STATEMENT')}
-    <table style="width:60%;margin-top:12px">${row('Total hospital bill', s.gross)}
-      ${s.exclusions ? row('Items not covered by the policy (exclusions)', s.exclusions) : ''}
-      ${s.room_excess ? row(`Room rent above the limit of ${money(c.room_rent_limit)} per day`, s.room_excess) : ''}
-      ${s.proportional ? row(`Proportional deduction (${Math.round((1 - s.ratio) * 1000) / 10}% of associated charges)`, s.proportional) : ''}
-      ${s.sublimits.map((x) => row(`Above the ${esc(x.category)} sub-limit of ${money(x.limit)}`, x.excess)).join('')}
-      ${s.deductible ? row('Deductible', s.deductible) : ''}${s.copay_pct_amount ? row(`Co-pay ${c.copay_pct}%`, s.copay_pct_amount) : ''}
-      ${s.copay_fixed ? row('Co-pay (fixed)', Math.min(s.copay_fixed, s.patient_total)) : ''}
-      ${row('Patient share', s.patient_total, true)}${row('Paid by the patient so far', d.patient_paid)}${row('Balance to pay at reception / pharmacy', d.patient_balance, true)}
-      ${row('Payer covers', s.payer_total)}</table>
-    <p style="font-size:11px;margin-top:12px">Payer amounts are as per the approval and policy terms on record. Any amount the payer later disallows is shown on a revised statement.</p>`;
-  printDocument(`Statements ${c.claim_no}`, `${payer}<div style="page-break-before:always"></div>${patient}`);
+  const { claimDoc, showDoc } = await import('../bill-print.js');
+  showDoc(claimDoc(await api.get(`/insurance/claims/${id}/statement`)));
 }
 
 function newClaim(after) {

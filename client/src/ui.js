@@ -490,6 +490,8 @@ export function vitalAlerts(v) {
 const MODE_LABEL = { cash: 'Cash', upi: 'UPI', card: 'Card', debit_card: 'Debit card', credit_card: 'Credit card', cheque: 'Cheque',
   bank_transfer: 'Bank transfer', neft: 'NEFT', rtgs: 'RTGS', advance: 'Advance', refund: 'Refund', free: 'Free', due: 'Due' };
 export const modeLabel = (m) => MODE_LABEL[m] || String(m || '—').replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase());
+/** What a receipt was — Advance (in-patient deposit), Payment or Refund: the same word on every screen and print. */
+export const receiptKind = (p) => (p.kind === 'advance' ? '<span class="pill-info">Advance</span>' : p.kind === 'refund' || Number(p.amount) < 0 ? '<span class="pill-warning">Refund</span>' : '<span class="pill-neutral">Payment</span>');
 
 /** Age for display: "52y", and months for infants ("1y 3m", "4m"). */
 export function ageText(p) {

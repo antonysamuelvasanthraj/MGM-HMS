@@ -5,6 +5,7 @@ import {
 } from '../lib.js';
 import { requireAuth, requirePerm, can } from '../auth.js';
 import { collectionPolicy } from '../collection-policy.js';
+import { tagReceiptRows } from '../payments.js';
 import { admissionForUser } from '../admission-access.js';
 import { billScope } from './billing.js';
 import { referralFields } from './referrals.js';
@@ -103,8 +104,8 @@ patients.get('/:id/timeline', requirePerm('patient.view'), h((req) => {
                       WHERE a.patient_id=? ORDER BY a.admitted_at DESC`, id),
     bills: all(`SELECT b.*, (SELECT u.name FROM users u WHERE u.id=b.doctor_id) doctor_name, (SELECT e.encounter_no FROM encounters e WHERE e.id=b.encounter_id) encounter_no,
       (SELECT group_concat(DISTINCT i.category) FROM bill_items i WHERE i.bill_id=b.id) categories, (SELECT coalesce(sum(i.discount),0) FROM bill_items i WHERE i.bill_id=b.id AND i.waiver_of IS NULL) line_discount FROM bills b WHERE b.patient_id=? ORDER BY b.bill_date DESC,b.created_at DESC,b.id DESC LIMIT 60`, id).map(b => ({...b,...collectionPolicy(b)})),
-    payments: all(`SELECT p.*, u.name AS received_by_name FROM payments p LEFT JOIN users u ON u.id=p.received_by
-                    WHERE p.patient_id=? ORDER BY p.pay_date DESC,p.created_at DESC,p.id DESC LIMIT 60`, id),
+    payments: tagReceiptRows(all(`SELECT p.*, u.name AS received_by_name FROM payments p LEFT JOIN users u ON u.id=p.received_by
+                    WHERE p.patient_id=? ORDER BY p.pay_date DESC,p.created_at DESC,p.id DESC LIMIT 60`, id)),
     orders: all(`SELECT o.*, u.name AS ordered_by_name FROM orders o LEFT JOIN users u ON u.id=o.ordered_by
                   WHERE o.patient_id=? ORDER BY o.id DESC LIMIT 80`, id),
     consultations: all(`SELECT c.*, u.name AS doctor_name FROM consultations c LEFT JOIN users u ON u.id=c.doctor_id

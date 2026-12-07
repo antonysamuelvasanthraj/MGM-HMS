@@ -10,7 +10,7 @@ import { activeAssignment, applyPackage, assignPackage, markPayerPackageExclusio
 import { accrueAdmission, accrueAll, startBedCharge, addCharge, stopCharge, transferBed, endCharges, chargePlan, ipBill, wardChargePlan } from '../ipd-charges.js';
 
 import { admissionForUser, canReadAdmissionClinical } from '../admission-access.js';
-import { refund, takePayment, tagPayments } from '../payments.js';
+import { refund, takePayment, tagPayments, tagReceiptRows } from '../payments.js';
 import { collectionPolicy } from '../collection-policy.js';
 import { feeSnapshot } from '../doctor-fees.js';
 import { convertPayer, mayChangePayer, needsApproval } from '../payer-convert.js';
@@ -278,6 +278,7 @@ ipd.get('/admissions/:id', requirePerm('ipd.view'), h((req) => {
   for (const b of a.bills) b.items = all('SELECT * FROM bill_items WHERE bill_id=?', b.id);
   a.payments = all(`SELECT pm.*, u.name received_by_name FROM payments pm LEFT JOIN users u ON u.id=pm.received_by
                      WHERE pm.encounter_id=? AND pm.cancelled=0`, a.encounter_id);
+  tagReceiptRows(a.payments);
   a.claim = get('SELECT * FROM insurance_claims WHERE admission_id=?', id);
   const erEnc = a.emergency_id ? get('SELECT encounter_id FROM emergency_cases WHERE id=?', a.emergency_id)?.encounter_id : null;
   a.er_bill = erEnc ? get("SELECT id, bill_no, bill_type, total, paid, balance, status, authorization_status FROM bills WHERE encounter_id=? AND bill_type='ER' AND status<>'cancelled'", erEnc) : null;
