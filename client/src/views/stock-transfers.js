@@ -50,42 +50,66 @@ export async function mount(ctx) {
 
 async function newTransfer(after) {
   const meds = (await api.get('/pharmacy/medicines?limit=1000')).rows.filter((m) => m.active !== 0);
+  // the medicine is typed, never a silent first-in-list: type a few letters, pick from the suggestions, Enter in Qty adds the next line
+  const seen = new Map(); for (const m of meds) seen.set(m.name, (seen.get(m.name) || 0) + 1);
+  const byLabel = new Map(meds.map((m) => [seen.get(m.name) > 1 ? `${m.name} · ${m.code || m.id}` : m.name, m]));
   const line = () => `<div data-l class="grid gap-2 items-center grid-cols-[minmax(0,1fr)_minmax(0,1fr)_32px] md:grid-cols-[minmax(0,1fr)_110px_120px_32px]">
-    <select class="field field-sm !h-9 col-span-3 md:col-span-1 min-w-0" data-med>${meds.map((m) => `<option value="${m.id}" data-central="${m.central_stock}">${esc(m.name)}</option>`).join('')}</select>
+    <input class="field field-sm !h-9 col-span-3 md:col-span-1 min-w-0" data-med list="transfer-medicines" placeholder="Type the medicine name and pick it" autocomplete="off">
     <input class="field field-sm !h-9 text-right" type="number" min="1" step="1" data-qty placeholder="Qty">
     <span class="text-body-sm text-on-surface-variant" data-avail></span>
     <button type="button" class="btn-ghost !h-9 !w-8 !px-0" data-rm aria-label="Remove">×</button></div>`;
   modal({
     title: 'New stock transfer', size: 'lg', subtitle: 'Quantities are in dispensing units (tablets, ml, vials…).',
-    body: `<div class="grid grid-cols-2 gap-3 mb-3"><div><label class="field-label">From</label><select class="field" data-src>${LOCS.map((l) => `<option ${l === 'Central' ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+    body: `<datalist id="transfer-medicines"></datalist>
+      <div class="grid grid-cols-2 gap-3 mb-3"><div><label class="field-label">From</label><select class="field" data-src>${LOCS.map((l) => `<option ${l === 'Central' ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
       <div><label class="field-label">To</label><select class="field" data-dst>${LOCS.filter((l) => l !== 'Central').map((l) => `<option>${l}</option>`).join('')}</select></div></div>
       <p class="text-body-sm text-on-surface-variant -mt-1 mb-3">To send stock back to a supplier, first transfer it from its store to Central, then use Return to supplier.</p>
       <div class="space-y-2" data-lines>${line()}</div><button type="button" class="btn-ghost btn-sm mt-2" data-add>Add medicine</button>
+      <p class="text-body-sm text-on-surface-variant mt-1">Type a few letters of the medicine and pick it · Enter moves to Qty · Enter in Qty adds the next line.</p>
       <label class="field-label mt-3">Reason / notes</label><input class="field" data-reason placeholder="e.g. weekly ward top-up">`,
     footer: '<button class="btn-secondary" data-close>Cancel</button><button class="btn-primary" data-save>Request transfer</button>',
     async onMount(el, close) {
       const host = el.querySelector('[data-lines]');
+      const src = () => el.querySelector('[data-src]').value;
+      let stock = null, stockFor = 'Central';   // what a store other than Central holds, read once per store
+      const have = (id) => Number((src() === 'Central' ? meds.find((m) => m.id === id)?.central_stock : stock?.find((m) => m.id === id)?.location_stock) || 0);
       const avail = async () => {
-        const src = el.querySelector('[data-src]').value;
-        const stock = src === 'Central' ? null : (await api.get(`/pharmacy/medicines?limit=1000&location=${src}`)).rows;
+        if (src() !== 'Central' && stockFor !== src()) { const from = src(); stock = (await api.get(`/pharmacy/medicines?limit=1000&location=${from}`)).rows; stockFor = from; }
+        // suggestions carry what the sending store holds, so an empty one is seen before it is picked
+        el.querySelector('#transfer-medicines').innerHTML = [...byLabel].map(([label, m]) => `<option value="${esc(label)}">${have(m.id).toLocaleString('en-IN')} in ${esc(src())}</option>`).join('');
         host.querySelectorAll('[data-l]').forEach((l) => {
-          const id = +l.querySelector('[data-med]').value;
-          const q = src === 'Central' ? meds.find((m) => m.id === id)?.central_stock : stock.find((m) => m.id === id)?.location_stock;
-          l.querySelector('[data-avail]').textContent = `${Number(q || 0).toLocaleString('en-IN')} in ${src}`;
+          const m = byLabel.get(l.querySelector('[data-med]').value.trim()), note = l.querySelector('[data-avail]');
+          note.textContent = m ? `${have(m.id).toLocaleString('en-IN')} in ${src()}` : '';
+          note.classList.toggle('text-danger', !!m && +l.querySelector('[data-qty]').value > have(m.id));   // asking for more than the store holds
         });
       };
-      el.querySelector('[data-add]').onclick = () => { host.insertAdjacentHTML('beforeend', line()); avail(); };
-      host.onchange = avail;
+      const addLine = () => { host.insertAdjacentHTML('beforeend', line()); host.lastElementChild.querySelector('[data-med]').focus(); };
+      el.querySelector('[data-add]').onclick = addLine;
+      host.addEventListener('input', avail);
+      host.addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter') return;
+        if (e.target.matches('[data-med]')) { e.preventDefault(); e.target.closest('[data-l]').querySelector('[data-qty]').focus(); }
+        else if (e.target.matches('[data-qty]') && +e.target.value > 0) { e.preventDefault(); addLine(); }
+      });
       const dst = el.querySelector('[data-dst]');
-      const fillDst = () => { const src = el.querySelector('[data-src]').value, keep = dst.value; dst.innerHTML = LOCS.filter((l) => l !== src).map((l) => `<option ${l === keep ? 'selected' : ''}>${l}</option>`).join(''); };
+      const fillDst = () => { const keep = dst.value; dst.innerHTML = LOCS.filter((l) => l !== src()).map((l) => `<option ${l === keep ? 'selected' : ''}>${l}</option>`).join(''); };
       el.querySelector('[data-src]').onchange = () => { fillDst(); avail(); };
+      dst.addEventListener('change', () => host.querySelector('[data-med]').focus());
       host.onclick = (e) => { if (e.target.closest('[data-rm]') && host.children.length > 1) e.target.closest('[data-l]').remove(); };
       avail();
+      setTimeout(() => dst.focus(), 70);   // Central is the usual sender: the first choice is where the stock goes, then the medicine
       el.querySelector('[data-save]').onclick = async (e) => {
-        const btn = e.currentTarget; busy(btn, true);
+        const btn = e.currentTarget;
+        const rows = [...host.children].map((l) => ({ box: l.querySelector('[data-med]'), qtyBox: l.querySelector('[data-qty]'), name: l.querySelector('[data-med]').value.trim(), qty: +l.querySelector('[data-qty]').value })).filter((l) => l.name || l.qty > 0);
+        const unknown = rows.find((l) => !byLabel.has(l.name));
+        if (unknown) { toast(unknown.name ? `“${unknown.name}” is not in the medicine list — pick it from the suggestions` : 'Type the medicine for the line that has a quantity', 'warning'); unknown.box.focus(); return; }
+        const noQty = rows.find((l) => !(l.qty > 0));
+        if (noQty) { toast(`Enter the quantity for ${noQty.name}`, 'warning'); noQty.qtyBox.focus(); return; }
+        if (!rows.length) { toast('Add at least one medicine and its quantity', 'warning'); host.querySelector('[data-med]').focus(); return; }
+        busy(btn, true);
         try {
-          const lines = [...host.children].map((l) => ({ medicine_id: +l.querySelector('[data-med]').value, qty: +l.querySelector('[data-qty]').value })).filter((l) => l.qty > 0);
-          const t = await api.post('/pharmacy/transfers', { source: el.querySelector('[data-src]').value, destination: el.querySelector('[data-dst]').value, lines, reason: el.querySelector('[data-reason]').value.trim() });
+          const lines = rows.map((l) => ({ medicine_id: byLabel.get(l.name).id, qty: l.qty }));
+          const t = await api.post('/pharmacy/transfers', { source: src(), destination: dst.value, lines, reason: el.querySelector('[data-reason]').value.trim() });
           close(); toast(`${t.transfer_no} requested`, 'success'); after(); openTransfer(t.id, after);
         } catch (err) { apiError(err, 'Transfer not saved'); busy(btn, false); }
       };

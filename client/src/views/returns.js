@@ -76,14 +76,19 @@ function salesReturn(after) {
         const bills = rows.filter((b) => ['PHARM', 'IP'].includes(b.bill_type) && b.status !== 'cancelled');
         res.innerHTML = bills.length ? bills.map((b) => `<button class="w-full text-left px-3 py-2 border-b border-outline-variant hover:bg-surface-container-low" data-bill="${b.id}">
           <span class="font-data-mono">${esc(b.bill_no)}</span> · ${esc(b.patient_name)} · ${fmtDate(b.bill_date)} · ${money(b.total, 2)}</button>`).join('') : '<p class="text-body-md text-on-surface-variant">No pharmacy bill found.</p>';
+        if (bills.length === 1) await openBill(bills[0].id);   // a bill number (or the only bill of that patient): straight to what comes back
       };
       el.querySelector('[data-find]').onclick = find;
       el.querySelector('[data-q]').onkeydown = (e) => { if (e.key === 'Enter') find(); };
       let returnedBillId = null;   // the bill picked above, kept for the print button after the return
-      res.onclick = async (e) => {
-        const b = e.target.closest('[data-bill]');
-        if (b) {
-          const bill = await api.get(`/bills/${b.dataset.bill}`);
+      // keyboard: Enter moves quantity -> next quantity -> reason -> Accept return
+      res.addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter') return;
+        if (e.target.matches('[data-item]')) { e.preventDefault(); const boxes = [...res.querySelectorAll('[data-item]')], next = boxes[boxes.indexOf(e.target) + 1]; if (next) { next.focus(); next.select(); } else res.querySelector('[data-reason]').focus(); }
+        else if (e.target.matches('[data-reason]')) { e.preventDefault(); res.querySelector('[data-save]').focus(); }
+      });
+      async function openBill(id) {
+          const bill = await api.get(`/bills/${id}`);
           returnedBillId = bill.id;
           const originalMode = bill.payments.find((p) => p.amount > 0 && !p.cancelled && MODES[p.mode]?.group === 'money')?.mode || 'cash';
           const items = bill.items.filter((i) => ['pharmacy', 'consumable'].includes(i.category) && i.batch_id && i.qty - (i.returned_qty || 0) > 0);
@@ -94,13 +99,18 @@ function salesReturn(after) {
             <div class="grid grid-cols-2 gap-3 mt-3"><div><label class="field-label">Reason</label><input class="field" data-reason required></div>
             <div><label class="field-label">Refund excess by</label><select class="field" data-mode>${Object.entries(MODES).filter(([, m]) => m.group === 'money').map(([mode, m]) => `<option value="${mode}" ${mode === originalMode ? 'selected' : ''}>${m.label}</option>`).join('')}</select><p class="text-body-sm text-on-surface-variant">Defaults to the original receipt mode. For split receipts, review the mode before refunding.</p></div></div>
             <button class="btn-primary mt-3" data-save>Accept return</button>` : '<p class="text-body-md text-on-surface-variant">Nothing returnable on this bill.</p>';
-          return;
-        }
+          const first = res.querySelector('[data-item]');
+          if (first) { first.focus(); first.select(); }   // the cursor goes to the first quantity
+      }
+      res.onclick = async (e) => {
+        const b = e.target.closest('[data-bill]');
+        if (b) { await openBill(b.dataset.bill); return; }
         if (e.target.closest('[data-save]')) {
           const btn = e.target.closest('[data-save]');
           const lines = [...res.querySelectorAll('[data-item]')].map((i) => ({ id: +i.dataset.item, qty: +i.value })).filter((l) => l.qty > 0);
           const reason = res.querySelector('[data-reason]').value.trim();
-          if (!lines.length || !reason) { toast('Enter a quantity and a reason', 'warning'); return; }
+          if (!lines.length) { toast('Enter the quantity that came back', 'warning'); const q = res.querySelector('[data-item]'); q.focus(); q.select(); return; }
+          if (!reason) { toast('Type the reason for the return', 'warning'); res.querySelector('[data-reason]').focus(); return; }
           busy(btn, true);
           try {
             let refunded = 0;

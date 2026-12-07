@@ -277,7 +277,12 @@ function wireCounter(root, reload) {
     if (e.key !== 'Enter' || input.value.trim().length < 2) return;
     e.preventDefault();
     let tries = 0;  // a scanner types faster than the search: wait for the results of this text
-    const pick = () => { const b = !list.classList.contains('hidden') && first(); if (b) b.click(); else if (++tries < 10) setTimeout(pick, 120); };
+    const pick = () => {
+      const b = !list.classList.contains('hidden') && first();
+      if (b) b.click(); else if (++tries < 10) setTimeout(pick, 120);
+      // every match is out of stock here: say so instead of doing nothing
+      else if (!list.classList.contains('hidden') && list.querySelector('[data-m][disabled]')) toast(`Nothing matching “${input.value.trim()}” is in stock in the ${store()} store`, 'warning', { title: 'Out of stock', timeout: 6000 });
+    };
     pick();
   });
   list.addEventListener('keydown', (e) => {
@@ -466,6 +471,7 @@ function wireCounter(root, reload) {
       $('[data-pat-name]', root).textContent = 'No patient selected.';
       $('[data-pp-input]', root).value = '';
       paintCart(root); reload();
+      if (manualRx()) $('[data-pp-input]', root)?.focus();   // paper counter: the cursor is back in Customer for the next person (it returns there when the payment window closes)
     } catch (e) {
       if(e.payload?.error==='medicine_allergy_conflict')toast(`ALLERGY — dispensing blocked: ${(e.payload.conflicts||[]).map(c=>`${c.medicine}: ${c.allergy}`).join('; ')}`,'error');
       else apiError(e, 'Could not complete the sale');

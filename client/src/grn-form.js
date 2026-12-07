@@ -264,6 +264,8 @@ export async function newGRN(after, existing = null, scanned = null) {
       preview.onclick = (e) => { const b = e.target.closest('[data-pv-remove]'); if (!b) return; host.children[+b.dataset.pvRemove]?.remove(); if (!active()) addLine(); renumber(); totals(); };
       host.oninput = totals;
       host.onchange = totals;
+      // a new receipt starts at the supplier: both dates are already today's
+      if (!existing && !scanned) setTimeout(() => form.supplier_id.focus(), 70);
       if (existing) {
         for (const key of ['supplier_id','invoice_no','invoice_date','invoice_amount','due_date','gst_mode','remarks']) form.elements.namedItem(key).value = existing[key] ?? '';
         form.received_date.value = String(existing.received_at).slice(0,10);
