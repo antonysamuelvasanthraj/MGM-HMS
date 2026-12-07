@@ -145,14 +145,16 @@ function lineRow(l, many) {
 function linesByDay(s) {
   if (!s.lines.length) return section('Every charge on the bill', '', '<p class="p-4 text-body-md text-on-surface-variant">No charges on this stay yet.</p>');
   const many = s.bills.length > 1, days = new Map();
-  for (const l of s.lines) { const d = String(l.at || l.added_at || '').slice(0, 10); if (!days.has(d)) days.set(d, []); days.get(d).push(l); }
-  const keys = [...days.keys()].sort().reverse(), today = todayISO();
+  // '' holds lines saved before the time of each charge was kept: listed last, under their own heading
+  for (const l of s.lines) { const d = String(l.at || '').slice(0, 10); if (!days.has(d)) days.set(d, []); days.get(d).push(l); }
+  const keys = [...days.keys()].filter(Boolean).sort().reverse(), today = todayISO();
   const head = `<thead><tr><th>Time</th><th>Particulars</th><th>Type</th>${many ? '<th>Bill</th>' : ''}<th class="num">Qty</th><th class="num">Rate</th><th class="num">Amount</th><th>Added by</th></tr></thead>`;
   const chev = '<span class="material-symbols-outlined text-[18px] text-on-surface-variant stay-chev" aria-hidden="true">chevron_right</span>';
-  const block = (d, k) => { const list = days.get(d), sum = r2(list.reduce((t, l) => t + l.amount, 0));
-    return `<details data-stay-day="${esc(d)}" class="border-b border-outline-variant last:border-b-0" ${isOpen(s.admission.id, d, k) ? 'open' : ''}>
+  const block = (d, k) => { const list = days.get(d), sum = r2(list.reduce((t, l) => t + l.amount, 0)), key = d || 'undated';
+    const title = d ? `${d === today ? 'Today · ' : ''}${fmtDate(d)}` : 'Day not recorded <span class="font-normal text-body-sm text-on-surface-variant">· older charges saved without a date</span>';
+    return `<details data-stay-day="${esc(key)}" class="border-b border-outline-variant last:border-b-0" ${isOpen(s.admission.id, key, k) ? 'open' : ''}>
       <summary class="flex flex-wrap items-center justify-between gap-3 px-3 py-2 bg-surface-container-low cursor-pointer select-none">
-        <span class="flex items-center gap-1 font-label-lg text-label-lg">${chev}${d === today ? 'Today · ' : ''}${fmtDate(d)}</span>
+        <span class="flex flex-wrap items-center gap-1 font-label-lg text-label-lg">${chev}${title}</span>
         <span class="text-body-sm text-on-surface-variant">${list.length} charge(s) · <b class="font-data-mono text-on-surface">${money(sum, 2)}</b></span></summary>
       <div class="overflow-x-auto"><table class="tbl">${head}<tbody>${list.map((l) => lineRow(l, many)).join('')}</tbody></table></div></details>`; };
   // a long stay: the latest days are listed, the days before them fold into one row (nothing is left out)
@@ -164,6 +166,7 @@ function linesByDay(s) {
         <span class="flex items-center gap-1 font-label-lg text-label-lg">${chev}Earlier days · ${fmtDate(earlier[earlier.length - 1])} to ${fmtDate(earlier[0])}</span>
         <span class="text-body-sm text-on-surface-variant">${earlier.length} day(s) · ${list.length} charge(s) · <b class="font-data-mono text-on-surface">${money(sum, 2)}</b></span></summary>
       <div class="border-t border-outline-variant">${earlier.map((d, k) => block(d, k + RECENT_DAYS)).join('')}</div></details>`; }
+  if (days.has('')) blocks += block('', keys.length ? RECENT_DAYS : 0);
   const t = s.totals;
   const foot = `<div class="flex flex-wrap justify-end gap-x-6 gap-y-1 px-3 py-2 border-t border-outline-variant text-body-md">
       ${t.discount > 0.005 ? `<span>Charges before bill discount <b class="font-data-mono">${money(t.line_total, 2)}</b></span><span>Bill discount <b class="font-data-mono">− ${money(t.discount, 2)}</b></span>` : ''}

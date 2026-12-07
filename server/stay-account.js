@@ -125,7 +125,7 @@ export function stayAccount(admissionId, { scope = '' } = {}) {
   const billRows = [];
   for (const b of bills) {
     const items = all(`SELECT i.*, u.name by_name, c.kind charge_kind, c.unit charge_unit, c.started_at charge_started,
-          o.category order_category, o.order_no, ou.name ordered_by_name, cu.name charge_by_name, mb.batch_no, mb.expiry
+          o.category order_category, o.order_no, o.ordered_at order_time, ou.name ordered_by_name, cu.name charge_by_name, mb.batch_no, mb.expiry
         FROM bill_items i LEFT JOIN users u ON u.id=i.created_by LEFT JOIN admission_charges c ON c.id=i.admission_charge_id
         LEFT JOIN users cu ON cu.id=c.added_by
         LEFT JOIN orders o ON o.id=i.order_id LEFT JOIN users ou ON ou.id=o.ordered_by LEFT JOIN medicine_batches mb ON mb.id=i.batch_id
@@ -137,7 +137,8 @@ export function stayAccount(admissionId, { scope = '' } = {}) {
       lineTotal += total;
       if (!i.waiver_of) lineDiscount += Number(i.discount) || 0;
       // a daily / hourly line belongs to the day it is for, not to the minute the bill was read
-      const at = i.admission_charge_id && i.charge_cycle && i.charge_started ? stamp(ms(i.charge_started) + (i.charge_cycle - 1) * DAY) : i.created_at;
+      // (a line saved before the time of each charge was kept has none: a test or scan takes its order's time, anything else stays undated)
+      const at = i.admission_charge_id && i.charge_cycle && i.charge_started ? stamp(ms(i.charge_started) + (i.charge_cycle - 1) * DAY) : i.created_at || i.order_time || null;
       lines.push({
         id: i.id, bill_id: b.id, bill_no: b.bill_no, bill_type: b.bill_type, at, added_at: i.created_at, by_name: i.by_name || null,
         ordered_by_name: i.ordered_by_name || null, charge_by_name: i.charge_by_name || null,
@@ -170,7 +171,7 @@ export function stayAccount(admissionId, { scope = '' } = {}) {
     totals.patient_due += patientDue; totals.payer_due += payerDue;
     if (Number(b.balance) < -0.005) totals.advance_in_hand += -Number(b.balance);
   }
-  lines.sort((x, y) => String(x.at).localeCompare(String(y.at)) || x.id - y.id);
+  lines.sort((x, y) => String(x.at || '').localeCompare(String(y.at || '')) || x.id - y.id);
   receipts.sort((x, y) => String(x.created_at).localeCompare(String(y.created_at)) || x.id - y.id);
 
   const ot = otCases(a, running);

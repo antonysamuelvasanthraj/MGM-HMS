@@ -1127,6 +1127,10 @@ await as('admin');
   ts2=await call(`/patients/${tp.id}/stay-account`);
   assert.ok(td.admission_id===ta.id&&ts2.bills.length===1&&td.billed_to===ts2.bills[0].bill_no&&ts2.totals.ot_pending===0,'the case is billed on the running bill of the stay');
   assert.ok(ts2.lines.some(l=>l.source==='ot'&&l.amount===6000)&&ts2.ot_cases[0].billed,'and its charge is a line of that bill');
+  // a line saved before the time of each charge was kept has no time: it stays on the account undated, never dropped, never given a made-up time
+  {const raw2=new DatabaseSync(path.join(dataDir,'surelyhms.db'));raw2.prepare('UPDATE bill_items SET created_at=NULL WHERE bill_id=? AND ot_booking_id IS NOT NULL').run(ts2.bills[0].id);raw2.close();
+   const undated=await call(`/patients/${tp.id}/stay-account`);
+   assert.ok(undated.lines.length===ts2.lines.length&&undated.lines.some(l=>l.source==='ot'&&l.at===null)&&undated.totals.charges===ts2.totals.charges,'an undated line stays on the account');}
   // the running bill is money: a login with no bill of the stay in its scope is refused, the bed list of the record carries no money
   const adminTok=token;await as('pharmacy');await call(`/patients/${wp.id}/stay-account`,undefined,'GET',403);token=adminTok;
  }
