@@ -17,6 +17,7 @@ import { mountAttachments } from '../attachments.js';
 import { printWristband, printFileSticker } from '../labels.js';
 import { printsBarcodeLabels } from '../store.js';
 import { openPaperForms } from '../paper-forms.js';
+import { stayAccountCard, stayAccountUnavailable, wireStayAccount, openStayAccount } from '../stay-account.js';
 
 let tab = 'timeline';
 
@@ -29,10 +30,13 @@ export async function mount(ctx) {
   async function load() {
     if(root.querySelector('[data-inline-workflow]'))return;
     const fresh = await api.get(`/patients/${id}/timeline`);
+    // the running bill of the stay the patient is in — every bed and room, theatre, each charge as it is added — is part of the record
+    let stay = null;
+    if (fresh.current_stay_id) { try { stay = await api.get(`/patients/${id}/stay-account`); } catch { stay = { failed: true }; } }
     // the 30-second refresh finds the same record almost every time: leave the screen alone then, so it never jumps
-    const sig = JSON.stringify(fresh);
+    const sig = JSON.stringify([fresh, stay]);
     if (sig === lastSig && root.querySelector('[data-panel]')) return;
-    lastSig = sig; data = fresh;
+    lastSig = sig; data = fresh; data.stay = stay;
     document.getElementById('page-title').textContent = data.patient.name;
     root.innerHTML = view(data);
     if(data.access?.financial)await showBillingContext(root.querySelector('[data-billing-summary]'),id);
@@ -78,10 +82,13 @@ export async function mount(ctx) {
   bind(root, 'click', '[data-print-bill]', (e,b)=>printBill(+b.dataset.printBill));
   bind(root, 'click', '[data-print-rx]', (e,b)=>printPatientPrescription(id,+b.dataset.printRx));
   bind(root, 'click', '[data-print-stay]', (e,b)=>printStay(+b.dataset.printStay,false));
+  // the running bill card: collect, add a charge, change room, print — and an earlier stay's bill in a window
+  wireStayAccount(root, { stay: () => data?.stay, patient: () => data?.patient, after: load });
+  bind(root, 'click', '[data-stay-bill]', (e,b)=>openStayAccount(data.patient,+b.dataset.stayBill,load));
 
   // arriving from the home-screen job "Doctor visit (OP)": the visit form opens as soon as the record has loaded
   if (ctx.query?.visit) { let tries = 0; const t = setInterval(() => { const b = root.querySelector('[data-new-visit]'); if (b) { clearInterval(t); b.click(); } else if (++tries > 40) clearInterval(t); }, 150); }
-  return live({ topics: [`patient:${id}`, 'patients'], events: ['patient.updated', 'encounter.created', 'admission.created', 'admission.updated', 'admission.discharged', 'payment.received', 'consultation.saved', 'lab.verified'], load });
+  return live({ topics: [`patient:${id}`, 'patients'], events: ['patient.updated', 'encounter.created', 'admission.created', 'admission.updated', 'admission.discharged', 'admission.charges', 'bill.updated', 'ot.updated', 'payment.received', 'consultation.saved', 'lab.verified'], load });
 }
 
 function view(d) {
@@ -113,6 +120,7 @@ function view(d) {
         ${d.access?.financial?'<button class="btn-secondary" data-tab="money">Bills & pharmacy dues</button>':''}
       </div></section><div data-patient-workflow></div>
       ${d.access?.financial?'<div data-billing-summary></div>':''}
+      ${d.stay?.admission?stayAccountCard(d.stay):d.stay?.failed?stayAccountUnavailable():''}
       ${(d.pharmacy_pending_bills || []).length?`<div class="card p-3"><button class="btn-secondary" data-tab="money">Pharmacy pending: ${money(d.pharmacy_pending_bills.reduce((sum,b)=>sum+(b.patient_due??b.balance),0))} · View bills</button><p class="text-body-sm mt-2">Read-only at reception. Pharmacy payments are collected at the pharmacy counter.</p></div>`:''}
       ${can('patient.clinical') || can('patient.edit') ? card({title:'Outside prescriptions, reports and discharge records',body:'<div data-outside-files></div>'}) : ''}
       <div class="grid grid-cols-2 md:grid-cols-5 gap-4">
@@ -257,13 +265,13 @@ const moneyTab = (d) => `
 const ipd = (d) => T(d.admissions,
   `<th>IP number</th><th>Ward / bed</th><th>Consultant</th><th>Diagnosis</th><th>Admitted</th><th>Status</th><th>Discharge summary</th>`,
   (a) => `<tr><td class="font-data-mono text-body-sm">${esc(a.ip_no)}</td>
-    <td>${esc(a.ward_name || '—')} · ${esc(a.bed_no || '')}</td>
+    <td>${esc(a.ward_name || '—')} · ${esc(a.bed_no || '')}${(a.bed_path || []).length > 1 ? `<div class="text-body-sm text-on-surface-variant" title="Every bed of this stay, in order">Beds: ${a.bed_path.map((m) => esc(m.bed_no || '—')).join(' → ')}</div>` : ''}</td>
     <td class="text-body-md">${esc(a.consultant || '—')}</td>
     <td class="text-body-md">${esc(a.diagnosis || '—')}</td>
     <td class="text-body-sm">${fmtDate(a.admitted_at)}${a.discharged_at ? ` → ${fmtDate(a.discharged_at)}` : ''}</td>
     <td>${pill(a.status)}</td>
     <td>${a.access?.clinical === false ? '<span class="text-body-sm text-on-surface-variant">Restricted</span>' : a.summary_status === 'final' || a.discharge_summary ? `<button class="btn-secondary btn-xs" data-summary="${a.id}">${a.summary_status === 'final' ? 'View / print' : 'Draft — open'}</button>`
-      : a.status === 'discharged' ? `<button class="btn-ghost btn-xs" data-summary="${a.id}">Not written — open</button>` : '<span class="text-body-sm text-on-surface-variant">—</span>'}${d.access?.financial&&can('ipd.view')?` <button class="btn-secondary btn-xs" data-print-stay="${a.id}">Print complete stay</button>`:''}</td></tr>`,
+      : a.status === 'discharged' ? `<button class="btn-ghost btn-xs" data-summary="${a.id}">Not written — open</button>` : '<span class="text-body-sm text-on-surface-variant">—</span>'}${d.access?.stay_account&&!['requested','cancelled'].includes(a.status)?` <button class="btn-secondary btn-xs" data-stay-bill="${a.id}" title="Every bed and room, theatre, each charge and receipt of this stay">${a.status==='discharged'?'Stay bill':'Running bill'}</button>`:''}${d.access?.financial&&can('ipd.view')?` <button class="btn-secondary btn-xs" data-print-stay="${a.id}">Print complete stay</button>`:''}</td></tr>`,
   'Never admitted');
 
 const docs = (d) => `

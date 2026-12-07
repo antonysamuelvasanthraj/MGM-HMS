@@ -1094,6 +1094,41 @@ await as('admin');
   raw.prepare("UPDATE admission_charges SET started_at=datetime('now','localtime','-150 minutes') WHERE admission_id=? AND unit='hour'").run(wa.id);raw.close();
   const hourly=(await call(`/ipd/admissions/${wa.id}`)).bills.flatMap(b=>b.items).find(i=>/oxygen/i.test(i.description));
   assert.equal(hourly.qty,3,'2½ hours of oxygen bill as 3 started hours');assert.equal(hourly.amount,300);
+  // a second move on the same day (ward -> ICU -> ward): the bed in between was left before its first bed-day began, so it is
+  // never billed, the next bed takes over from the end of the day already started, and the patient record lists every bed
+  const acct0=await call(`/patients/${wp.id}/stay-account`);
+  assert.equal(acct0.moves.length,2);assert.ok(acct0.moves[0].status==='ended'&&acct0.moves[0].days_billed===1,'the first bed keeps the day already started');
+  beds=(await call('/ipd/beds')).beds;const back2=beds.find(b=>b.status==='vacant'&&b.ward_kind!=='icu');
+  await call(`/ipd/admissions/${wa.id}`,{bed_id:back2.id},'PATCH');
+  const acct=await call(`/patients/${wp.id}/stay-account`);
+  assert.equal(acct.moves.length,3,'the patient record lists every bed of the stay');
+  assert.ok(acct.moves[1].never_charged&&acct.moves[1].status==='stopped'&&acct.moves[1].amount===0,'a bed left before its first day began is not charged');
+  assert.ok(acct.moves[2].current&&acct.moves[2].bed_no===back2.bed_no&&acct.moves[2].charge_from===acct.moves[0].charge_to,'the next bed is charged from the end of the day already started');
+  assert.ok(!acct.lines.some(l=>l.description.includes(icuBed.bed_no)),'no bill line for the bed passed through');
+  assert.equal(acct.totals.charges,acct0.totals.charges,'moving beds adds nothing to the bill by itself');
+  assert.ok((await call(`/ipd/admissions/${wa.id}`)).charges.some(c=>c.service_id===icuOnly.id&&c.status==='stopped'),'the ICU-only charge that never began is stopped');
+  assert.ok(!(await call(`/ipd/admissions/${wa.id}`)).charges.some(c=>c.service_id===icuOnly.id&&c.status==='active'),'and is not left running');
+  const ipBill=acct.bills.find(b=>b.bill_type==='IP'),ipFull=await call(`/bills/${ipBill.id}`);
+  assert.ok(ipBill.total===ipFull.total&&ipBill.balance===ipFull.balance&&acct.lines.filter(l=>l.bill_id===ipBill.id).length===ipFull.items.length,'the stay account shows the bill as it is');
+  assert.deepEqual((await call(`/patients/${wp.id}/timeline`)).admissions[0].bed_path.map(m=>m.bed_no),[gw.bed_no,icuBed.bed_no,back2.bed_no],'the record lists the beds in order');
+  // a theatre case booked before the admission goes on the running bill of the stay; until it is completed the record shows it waiting
+  const tp=await call('/patients',{name:'QA Theatre First '+ts,gender:'Female',age_years:34,mobile:'9000000602'});
+  const tWhen=(d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}T${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`)(new Date());
+  const tc=await call('/ipd/ot',{patient_id:tp.id,procedure:'QA hernia repair',scheduled_at:tWhen,surgeon_id:doctor.id,theatre:'OT-1 Major',anaesthesia:'Spinal',charges:[{description:'Theatre charges',rate:6000,category:'ot'}]});
+  assert.equal(tc.admission_id,null);
+  assert.equal((await call(`/patients/${tp.id}/stay-account`)).admission,null,'no running bill before the admission');
+  beds=(await call('/ipd/beds')).beds;const tBed=beds.find(b=>b.status==='vacant'&&b.ward_kind!=='icu');
+  const ta=await call('/ipd/admissions',{patient_id:tp.id,bed_id:tBed.id,consultant_id:doctor.id,diagnosis:'QA hernia',financial_category:'self'});
+  let ts2=await call(`/patients/${tp.id}/stay-account`);
+  assert.ok(ts2.ot_cases.length===1&&ts2.ot_cases[0].pending&&ts2.totals.ot_pending===6000&&!ts2.lines.some(l=>l.source==='ot'),'a case booked before admission shows on the stay, not yet on the bill');
+  await call('/ipd/ot/'+tc.id,{consent:1,checklist:{consent:true,site_marked:true,fasting:true,allergy:true,implants:true,blood:true,antibiotic:true,count:true}},'PATCH');
+  await call('/ipd/ot/'+tc.id,{status:'in_theatre'},'PATCH');
+  const td=await call('/ipd/ot/'+tc.id,{status:'completed'},'PATCH');
+  ts2=await call(`/patients/${tp.id}/stay-account`);
+  assert.ok(td.admission_id===ta.id&&ts2.bills.length===1&&td.billed_to===ts2.bills[0].bill_no&&ts2.totals.ot_pending===0,'the case is billed on the running bill of the stay');
+  assert.ok(ts2.lines.some(l=>l.source==='ot'&&l.amount===6000)&&ts2.ot_cases[0].billed,'and its charge is a line of that bill');
+  // the running bill is money: a login with no bill of the stay in its scope is refused, the bed list of the record carries no money
+  const adminTok=token;await as('pharmacy');await call(`/patients/${wp.id}/stay-account`,undefined,'GET',403);token=adminTok;
  }
  // same composition and form = an alternative; a different composition is refused against a prescription line
  const base=(await call('/pharmacy/medicines?limit=1000')).rows.find(m=>m.composition&&m.composition!=='[]'&&m.form);

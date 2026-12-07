@@ -352,7 +352,8 @@ function billCard(a) {
   });
 }
 
-async function addChargeForm(a, after) {
+/** Add a daily, hourly or one-time charge to a stay. Also opened from the running bill in the patient record. */
+export async function addChargeForm(a, after) {
   const catalog = await api.get('/ipd/charge-catalog');
   const requestKey=`ip-plan-${Date.now()}-${Math.random().toString(36).slice(2)}`;
   modal({
@@ -403,7 +404,8 @@ function addNote(a, after) {
   });
 }
 
-async function transferBed(a, after) {
+/** Move the patient to another bed (ward, room, ICU, theatre / recovery). Also opened from the running bill in the patient record. */
+export async function transferBed(a, after) {
   const beds = await api.get('/ipd/beds');
   const free = beds.beds.filter((b) => b.status === 'vacant');
   const unit = (x) => (x.billing_unit || x.unit) === 'hour' ? '/hour' : '/day';

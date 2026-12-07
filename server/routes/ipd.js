@@ -1328,7 +1328,11 @@ function otCharges(raw) {
 function billOtCase(req, booking) {
   const lines = JSON.parse(booking.charges || '[]');
   if (!lines.length || booking.billed_at) return null;
-  const adm = booking.admission_id ? get("SELECT * FROM admissions WHERE id=? AND status<>'discharged'", booking.admission_id) : null;
+  // an admitted patient's surgery goes on that stay's running bill — also when the theatre was booked before the
+  // admission (date fixed first, patient admitted the day before), so the case is found on the stay and its bill
+  const adm = (booking.admission_id ? get("SELECT * FROM admissions WHERE id=? AND status<>'discharged'", booking.admission_id) : null)
+    || get("SELECT * FROM admissions WHERE patient_id=? AND status NOT IN ('discharged','requested','cancelled') ORDER BY id DESC LIMIT 1", booking.patient_id) || null;
+  if (adm && booking.admission_id !== adm.id) update('ot_bookings', booking.id, { admission_id: adm.id });
   const bill = adm ? ipBill(adm) : get('SELECT * FROM bills WHERE id=?', insert('bills', {
     bill_no: nextNo('bill'), patient_id: booking.patient_id, encounter_id: null, bill_type: 'OP', status: 'unpaid',
     payer_type: get('SELECT payer_type FROM patients WHERE id=?', booking.patient_id)?.payer_type || 'self', source: 'ot', source_id: booking.id, created_by: req.user.id }));

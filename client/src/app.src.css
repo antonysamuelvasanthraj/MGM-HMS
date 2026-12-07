@@ -613,3 +613,10 @@ html[data-theme="calm"] #topbar #user-initials { background: rgb(var(--c-accent)
 
 /* The row Enter will choose in a search list (patient box, test finder): keyboard and barcode-scanner use. */
 .pp-active { background: rgb(var(--c-primary) / .09); box-shadow: inset 3px 0 0 var(--brand); }
+
+/* The running in-patient bill in the patient record lists every charge of a stay: closer rows, so a long stay still reads as one list. */
+.stay-lines .tbl tbody td, html[data-theme="calm"] .stay-lines .tbl tbody td { height: 40px; padding-top: 6px; padding-bottom: 6px; }
+.stay-lines details > summary { list-style: none; }
+.stay-lines details > summary::-webkit-details-marker { display: none; }
+.stay-lines details > summary .stay-chev { transition: transform .12s ease; }
+.stay-lines details[open] > summary .stay-chev { transform: rotate(90deg); }

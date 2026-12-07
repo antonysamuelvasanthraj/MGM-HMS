@@ -28,6 +28,10 @@ anyone (or anything) editing the code.
   receipts, refund vouchers, visit bills, issue slips and insurance statements are all built in `client/src/bill-print.js`:
   every line item listed, advances / payments / refunds apart. Never add another bill layout. A receipt's type comes from
   `tagPayments()` / `tagReceiptRows()` in `server/payments.js` and is shown with `receiptKind()` from `ui.js`.
+- **The running bill of a stay is read in one place:** `stayAccount()` in `server/stay-account.js` (every bed and room, theatre
+  cases, daily and added charges, each bill line by day, receipts), drawn in the patient record by `client/src/stay-account.js`.
+  It is a screen, not a paper. A bed left before its first bed-day began is never billed (`NOT_BEGUN` in `server/ipd-charges.js`);
+  a theatre case is billed on the running bill of the patient's open stay.
 - **Stock enters only through a GRN into Central**, and reaches other locations
   only by `stock_transfers`. Quantities are in dispensing units.
 - **Audit with before/after.** Pass `detail: { before, after, reason }` to `emit()`.

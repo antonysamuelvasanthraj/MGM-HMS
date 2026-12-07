@@ -111,6 +111,8 @@ export function accrueAll() {
 }
 
 const serviceById = (id) => get('SELECT * FROM services WHERE id=?', id);
+/** Why a bed (or its ward charge) carries no bill line: the patient moved on before its first day began. */
+export const NOT_BEGUN = 'Moved again before its first day began';
 
 function bedService(bed) {
   const cls = bed.class || 'general';
@@ -163,12 +165,19 @@ export function stopCharge(chargeId, reason, userId, at = nowIso()) {
 /**
  * Move to another bed. The old bed is charged to the end of the day already
  * started; the new bed's charge begins at that boundary, so no day is billed twice.
+ *
+ * A patient moved again before that boundary (ward -> theatre / recovery -> room on the same day) never
+ * began a bed-day in the bed in between: it is not charged, and the newest bed takes over its starting point.
+ * Without this the bed in between was billed a day the patient was not in it, and the room began a day late.
  */
 export function transferBed(admission, newBedId, userId, choice = null) {
   const now = nowIso();
   const cur = get("SELECT * FROM admission_charges WHERE admission_id=? AND kind='bed' AND status='active' ORDER BY id DESC LIMIT 1", admission.id);
   let boundary = now;
-  if (cur) {
+  if (cur && t(cur.started_at) > t(now)) {
+    boundary = cur.started_at;
+    update('admission_charges', cur.id, { status: 'stopped', ended_at: now, stop_reason: NOT_BEGUN, stopped_by: userId });
+  } else if (cur) {
     boundary = stamp(t(cur.started_at) + cycles(cur.started_at, now) * DAY);
     update('admission_charges', cur.id, { status: 'ended', ended_at: boundary, stop_reason: 'Bed transfer' });
   }
@@ -180,6 +189,8 @@ export function transferBed(admission, newBedId, userId, choice = null) {
   const kind = plan.ward_kind;
   for (const c of all("SELECT * FROM admission_charges WHERE admission_id=? AND status='active' AND kind<>'bed'", admission.id)) {
     if (!stopIds.includes(c.id)) continue;
+    // a ward charge that was to begin with a bed the patient has already left never began
+    if (t(c.started_at) > t(now)) { update('admission_charges', c.id, { status: 'stopped', ended_at: now, stop_reason: NOT_BEGUN, stopped_by: userId }); continue; }
     // a daily charge runs to the end of the day already started (like the bed); an hourly one stops now
     const end = c.unit === 'hour' ? now : stamp(Math.max(t(c.started_at), t(c.started_at) + cycles(c.started_at, now) * DAY));
     update('admission_charges', c.id, { status: 'ended', ended_at: end, stop_reason: `Moved to ${kind || 'another'} ward` });

@@ -11,6 +11,7 @@ import { billScope } from './billing.js';
 import { referralFields } from './referrals.js';
 import { openVisitsForPayer } from '../payer-convert.js';
 import {visitBillingCategory} from '../payer-context.js';
+import { stayAccount, scopeSeesStay, currentStayId, bedPath } from '../stay-account.js';
 
 /** A payer picked from the master sets the patient's payer name and category; self pay clears it. */
 const PATIENT_PAYER_TYPES = ['self', 'credit', 'insurance', 'tpa', 'aarogyasri', 'corporate', 'trust'];
@@ -74,6 +75,23 @@ patients.get('/:id/billing-context', requirePerm('patient.view'), h((req) => {
  const result={patient_id:p.id,encounter_id:e?.id || null,payer_id:claim?.payer_id || p.payer_id || null,care_type:c===a?'IP':e?.kind||'NONE',visit_no:c===a?a.ip_no:e?.encounter_no||null,payer_type:visitBillingCategory(p.id,e?.id || null),payer_name:py?.name||p.payer_name||null,outstanding:p.outstanding||0,...summary,package_name:currentClaim?.package_name||assigned?.package_name||null,approval_status:currentClaim?.approval_status||'not_applicable',treatment_status:e?get('SELECT stage FROM encounters WHERE id=?',e.id)?.stage:'no_active_visit'}; if(billScope(req.user)===null)for(const key of [...Object.keys(summary),'outstanding'])delete result[key];return result;
 }));
 
+/**
+ * The running bill of a stay, for the patient record: every bed and room with its charge, theatre cases, every line
+ * as it was added, advances / payments / refunds and what is owed. Without admission_id it is the stay the patient is
+ * in now ({ admission: null } when not admitted). Only logins that may read in-patient bills get it.
+ */
+patients.get('/:id/stay-account', requirePerm('patient.view'), h((req) => {
+  const id = +req.params.id;
+  if (!get('SELECT id FROM patients WHERE id=?', id)) fail(404, 'patient_not_found');
+  const scope = billScope(req.user);
+  if (!scopeSeesStay(scope)) fail(403, 'forbidden', { need: 'billing.view' });
+  const wanted = req.query.admission_id !== undefined && req.query.admission_id !== '' ? num(req.query.admission_id, -1) : currentStayId(id);
+  if (!wanted) return { admission: null };
+  // an admission of another patient is not found here, whoever asks
+  if (!get('SELECT id FROM admissions WHERE id=? AND patient_id=?', wanted, id)) fail(404, 'admission_not_found');
+  return stayAccount(wanted, { scope });
+}));
+
 patients.get('/:id', requirePerm('patient.view'), h((req) => {
   const p = patientCard(+req.params.id);
   if (!p) fail(404, 'patient_not_found');
@@ -85,7 +103,7 @@ patients.get('/:id/timeline', requirePerm('patient.view'), h((req) => {
   const patient = patientCard(id);
   if (!patient) fail(404,'patient_not_found');
   const scope=billScope(req.user), clinical=can(req.user,'patient.clinical');
-  const access={counselling:can(req.user,'counsel.view')||can(req.user,'counsel.write')||can(req.user,'counsel.review'),clinical,financial:scope!==null,orders:can(req.user,'order.view')||can(req.user,'lab.view')||can(req.user,'imaging.view'),prescriptions:clinical||can(req.user,'pharmacy.view')||can(req.user,'op.register'),vitals:clinical||can(req.user,'vitals.view')||can(req.user,'vitals.record'),admissions:can(req.user,'ipd.view')||can(req.user,'pharmacy.dispense'),certificates:can(req.user,'certificate.view'),claims:can(req.user,'insurance.view')};
+  const access={counselling:can(req.user,'counsel.view')||can(req.user,'counsel.write')||can(req.user,'counsel.review'),clinical,financial:scope!==null,stay_account:scopeSeesStay(scope),orders:can(req.user,'order.view')||can(req.user,'lab.view')||can(req.user,'imaging.view'),prescriptions:clinical||can(req.user,'pharmacy.view')||can(req.user,'op.register'),vitals:clinical||can(req.user,'vitals.view')||can(req.user,'vitals.record'),admissions:can(req.user,'ipd.view')||can(req.user,'pharmacy.dispense'),certificates:can(req.user,'certificate.view'),claims:can(req.user,'insurance.view')};
   const encounters = all(
     `SELECT e.*, u.name AS doctor_name, d.name AS dept_name,
             (SELECT diagnosis FROM consultations c WHERE c.encounter_id=e.id ORDER BY c.id DESC LIMIT 1) AS diagnosis
@@ -124,6 +142,8 @@ patients.get('/:id/timeline', requirePerm('patient.view'), h((req) => {
           LEFT JOIN users r ON r.id=c.reviewed_by WHERE c.patient_id=? ORDER BY c.id DESC`, id) : [],
   };
   result.access=access;
+  // the stay the patient is in now: the record shows its running bill to the logins that may read in-patient bills
+  result.current_stay_id=access.stay_account?currentStayId(id):null;
   result.pharmacy_pending_bills=access.financial ? all("SELECT id,bill_no,bill_date,total,paid,balance,status,payer_type,claim_id FROM bills WHERE patient_id=? AND bill_type='PHARM' AND status IN ('unpaid','partial') AND balance>0.005 ORDER BY bill_date DESC,id DESC",id).map(b=>({...b,...collectionPolicy(b)})) : [];
   result.pharmacy_pending_bills=result.pharmacy_pending_bills.filter(b=>b.patient_due>0.005);
   result.pharmacy_bills=access.financial ? all("SELECT id,bill_no,bill_date,total,paid,balance,status,payer_type,claim_id FROM bills WHERE patient_id=? AND bill_type='PHARM' ORDER BY bill_date DESC,id DESC",id).map(b=>({...b,...collectionPolicy(b)})) : [];
@@ -138,7 +158,8 @@ patients.get('/:id/timeline', requirePerm('patient.view'), h((req) => {
   if(!access.prescriptions)result.prescriptions=[];
   if(!access.vitals)result.vitals=[];
   if(!access.admissions)result.admissions=[];
-  else result.admissions=result.admissions.map(admission => admissionForUser(admission, req.user));
+  // every bed and room of each stay, in order (no money): the ward reads where the patient has been
+  else result.admissions=result.admissions.map(admission => ({...admissionForUser(admission, req.user),bed_path:bedPath(admission.id)}));
   if(!access.certificates)result.certificates=[];
   if(!access.claims)result.claims=[];
   return result;
