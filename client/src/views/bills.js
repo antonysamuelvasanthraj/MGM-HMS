@@ -646,10 +646,10 @@ export async function newBill(after, opd = false, {patientId=null,encounterId=nu
           </div>
           <div class="hidden p-2 rounded-lg bg-warning-bg border border-warning/25 text-body-sm text-warning" data-single-due-box>
             <div class="flex items-center justify-between font-medium">
-              <span>Partial payment detected</span>
+              <span data-single-due-title>Partial payment detected</span>
               <span data-single-due-amt>Balance Due: ₹0.00</span>
             </div>
-            <div class="mt-1.5 flex items-center gap-2">
+            <div class="mt-1.5 flex items-center gap-2" data-single-due-why>
               <label class="whitespace-nowrap text-on-surface-variant text-xs">Due reason:</label>
               <input class="field field-sm flex-1 text-xs" name="single_due_reason" placeholder="e.g. Balance to pay at next visit / discharge">
             </div>
@@ -742,7 +742,11 @@ export async function newBill(after, opd = false, {patientId=null,encounterId=nu
           const dueBox = root.querySelector('[data-single-due-box]');
           if (dueBox) {
             dueBox.classList.toggle('hidden', due <= 0.005);
-            root.querySelector('[data-single-due-amt]').textContent = `Balance Due: ${money(due, 2)}`;
+            // on a running in-patient bill the rest is simply still due on that bill: no reason is asked, because none is kept
+            const onStay = form.bill_type.value === 'IP';
+            root.querySelector('[data-single-due-title]').textContent = onStay ? 'Part paid now' : 'Partial payment detected';
+            root.querySelector('[data-single-due-amt]').textContent = onStay ? `Stays due on the running bill: ${money(due, 2)}` : `Balance Due: ${money(due, 2)}`;
+            root.querySelector('[data-single-due-why]').classList.toggle('hidden', onStay);
           }
         } else if (payType === 'split') {
           const lines = [...root.querySelectorAll('[data-split-row]')].map((r) => ({
