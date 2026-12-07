@@ -246,7 +246,10 @@ export async function openBill(id, after) {
         openConsumables({ source_type: 'bill_item', source_id: line.id, title: line.description, location: b.bill_type === 'ER' ? 'ER' : 'OP' }, () => { close(); openBill(id, after); after?.(); });
       }));
       root.querySelector('[data-pay]')?.addEventListener('click', () => { close(); openCollect(null, after, { billId: id }); });
-      root.querySelector('[data-add-item]')?.addEventListener('click', () => { close(); addCharge(id, after); });
+      root.querySelector('[data-add-item]')?.addEventListener('click', () => { close();
+        // a stay still running: the billing page, where the new charges are paid now or left due on the running bill
+        if (b.bill_type === 'IP' && b.admission && b.admission.status !== 'discharged' && canRaiseReceptionBill()) { newBill(() => after?.(), false, { patientId: b.patient_id }); return; }
+        addCharge(id, after); });
       root.querySelector('[data-discount]')?.addEventListener('click', () => { close(); setDiscount(b, after); });
       root.querySelectorAll('[data-line-disc]').forEach((x) => (x.onclick = async () => {
         const { discountWindow } = await import('../collect.js');
@@ -614,7 +617,7 @@ export async function newBill(after, opd = false, {patientId=null,encounterId=nu
             <input type="radio" name="pay_type" value="split"> Split payment
           </label>
           <label class="flex items-center gap-1.5 text-body-sm cursor-pointer font-medium">
-            <input type="radio" name="pay_type" value="due"> Approved Due / Credit
+            <input type="radio" name="pay_type" value="due"> <span data-due-label>Approved Due / Credit</span>
           </label>
         </div>
 
@@ -667,9 +670,10 @@ export async function newBill(after, opd = false, {patientId=null,encounterId=nu
 
         <!-- Full Due / Credit Mode -->
         <div class="hidden space-y-2.5" data-due-wrap>
-          <div class="p-2.5 rounded-lg bg-info-bg border border-info/25 text-body-sm text-info">
+          <div class="p-2.5 rounded-lg bg-info-bg border border-info/25 text-body-sm text-info" data-due-note>
             Full bill amount will be recorded as <strong>Approved Due (Credit)</strong>. Patient or payer can settle at a later date.
           </div>
+          <div class="space-y-2.5" data-due-reason>
           <div>
             <label class="field-label">Due / Credit Reason *</label>
             <input class="field" name="full_due_reason" placeholder="e.g. Corporate employee / Family credit / Deferred payment">
@@ -681,12 +685,13 @@ export async function newBill(after, opd = false, {patientId=null,encounterId=nu
             <button type="button" class="btn-ghost btn-xs text-xs" data-quick-due="Cash shortage — paying later">Cash shortage</button>
             <button type="button" class="btn-ghost btn-xs text-xs" data-quick-due="Corporate / TPA co-pay due">Corporate / TPA</button>
           </div>
+          </div>
         </div>
 
         <!-- Payment Live Summary -->
         <div class="grid grid-cols-3 gap-2 pt-2 border-t border-outline-variant text-center font-data-mono text-body-sm">
           <div class="bg-surface rounded p-1.5">
-            <div class="text-on-surface-variant text-[11px] font-sans uppercase">Bill Total</div>
+            <div class="text-on-surface-variant text-[11px] font-sans uppercase" data-sum-total-label>Bill Total</div>
             <div class="font-bold text-title-sm text-on-surface" data-sum-total>₹0.00</div>
           </div>
           <div class="bg-surface rounded p-1.5">
@@ -694,7 +699,7 @@ export async function newBill(after, opd = false, {patientId=null,encounterId=nu
             <div class="font-bold text-title-sm text-success" data-sum-paid>₹0.00</div>
           </div>
           <div class="bg-surface rounded p-1.5">
-            <div class="text-on-surface-variant text-[11px] font-sans uppercase">Remaining Due</div>
+            <div class="text-on-surface-variant text-[11px] font-sans uppercase" data-sum-due-label>Remaining Due</div>
             <div class="font-bold text-title-sm text-primary" data-sum-due>₹0.00</div>
           </div>
         </div>
@@ -752,6 +757,7 @@ export async function newBill(after, opd = false, {patientId=null,encounterId=nu
         root.querySelector('[data-sum-total]').textContent = money(currentBillTotal, 2);
         root.querySelector('[data-sum-paid]').textContent = money(paid, 2);
         root.querySelector('[data-sum-due]').textContent = money(due, 2);
+        ipSaveLabel();
       };
 
       const syncBillTotalToPayment = (newTotal) => {
@@ -761,6 +767,36 @@ export async function newBill(after, opd = false, {patientId=null,encounterId=nu
           form.single_amount.value = currentBillTotal;
         }
         calcPaymentSummary();
+      };
+
+      // In-patient charges: the same payment block, in the words of a running bill. What is not paid now stays due on it,
+      // and the save button says what will happen to the money before it is pressed.
+      const ipMode = () => form.bill_type.value === 'IP';
+      const ipCollecting = () => ipMode() && form.collect.checked && !root.querySelector('[data-pay]').classList.contains('hidden');
+      const ipWording = () => {
+        const ip = ipMode();
+        root.querySelector('[data-due-label]').textContent = ip ? 'Leave due on the running bill' : 'Approved Due / Credit';
+        root.querySelector('[data-due-note]').innerHTML = ip ? 'Nothing is collected now. These charges stay <strong>due on the running in-patient bill</strong> and are collected later, from an advance or at discharge.'
+          : 'Full bill amount will be recorded as <strong>Approved Due (Credit)</strong>. Patient or payer can settle at a later date.';
+        root.querySelector('[data-due-reason]').classList.toggle('hidden', ip);
+        root.querySelector('[data-sum-total-label]').textContent = ip ? 'New Charges' : 'Bill Total';
+        root.querySelector('[data-sum-due-label]').textContent = ip ? 'Stays Due on the IP Bill' : 'Remaining Due';
+        // a stay under a payer has no payment part on this page (the bill is shared with the payer), so the note must not ask for money here
+        const payerStay = ip && !!picked?.payer_type && !['self', 'credit'].includes(picked.payer_type);
+        root.querySelector('[data-pay-note]').textContent = !ip ? 'Enter payment received now. Any unpaid balance is recorded as credit.'
+          : payerStay ? 'These charges go on the running IP bill and are shared between the payer and the patient the way the bill is. No money is taken on this page: collect the patient’s part with “Collect deposit / co-pay” on the running bill.'
+          : 'Enter what is paid now for these charges. Whatever is not paid stays due on the running IP bill; choose “Leave due on the running bill” when nothing is paid now.';
+      };
+      const ipSaveLabel = () => {
+        const save = root.querySelector('[data-save]');
+        if (!ipMode() || save.disabled) return;
+        if (!ipCollecting()) { save.textContent = 'Add charges to IP bill'; return; }
+        const payType = form.querySelector('input[name="pay_type"]:checked')?.value || 'single';
+        const paid = payType === 'due' ? 0 : payType === 'single' ? Math.max(0, +form.single_amount.value || 0)
+          : [...root.querySelectorAll('[data-split-row]')].filter((r) => r.querySelector('[data-split-mode]').value !== 'due').reduce((sum, r) => sum + Math.max(0, +r.querySelector('[data-split-amt]').value || 0), 0);
+        const due = Math.max(0, r2d(currentBillTotal - paid));
+        save.textContent = !(currentBillTotal > 0.005) ? 'Add charges to IP bill'
+          : paid > 0.005 ? `Add charges · collect ${money(paid, 2)} now${due > 0.005 ? ` · ${money(due, 2)} stays due` : ''}` : `Add charges · leave ${money(currentBillTotal, 2)} due`;
       };
 
       const packageDetail = () => {
@@ -818,7 +854,7 @@ export async function newBill(after, opd = false, {patientId=null,encounterId=nu
         root.querySelector('[data-total-label]').textContent=form.bill_type.value==='IP'?'New charges':'Total';
         if(activeAdmission&&form.bill_type.value==='IP'){form.encounter_id.value=activeAdmission.encounter_id;showBillingContext(root.querySelector('[data-billing-context]'),picked.id,activeAdmission.encounter_id,billingContextOptions);}
         root.querySelector('[data-save]').textContent=form.bill_type.value==='IP'?'Add charges to IP bill':'Create bill';
-        root.querySelector('[data-pay-note]').textContent=form.bill_type.value==='IP'?'Enter the payment received now for these charges, or choose Approved Due / Credit to leave them due on the running IP bill.':'Enter payment received now. Any unpaid balance is recorded as credit.';
+        ipWording();
         packageDetail();
         if(form.bill_type.value==='IP'){const payer=picked?.payer_type&&!['self','credit'].includes(picked.payer_type);form.collect.disabled=false;form.collect.checked=!payer;root.querySelector('[data-pay]').classList.toggle('hidden',payer);}
         body.replaceChildren(); if (!pkg) total();
@@ -884,7 +920,9 @@ export async function newBill(after, opd = false, {patientId=null,encounterId=nu
       const fillList = () => {
         const selected=svcInput.value;
         const query=searchInput.value.trim().toLowerCase();
-        const matches=servicesFor(form.bill_type.value).filter(s=>(priced(s) || query) && (!query || `${s.name} ${s.code||''}`.toLowerCase().includes(query))).sort((a,b)=>priced(b)-priced(a));
+        // every word typed must be in the name or code, in any order ("tibia both" finds BOTH BONE TIBIA FRACTURE)
+        const words=query.split(/\s+/).filter(Boolean);
+        const matches=servicesFor(form.bill_type.value).filter(s=>{if(!query)return priced(s);const hay=`${s.name} ${s.code||''}`.toLowerCase();return words.every(w=>hay.includes(w));}).sort((a,b)=>priced(b)-priced(a));
         svcInput.innerHTML='<option value="">Choose a service…</option>'+matches.map(s=>`<option value="${s.id}">${esc(serviceLabel(s))}</option>`).join('');
         if(matches.some(s=>String(s.id)===selected))svcInput.value=selected;
         else if(matches.length===1)svcInput.value=String(matches[0].id);
@@ -1132,7 +1170,10 @@ export async function newBill(after, opd = false, {patientId=null,encounterId=nu
             const money2 = payLines.filter(l => l.amount > 0).map(l => ({ ...l, amount: Math.round(l.amount * 100) / 100, transaction_id: l.reference }));
             if (money2.length) {
               try {
-                const r = await api.post(`/bills/${b.id}/settle`, { request_key: `${ipRequestKey}-pay`, lines: money2, category: b.payer_type || 'self', notes: 'Paid with IP charges' });
+                // money taken for the charges just added is the payment of those charges, not a deposit; more than they come to is left for the server to name
+                const paidNow = money2.reduce((t, l) => t + l.amount, 0);
+                const r = await api.post(`/bills/${b.id}/settle`, { request_key: `${ipRequestKey}-pay`, lines: money2, category: b.payer_type || 'self', notes: 'Paid with IP charges',
+                  ...(paidNow <= currentBillTotal + 0.005 ? { purpose: 'settlement' } : {}) });
                 settled = r; received = r.received || money2.reduce((t, l) => t + l.amount, 0);
               } catch (err) { close(); after(); apiError(err, `Charges added to ${b.bill_no}, but the payment was not saved — collect it from the bill`); return; }
             }

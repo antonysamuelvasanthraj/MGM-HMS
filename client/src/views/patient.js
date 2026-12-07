@@ -18,6 +18,7 @@ import { printWristband, printFileSticker } from '../labels.js';
 import { printsBarcodeLabels } from '../store.js';
 import { openPaperForms } from '../paper-forms.js';
 import { stayAccountCard, stayAccountUnavailable, wireStayAccount, openStayAccount } from '../stay-account.js';
+import { canUseAdmissionForms, openAdmissionForm, openAdmissionForms } from '../admission-forms.js';
 
 let tab = 'timeline';
 
@@ -82,9 +83,14 @@ export async function mount(ctx) {
   bind(root, 'click', '[data-print-bill]', (e,b)=>printBill(+b.dataset.printBill));
   bind(root, 'click', '[data-print-rx]', (e,b)=>printPatientPrescription(id,+b.dataset.printRx));
   bind(root, 'click', '[data-print-stay]', (e,b)=>printStay(+b.dataset.printStay,false));
-  // the running bill card: collect, add a charge, change room, print — and an earlier stay's bill in a window
-  wireStayAccount(root, { stay: () => data?.stay, patient: () => data?.patient, after: load });
+  // the running bill card: collect, add a charge, change room, print — and an earlier stay's bill in a window.
+  // Add charge is the billing page, opened here in the record: charges are added line by line and what is paid now is taken with them
+  wireStayAccount(root, { stay: () => data?.stay, patient: () => data?.patient, after: load,
+    addCharge: canRaiseReceptionBill() ? () => workflow(host => newBill(load, false, { patientId: +id, inlineHost: host })) : null });
   bind(root, 'click', '[data-stay-bill]', (e,b)=>openStayAccount(data.patient,+b.dataset.stayBill,load));
+  // reception forms of a stay: one form opened for filling, or the list with every saved copy
+  bind(root, 'click', '[data-stay-form]', (_e, b) => openAdmissionForm(+b.dataset.adm, b.dataset.stayForm));
+  bind(root, 'click', '[data-stay-forms]', (_e, b) => openAdmissionForms(+b.dataset.stayForms));
 
   // arriving from the home-screen job "Doctor visit (OP)": the visit form opens as soon as the record has loaded
   if (ctx.query?.visit) { let tries = 0; const t = setInterval(() => { const b = root.querySelector('[data-new-visit]'); if (b) { clearInterval(t); b.click(); } else if (++tries > 40) clearInterval(t); }, 150); }
@@ -94,6 +100,7 @@ export async function mount(ctx) {
 function view(d) {
   const p = d.patient;
   const running=d.bills.find(bill=>bill.bill_type==='IP'&&bill.status!=='cancelled'&&d.admissions.some(admission=>admission.status!=='discharged'&&admission.encounter_id===bill.encounter_id));
+  const currentStay=d.access?.admissions?d.admissions.find(admission=>!['discharged','requested','cancelled'].includes(admission.status)):null;
   const permitted=k=>({counsel:d.access?.counselling,clinical:d.access?.clinical,orders:d.access?.orders,rx:d.access?.prescriptions,vitals:d.access?.vitals,money:d.access?.financial,ipd:d.access?.admissions,docs:d.access?.certificates||d.access?.claims}[k]??true);
   if(!permitted(tab))tab='timeline';
   return page({
@@ -115,12 +122,13 @@ function view(d) {
         ${can('ipd.admit')&&!d.admissions.some(a=>a.status!=='discharged')?'<button class="btn-secondary" data-admit-patient>Admit to IPD</button>':''}
         ${d.access?.financial&&canRaiseReceptionBill()?'<button class="btn-secondary" data-new-patient-bill>Raise new bill</button>':''}
         ${d.access?.admissions&&d.admissions.some(a=>a.status!=='discharged')?'<button class="btn-secondary" data-tab="ipd">View current IPD admission</button>':''}
+        ${currentStay&&canUseAdmissionForms()?`<button class="btn-secondary" data-stay-form="admission" data-adm="${currentStay.id}" title="Fill, save and print the admission form for signature">Admission form</button><button class="btn-secondary" data-stay-form="estimate" data-adm="${currentStay.id}" title="Estimate of charges for the family: add the lines one by one, save and print">Estimate</button>`:''}
         ${d.access?.financial&&running?`<button class="btn-secondary" data-running-ip-bill="${running.id}">Current IPD bill / deposit</button>`:''}
         ${can('ipd.discharge')&&d.admissions.some(a=>a.status!=='discharged')?'<button class="btn-primary" data-discharge-patient title="Checks unpaid bills, then discharges, frees the bed and removes the patient from the running IP list">Discharge patient</button>':''}
         ${d.access?.financial?'<button class="btn-secondary" data-tab="money">Bills & pharmacy dues</button>':''}
       </div></section><div data-patient-workflow></div>
       ${d.access?.financial?'<div data-billing-summary></div>':''}
-      ${d.stay?.admission?stayAccountCard(d.stay):d.stay?.failed?stayAccountUnavailable():''}
+      ${d.stay?.admission?stayAccountCard(d.stay,{billingPage:canRaiseReceptionBill()}):d.stay?.failed?stayAccountUnavailable():''}
       ${(d.pharmacy_pending_bills || []).length?`<div class="card p-3"><button class="btn-secondary" data-tab="money">Pharmacy pending: ${money(d.pharmacy_pending_bills.reduce((sum,b)=>sum+(b.patient_due??b.balance),0))} · View bills</button><p class="text-body-sm mt-2">Read-only at reception. Pharmacy payments are collected at the pharmacy counter.</p></div>`:''}
       ${can('patient.clinical') || can('patient.edit') ? card({title:'Outside prescriptions, reports and discharge records',body:'<div data-outside-files></div>'}) : ''}
       <div class="grid grid-cols-2 md:grid-cols-5 gap-4">
@@ -271,7 +279,7 @@ const ipd = (d) => T(d.admissions,
     <td class="text-body-sm">${fmtDate(a.admitted_at)}${a.discharged_at ? ` → ${fmtDate(a.discharged_at)}` : ''}</td>
     <td>${pill(a.status)}</td>
     <td>${a.access?.clinical === false ? '<span class="text-body-sm text-on-surface-variant">Restricted</span>' : a.summary_status === 'final' || a.discharge_summary ? `<button class="btn-secondary btn-xs" data-summary="${a.id}">${a.summary_status === 'final' ? 'View / print' : 'Draft — open'}</button>`
-      : a.status === 'discharged' ? `<button class="btn-ghost btn-xs" data-summary="${a.id}">Not written — open</button>` : '<span class="text-body-sm text-on-surface-variant">—</span>'}${d.access?.stay_account&&!['requested','cancelled'].includes(a.status)?` <button class="btn-secondary btn-xs" data-stay-bill="${a.id}" title="Every bed and room, theatre, each charge and receipt of this stay">${a.status==='discharged'?'Stay bill':'Running bill'}</button>`:''}${d.access?.financial&&can('ipd.view')?` <button class="btn-secondary btn-xs" data-print-stay="${a.id}">Print complete stay</button>`:''}</td></tr>`,
+      : a.status === 'discharged' ? `<button class="btn-ghost btn-xs" data-summary="${a.id}">Not written — open</button>` : '<span class="text-body-sm text-on-surface-variant">—</span>'}${d.access?.stay_account&&!['requested','cancelled'].includes(a.status)?` <button class="btn-secondary btn-xs" data-stay-bill="${a.id}" title="Every bed and room, theatre, each charge and receipt of this stay">${a.status==='discharged'?'Stay bill':'Running bill'}</button>`:''}${d.access?.financial&&can('ipd.view')?` <button class="btn-secondary btn-xs" data-print-stay="${a.id}">Print complete stay</button>`:''}${canUseAdmissionForms()&&!['requested','cancelled'].includes(a.status)?` <button class="btn-secondary btn-xs" data-stay-forms="${a.id}" title="Admission form, estimate, consent and every saved copy of this stay">Forms</button>`:''}</td></tr>`,
   'Never admitted');
 
 const docs = (d) => `

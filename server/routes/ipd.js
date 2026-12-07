@@ -23,44 +23,111 @@ export const ipd = Router();
 const TOPICS = ['ipd', 'dashboard'];
 /** The local calendar date some hours from now, as YYYY-MM-DD. */
 const dateAhead = (hours) => { const d = new Date(Date.now() + hours * 3600000), p = (n) => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`; };
-ipd.get('/admissions/:id/form-defaults', requirePerm('ipd.view'), h(req=>{
- if(!can(req.user,'ipd.admit')&&!can(req.user,'ipd.discharge')&&!can(req.user,'admin.manage'))fail(403,'forbidden');
- const a=get(`SELECT a.*,p.name patient_name,p.kin_name,p.kin_relation,p.kin_mobile,p.mobile FROM admissions a JOIN patients p ON p.id=a.patient_id WHERE a.id=?`,+req.params.id)||fail(404,'admission_not_found');
- // attendant recorded on the admission, else next of kin, else the patient signs for themself
- const who=a.attendant_name?{n:a.attendant_name,r:a.attendant_relation,m:a.attendant_mobile}:a.kin_name?{n:a.kin_name,r:a.kin_relation,m:a.kin_mobile}:{n:a.patient_name,r:'Self',m:a.mobile};
- return {attendant:who.n||'',relation:who.r||'',mobile:who.m||a.mobile||'',diagnosis:a.diagnosis||'',procedures:all("SELECT label FROM orders WHERE encounter_id=? AND category='procedure' AND status<>'cancelled'",a.encounter_id).map(o=>o.label).filter(Boolean).join('; ')};
+/* ------------------------------------------------------------ reception forms of a stay */
+
+/** Forms the desk fills on screen, prints for signature and keeps a copy of. */
+const FORM_TYPES = ['admission', 'estimate', 'consent', 'feedback'];
+const mayUseForms = (u) => can(u, 'ipd.admit') || can(u, 'ipd.discharge') || can(u, 'admin.manage');
+
+/** The stay as a form prints it: who, where, under whom and who pays. */
+function formStay(id) {
+  const s = get(`SELECT a.id, a.ip_no, a.status, a.patient_id, a.encounter_id, a.financial_category, a.admitted_at, a.discharged_at,
+      a.diagnosis, a.admission_type, a.mlc, a.mlc_no, a.attendant_name, a.attendant_relation, a.attendant_mobile,
+      p.name patient_name, p.uhid, p.age_years, p.gender, p.mobile, p.address, p.city, p.district, p.pincode,
+      p.kin_name, p.kin_relation, p.kin_mobile,
+      coalesce((SELECT cp.name FROM insurance_claims c JOIN payers cp ON cp.id=c.payer_id WHERE c.admission_id=a.id ORDER BY c.id DESC LIMIT 1), py.name, p.payer_name) payer_name,
+      w.name ward_name, b.bed_no, b.class bed_class, b.tariff room_rent, u.name consultant_name
+    FROM admissions a JOIN patients p ON p.id=a.patient_id LEFT JOIN payers py ON py.id=p.payer_id
+    LEFT JOIN beds b ON b.id=a.bed_id LEFT JOIN wards w ON w.id=b.ward_id LEFT JOIN users u ON u.id=a.consultant_id WHERE a.id=?`, id);
+  if (!s) return null;
+  s.patient_address = [s.address, s.city, s.district && s.district !== s.city ? s.district : '', s.pincode].map((x) => String(x || '').trim()).filter(Boolean).join(', ');
+  if (['self', 'credit'].includes(s.financial_category)) s.payer_name = null;
+  return s;
+}
+
+/** Advance (deposit) received on the running bill of the stay, counted the way the bill counts it. */
+function stayAdvance(encounterId) {
+  const bill = get("SELECT * FROM bills WHERE encounter_id=? AND bill_type='IP' AND status<>'cancelled' ORDER BY id LIMIT 1", encounterId);
+  if (!bill) return 0;
+  return tagPayments(all('SELECT id, amount, purpose, cancelled, pay_date, created_at FROM payments WHERE bill_id=? AND cancelled=0 ORDER BY id', bill.id), bill).advance;
+}
+
+ipd.get('/admissions/:id/form-defaults', requirePerm('ipd.view'), h((req) => {
+  if (!mayUseForms(req.user)) fail(403, 'forbidden');
+  const a = formStay(+req.params.id) || fail(404, 'admission_not_found');
+  // attendant recorded on the admission, else next of kin, else the patient signs for themself
+  const who = a.attendant_name ? { n: a.attendant_name, r: a.attendant_relation, m: a.attendant_mobile }
+    : a.kin_name ? { n: a.kin_name, r: a.kin_relation, m: a.kin_mobile } : { n: a.patient_name, r: 'Self', m: a.mobile };
+  const out = {
+    stay: a,
+    attendant: who.n || '', relation: who.r || '', mobile: who.m || a.mobile || '', diagnosis: a.diagnosis || '',
+    procedures: all("SELECT label FROM orders WHERE encounter_id=? AND category='procedure' AND status<>'cancelled'", a.encounter_id).map((o) => o.label).filter(Boolean).join('; '),
+    address: a.patient_address, room_rent: Number(a.room_rent) || 0,
+    // an estimate starts from the bed and the daily charges now running on this stay, one day each; the desk edits from there
+    lines: chargePlan(a.id).filter((c) => c.status === 'active' && c.unit === 'day').map((c) => ({ description: c.description, days: 1, rate: Number(c.rate) || 0 })),
+  };
+  if (can(req.user, 'billing.view')) out.advance_paid = stayAdvance(a.encounter_id);
+  return out;
 }));
-ipd.get('/admissions/:id/forms', requirePerm('ipd.view'), h(req=>{
- if(!can(req.user,'ipd.admit')&&!can(req.user,'ipd.discharge')&&!can(req.user,'admin.manage'))fail(403,'forbidden');
- if(!get('SELECT id FROM admissions WHERE id=?',+req.params.id))fail(404,'admission_not_found');
- return all('SELECT * FROM admission_forms WHERE admission_id=? ORDER BY id DESC',+req.params.id).map(r=>({...r,details:JSON.parse(r.details_json)}));
+
+ipd.get('/admissions/:id/forms', requirePerm('ipd.view'), h((req) => {
+  if (!mayUseForms(req.user)) fail(403, 'forbidden');
+  if (!get('SELECT id FROM admissions WHERE id=?', +req.params.id)) fail(404, 'admission_not_found');
+  return all(`SELECT f.*, u.name created_by_name FROM admission_forms f LEFT JOIN users u ON u.id=f.created_by
+    WHERE f.admission_id=? ORDER BY f.id DESC`, +req.params.id).map(({ details_json, ...r }) => ({ ...r, details: JSON.parse(details_json) }));
 }));
-ipd.post('/admissions/:id/forms', requirePerm('ipd.view'), h(req=>{
- if(!can(req.user,'ipd.admit')&&!can(req.user,'ipd.discharge')&&!can(req.user,'admin.manage'))fail(403,'forbidden');
- const a=get('SELECT * FROM admissions WHERE id=?',+req.params.id)||fail(404,'admission_not_found');
- const {form_type,details}=req.body||{};
- if(!['estimate','consent','feedback'].includes(form_type)||!details||typeof details!=='object'||Array.isArray(details))fail(400,'invalid_form');
- const contact=String(details.mobile??'').trim().replace(/[\s()-]/g,'');
- if((contact||form_type==='consent')&&!/^(?:\+91)?[6-9][0-9]{9}$/.test(contact))fail(400,'Enter a complete 10-digit mobile number (optional +91 prefix)');
- details.mobile=contact;
- if(form_type==='feedback'&&(a.status!=='discharged'||!Number.isInteger(details.rating)||details.rating<1||details.rating>5))fail(400,'discharged_patient_and_rating_required');
- if(JSON.stringify(details).length>40000)fail(400,'form_too_large');
- if(form_type==='estimate'&&(!Array.isArray(details.lines)||!details.lines.length||details.lines.length>100||details.lines.some(l=>typeof l.description!=='string'||!l.description.trim()||!Number.isFinite(l.days)||l.days<=0||!Number.isFinite(l.rate)||l.rate<0)||!Number.isFinite(details.advance)||details.advance<0))fail(400,'invalid_estimate');
- const snapshot=get(`SELECT a.ip_no,a.financial_category,a.admitted_at,a.discharged_at,p.name patient_name,p.uhid,p.age_years,p.gender,w.name ward_name,b.bed_no,u.name consultant_name FROM admissions a JOIN patients p ON p.id=a.patient_id LEFT JOIN beds b ON b.id=a.bed_id LEFT JOIN wards w ON w.id=b.ward_id LEFT JOIN users u ON u.id=a.consultant_id WHERE a.id=?`,a.id);
- details.patient_snapshot=snapshot;
- const id=insert('admission_forms',{admission_id:a.id,form_type,details_json:JSON.stringify(details),created_by:req.user.id,created_at:nowIso()});
- // what reception confirms on the form is recorded once, so later forms and the discharge fill themselves
- const t=(v)=>String(v||'').trim().slice(0,120);
- const attPatch={};
- if(t(details.attendant)&&!a.attendant_name&&t(details.relation).toLowerCase()!=='self')attPatch.attendant_name=t(details.attendant);
- if(t(details.relation)&&!a.attendant_relation&&t(details.relation).toLowerCase()!=='self')attPatch.attendant_relation=t(details.relation);
- if(/^[0-9+\- ]{8,15}$/.test(t(details.mobile))&&!a.attendant_mobile&&t(details.relation).toLowerCase()!=='self')attPatch.attendant_mobile=t(details.mobile);
- if(Object.keys(attPatch).length)update('admissions',a.id,attPatch);
- const pt=get('SELECT id,kin_name,kin_relation,kin_mobile FROM patients WHERE id=?',a.patient_id);
- const kinPatch=pt&&!pt.kin_name&&attPatch.attendant_name?{kin_name:attPatch.attendant_name,...(attPatch.attendant_relation?{kin_relation:attPatch.attendant_relation}:{}),...(attPatch.attendant_mobile?{kin_mobile:attPatch.attendant_mobile}:{})}:{};
- if(Object.keys(kinPatch).length)update('patients',pt.id,kinPatch);
- emit(req,{topics:TOPICS,event:'admission.updated',data:{id:a.id},action:'admission.form.saved',entity:'admission_forms',entityId:id,detail:{before:{attendant_name:a.attendant_name,attendant_relation:a.attendant_relation,attendant_mobile:a.attendant_mobile,kin:pt&&{kin_name:pt.kin_name,kin_relation:pt.kin_relation,kin_mobile:pt.kin_mobile}},after:{form_type,details,recorded_on_admission:attPatch,recorded_as_kin:kinPatch},reason:'Reception form saved for physical printing'}});
- return {id,details};
+
+ipd.post('/admissions/:id/forms', requirePerm('ipd.view'), h((req) => {
+  if (!mayUseForms(req.user)) fail(403, 'forbidden');
+  const a = get('SELECT * FROM admissions WHERE id=?', +req.params.id) || fail(404, 'admission_not_found');
+  const { form_type, details } = req.body || {};
+  if (!FORM_TYPES.includes(form_type) || !details || typeof details !== 'object' || Array.isArray(details)) fail(400, 'invalid_form');
+  const contact = String(details.mobile ?? '').trim().replace(/[\s()-]/g, '');
+  if ((contact || form_type === 'consent') && !/^(?:\+91)?[6-9][0-9]{9}$/.test(contact)) fail(400, 'Enter a complete 10-digit mobile number (optional +91 prefix)');
+  details.mobile = contact;
+  if (form_type === 'feedback' && (a.status !== 'discharged' || !Number.isInteger(details.rating) || details.rating < 1 || details.rating > 5)) fail(400, 'discharged_patient_and_rating_required');
+  if (form_type === 'estimate') {
+    const lines = details.lines;
+    if (!Array.isArray(lines) || !lines.length || lines.length > 100
+      || lines.some((l) => !l || typeof l.description !== 'string' || !l.description.trim() || l.description.length > 200
+        || !Number.isFinite(l.days) || l.days <= 0 || l.days > 100000 || !Number.isFinite(l.rate) || l.rate < 0 || l.rate > 1e8)
+      || !Number.isFinite(details.advance) || details.advance < 0 || details.advance > 1e9) fail(400, 'invalid_estimate');
+    // only what the estimate prints is kept from each line
+    details.lines = lines.map((l) => ({ description: l.description.trim(), days: l.days, rate: l.rate }));
+  }
+  if (form_type === 'admission') {
+    for (const key of ['room_rent', 'advance_paid']) {
+      if (details[key] === '' || details[key] === null || details[key] === undefined) { delete details[key]; continue; }
+      if (!Number.isFinite(details[key]) || details[key] < 0 || details[key] > 1e9) fail(400, 'form_amount_invalid', { field: key });
+    }
+  }
+  if (JSON.stringify(details).length > 40000) fail(400, 'form_too_large');
+  const stay = formStay(a.id);
+  details.patient_snapshot = {
+    ip_no: stay.ip_no, financial_category: stay.financial_category, admitted_at: stay.admitted_at, discharged_at: stay.discharged_at,
+    patient_name: stay.patient_name, uhid: stay.uhid, age_years: stay.age_years, gender: stay.gender, ward_name: stay.ward_name, bed_no: stay.bed_no,
+    consultant_name: stay.consultant_name, mobile: stay.mobile, bed_class: stay.bed_class, admission_type: stay.admission_type,
+    mlc: stay.mlc, mlc_no: stay.mlc_no, payer_name: stay.payer_name,
+  };
+  let id;
+  try { id = insert('admission_forms', { admission_id: a.id, form_type, details_json: JSON.stringify(details), created_by: req.user.id, created_at: nowIso() }); }
+  catch (e) { if (/CHECK constraint/i.test(e.message || '')) fail(500, 'forms_not_upgraded'); throw e; }
+  // what reception confirms on the form is recorded once, so later forms and the discharge fill themselves
+  const t = (v) => String(v || '').trim().slice(0, 120);
+  const self = t(details.relation).toLowerCase() === 'self';
+  const attPatch = {};
+  if (t(details.attendant) && !a.attendant_name && !self) attPatch.attendant_name = t(details.attendant);
+  if (t(details.relation) && !a.attendant_relation && !self) attPatch.attendant_relation = t(details.relation);
+  if (/^[0-9+\- ]{8,15}$/.test(t(details.mobile)) && !a.attendant_mobile && !self) attPatch.attendant_mobile = t(details.mobile);
+  if (Object.keys(attPatch).length) update('admissions', a.id, attPatch);
+  const pt = get('SELECT id,kin_name,kin_relation,kin_mobile FROM patients WHERE id=?', a.patient_id);
+  const kinPatch = pt && !pt.kin_name && attPatch.attendant_name
+    ? { kin_name: attPatch.attendant_name, ...(attPatch.attendant_relation ? { kin_relation: attPatch.attendant_relation } : {}), ...(attPatch.attendant_mobile ? { kin_mobile: attPatch.attendant_mobile } : {}) } : {};
+  if (Object.keys(kinPatch).length) update('patients', pt.id, kinPatch);
+  emit(req, { topics: TOPICS, event: 'admission.updated', data: { id: a.id }, action: 'admission.form.saved', entity: 'admission_forms', entityId: id,
+    detail: { before: { attendant_name: a.attendant_name, attendant_relation: a.attendant_relation, attendant_mobile: a.attendant_mobile, kin: pt && { kin_name: pt.kin_name, kin_relation: pt.kin_relation, kin_mobile: pt.kin_mobile } },
+      after: { form_type, details, recorded_on_admission: attPatch, recorded_as_kin: kinPatch }, reason: 'Reception form saved for physical printing' } });
+  return { id, details };
 }));
 ipd.get('/admissions/:id/print-pack', requirePerm('ipd.view'), h(req=>{
   if(!can(req.user,'billing.view'))fail(403,'forbidden');

@@ -1131,6 +1131,39 @@ await as('admin');
   {const raw2=new DatabaseSync(path.join(dataDir,'surelyhms.db'));raw2.prepare('UPDATE bill_items SET created_at=NULL WHERE bill_id=? AND ot_booking_id IS NOT NULL').run(ts2.bills[0].id);raw2.close();
    const undated=await call(`/patients/${tp.id}/stay-account`);
    assert.ok(undated.lines.length===ts2.lines.length&&undated.lines.some(l=>l.source==='ot'&&l.at===null)&&undated.totals.charges===ts2.totals.charges,'an undated line stays on the account');}
+  // reception forms of a stay: the admission form and an estimate typed line by line are saved as copies; an estimate never adds a charge
+  {const fd=await call(`/ipd/admissions/${ta.id}/form-defaults`);
+   assert.ok(fd.stay.id===ta.id&&fd.stay.patient_name===tp.name&&Array.isArray(fd.lines)&&typeof fd.room_rent==='number'&&'advance_paid' in fd,'the forms open filled from the stay');
+   const af=await call(`/ipd/admissions/${ta.id}/forms`,{form_type:'admission',details:{attendant:'QA Attendant',relation:'Son',mobile:'90000 00603',address:'QA Street, Warangal',diagnosis:'QA hernia',room_rent:1500,advance_paid:0,remarks:''}});
+   assert.ok(af.id>0&&af.details.mobile==='9000000603'&&af.details.patient_snapshot.uhid===tp.uhid&&'admission_type' in af.details.patient_snapshot,'the admission form is saved with the stay as it was that day');
+   assert.equal((await call(`/ipd/admissions/${ta.id}/forms`,{form_type:'admission',details:{attendant:'QA',relation:'Son',mobile:'',room_rent:-5}},'POST',400)).error,'form_amount_invalid');
+   const chargesBefore=(await call(`/patients/${tp.id}/stay-account`)).totals.charges;
+   const est=(lines,advance=5000)=>({form_type:'estimate',details:{attendant:'QA Attendant',relation:'Son',mobile:'9000000603',diagnosis:'QA hernia',advance,remarks:'',lines}});
+   const ef=await call(`/ipd/admissions/${ta.id}/forms`,est([{description:' Ward bed ',days:2.5,rate:1500,service_id:9,junk:'x'},{description:'Typed by hand',days:1,rate:0}]));
+   assert.deepEqual(ef.details.lines,[{description:'Ward bed',days:2.5,rate:1500},{description:'Typed by hand',days:1,rate:0}],'estimate lines are kept as typed: description, days and rate only');
+   assert.equal((await call(`/patients/${tp.id}/stay-account`)).totals.charges,chargesBefore,'an estimate never adds a charge to the bill');
+   for(const bad of [[],[{description:' ',days:1,rate:10}],[{description:'Bed',days:0,rate:10}],[{description:'Bed',days:1,rate:-1}],[{description:'Bed',days:'2',rate:10}],[null]])
+    assert.equal((await call(`/ipd/admissions/${ta.id}/forms`,est(bad),'POST',400)).error,'invalid_estimate');
+   assert.equal((await call(`/ipd/admissions/${ta.id}/forms`,est([{description:'Bed',days:1,rate:10}],-1),'POST',400)).error,'invalid_estimate');
+   assert.equal((await call(`/ipd/admissions/${ta.id}/forms`,{form_type:'discharge_card',details:{attendant:'QA'}},'POST',400)).error,'invalid_form');
+   const kept=await call(`/ipd/admissions/${ta.id}/forms`);
+   assert.ok(kept.length===2&&kept[0].form_type==='estimate'&&kept[1].form_type==='admission'&&kept.every(f=>f.created_by_name&&f.details&&!('details_json' in f)),'every saved copy is kept, newest first, with who saved it');
+   const formTok=token;await as('pharmacy');await call(`/ipd/admissions/${ta.id}/forms`,undefined,'GET',403);token=formTok;}
+  // "Add charge" at the desk is the billing page: the charges go on the running bill of the stay, what is paid there and then is a
+  // payment of the bill (never an advance), the rest stays due, and saving twice adds the charges once
+  {const svcs=meta.services.filter(s=>s.active!==0&&['procedure','other'].includes(s.category)&&!['day','hour'].includes(s.billing_unit)&&s.price>0).slice(0,2);
+   assert.equal(svcs.length,2,'two once-priced services to add');
+   const k='qa-ipadd-'+ts+'-abcdefgh',a0=await call(`/patients/${tp.id}/stay-account`),add=()=>call('/bills',{patient_id:tp.id,admission_id:ta.id,request_key:k,bill_type:'IP',discount:0,collect:false,
+    items:svcs.map(s=>({service_id:s.id,description:s.name,qty:1,rate:s.price,discount:0}))});
+   const ipb=await add();
+   assert.equal(ipb.id,ts2.bills[0].id,'charges from the billing page go on the running bill of the stay');
+   await call(`/bills/${ipb.id}/settle`,{request_key:k+'-pay',lines:[{mode:'cash',amount:svcs[0].price}],category:'self',notes:'Paid with IP charges',purpose:'settlement'});
+   const a1=await call(`/patients/${tp.id}/stay-account`),rc=a1.receipts.at(-1),up=f=>Math.round((a1.totals[f]-a0.totals[f])*100)/100;
+   assert.ok(rc.kind==='payment'&&rc.purpose==='settlement'&&rc.amount===svcs[0].price,'money taken with the charges is a payment of the bill, not an advance');
+   assert.equal(up('charges'),svcs[0].price+svcs[1].price,'both charges are on the running bill');
+   assert.equal(up('patient_due')-up('advance_in_hand'),svcs[1].price,'the charge not paid stays due');
+   await add();
+   assert.equal((await call(`/patients/${tp.id}/stay-account`)).totals.charges,a1.totals.charges,'saving twice adds the charges once');}
   // the running bill is money: a login with no bill of the stay in its scope is refused, the bed list of the record carries no money
   const adminTok=token;await as('pharmacy');await call(`/patients/${wp.id}/stay-account`,undefined,'GET',403);token=adminTok;
  }

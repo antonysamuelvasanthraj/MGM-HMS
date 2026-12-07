@@ -10,6 +10,7 @@ import { openDischargeSummary } from '../discharge-summary.js';
 import { packageBlock, openPackageUsage } from '../package-usage.js';
 import { collectBill } from '../collect.js';
 import { openPayerChange, canChangePayer } from '../payer-change.js';
+import { hasRepeatingServices } from '../stay-account.js';
 
 let f = { status: 'active', kind: '', q: '' };
 let view = 'board';
@@ -193,6 +194,8 @@ function payerCard(a) {
 export async function openAdmission(id, after) {
   const a = await api.get(`/ipd/admissions/${id}`);
   const scheme = SCHEMES.includes(a.financial_category);
+  // a desk that bills adds charges on the billing page, where the money paid now is taken with them
+  const deskBilling = (await import('./bills.js')).canRaiseReceptionBill();
   drawer({
     title: `${a.patient_name} — ${a.ip_no}`,
     subtitle: `${esc(a.ward_name || '')} ${esc(a.bed_no || '')} · ${esc(a.consultant_name || '')}${a.referral_name ? ` · Referred by ${esc(a.referral_name)}` : ''} · day ${Math.max(1, Math.ceil((Date.now() - new Date(a.admitted_at.replace(' ', 'T'))) / 864e5))}`,
@@ -238,7 +241,7 @@ export async function openAdmission(id, after) {
           </div>` : `<p class="p-4 text-body-md text-on-surface-variant">No nursing notes yet.</p>` })}
       </div>
       ${a.package_usage ? packageBlock(a.package_usage) : ''}
-      ${chargesCard(a)}
+      ${chargesCard(a, deskBilling)}
       ${billCard(a)}
     </div>`,
     footer: `<button class="btn-secondary" data-close>Close</button><button class="btn-secondary" data-admission-forms>Admission forms</button>
@@ -272,7 +275,12 @@ export async function openAdmission(id, after) {
       root.querySelectorAll('[data-stay-print]').forEach((btn) => btn.addEventListener('click', async () => { const { printBill } = await import('./bills.js'); printBill(+btn.dataset.stayPrint); }));
       root.querySelectorAll('[data-op-due]').forEach((btn) => btn.addEventListener('click', () => { close(); collectBill(+btn.dataset.opDue, () => { after(); openAdmission(id, after); }); }));
       const reopen = () => { close(); openAdmission(id, after); after(); };
-      root.querySelector('[data-add-charge]')?.addEventListener('click', () => addChargeForm(a, reopen));
+      root.querySelector('[data-add-charge]')?.addEventListener('click', async () => {
+        if (!deskBilling) return addChargeForm(a, reopen);
+        const { newBill } = await import('./bills.js');
+        return newBill(reopen, false, { patientId: a.patient_id });
+      });
+      root.querySelector('[data-daily-charge]')?.addEventListener('click', () => addChargeForm(a, reopen, { repeating: true }));
       root.addEventListener('click', async (e) => {
         const stop = e.target.closest('[data-stop-charge]');
         if (stop) {
@@ -315,12 +323,13 @@ export async function openAdmission(id, after) {
 
 const perLabel = (c) => (c.unit === 'day' ? `${money(c.rate)}/day` : c.unit === 'hour' ? `${money(c.rate)}/hour` : money(c.rate));
 
-function chargesCard(a) {
+function chargesCard(a, deskBilling = false) {
   const plan = a.charges || [];
   const mayEdit = can('billing.create') || can('ipd.manage');
   return card({
     title: 'Running charges', subtitle: 'Daily charges bill per started 24 hours; hourly charges by the hour.', pad: false,
-    actions: mayEdit && a.status !== 'discharged' ? '<button class="btn-secondary btn-sm" data-add-charge><span class="material-symbols-outlined text-[15px]">add</span>Add charge</button>' : '',
+    actions: mayEdit && a.status !== 'discharged' ? `<button class="btn-secondary btn-sm" data-add-charge title="${deskBilling ? 'Opens the billing page: add the charges, take what is paid now and leave the rest due on the running bill' : 'Add a daily, hourly or one-time charge to this stay'}"><span class="material-symbols-outlined text-[15px]">add</span>Add charge</button>${deskBilling && hasRepeatingServices()
+      ? '<button class="btn-secondary btn-sm" data-daily-charge title="Start a charge that repeats every day or every hour until it is stopped, such as nursing, monitor or oxygen">Daily / hourly charge</button>' : ''}` : '',
     body: plan.length ? `<table class="tbl"><thead><tr><th>Charge</th><th class="num">Rate</th><th>From</th><th class="num">Billed</th><th class="num">Amount</th><th>State</th><th></th></tr></thead><tbody>
       ${plan.map((c) => `<tr><td>${esc(c.description)}${c.stop_reason ? `<div class="text-body-sm text-on-surface-variant">${esc(c.stop_reason)}</div>` : ''}</td>
         <td class="num">${perLabel(c)}</td><td class="text-body-sm">${fmtDateTime(c.started_at)}</td><td class="num">${c.unit === 'hour' ? `${c.qty_billed} h` : c.unit === 'once' ? 'once' : `${c.days_billed} d`}</td>
@@ -352,24 +361,57 @@ function billCard(a) {
   });
 }
 
-/** Add a daily, hourly or one-time charge to a stay. Also opened from the running bill in the patient record. */
-export async function addChargeForm(a, after) {
-  const catalog = await api.get('/ipd/charge-catalog');
-  const requestKey=`ip-plan-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+/**
+ * A charge put on the stay without taking money: a daily or hourly charge that runs until it is stopped, or (from a
+ * ward login) a one-time item. The desk adds one-time charges on the billing page, where what is paid now is taken
+ * with them; there this window opens as `repeating` and lists only the services billed by the day or the hour.
+ * Also opened from the running bill in the patient record.
+ */
+export async function addChargeForm(a, after, { repeating = false } = {}) {
+  let catalog;
+  try { catalog = await api.get('/ipd/charge-catalog'); } catch (err) { apiError(err); return; }
+  if (repeating) catalog = catalog.filter((c) => ['day', 'hour'].includes(c.billing_unit));
+  const requestKey = `ip-plan-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  const per = (c) => (c.billing_unit === 'day' ? '/day' : c.billing_unit === 'hour' ? '/hour' : '');
+  const option = (c) => `<option value="${c.id}">${esc(c.name)} — ${money(c.price)}${per(c)}</option>`;
+  const units = [['day', 'Per started day (24 h)'], ['hour', 'Per started hour'], ...(repeating ? [] : [['once', 'Per visit / one-time item']])];
   modal({
-    title: 'Add charge', subtitle: `${esc(a.patient_name)} · ${esc(a.ip_no)}`, size: 'sm',
-    body: `<label class="field-label">Charge</label><select class="field" data-svc>${catalog.map((c) => `<option value="${c.id}" data-price="${c.price}" data-unit="${c.billing_unit}">${esc(c.name)} — ${money(c.price)}${c.billing_unit === 'day' ? '/day' : c.billing_unit === 'hour' ? '/hour' : ''}</option>`).join('')}</select>
-      <div class="grid grid-cols-2 gap-3 mt-3"><div><label class="field-label">Rate for the selected unit (₹)</label><input class="field text-right" type="number" min="0" step="0.01" data-rate></div>
-      <div><label class="field-label">Billed</label><select class="field" data-unit><option value="day">Per started day (24 h)</option><option value="hour">Per started hour</option><option value="once">Per visit / one-time item</option></select></div></div><label class="field-label mt-3">Actual start (optional — defaults to now)</label><input class="field" type="datetime-local" data-charge-start min="${esc(String(a.admitted_at || '').replace(' ','T').slice(0,16))}"><p class="text-body-sm mt-2">The rate uses the selected unit. Started hours and 24-hour days have a one-minute grace. Stop a daily service before changing to individual visits. Hourly services stop when you record Stop.</p>`,
-    footer: '<button class="btn-secondary" data-close>Cancel</button><button class="btn-primary" data-save>Add to bill</button>',
-    onMount(el, close) {
-      const sync = () => { const o = el.querySelector('[data-svc]').selectedOptions[0]; el.querySelector('[data-rate]').value = o?.dataset.price || 0; el.querySelector('[data-unit]').value = o?.dataset.unit || 'day'; };
-      el.querySelector('[data-svc]').onchange = sync; sync();
+    title: repeating ? 'Daily / hourly charge' : 'Add charge', subtitle: `${esc(a.patient_name)} · ${esc(a.ip_no)}`, size: 'sm',
+    body: `${repeating ? '<p class="text-body-sm text-on-surface-variant mb-3">A charge that repeats every day or every hour until it is stopped, such as nursing, monitor or oxygen. A one-time charge is added with Add charge.</p>' : ''}
+      <label class="field-label">Charge</label>
+      <input class="field field-sm" type="search" data-charge-q placeholder="Type to search the charges…" autocomplete="off" aria-label="Search the charges">
+      <select class="field mt-2 !h-auto py-1" size="7" data-charge-svc aria-label="Charge"></select>
+      <p class="text-body-sm text-on-surface-variant mt-1" data-charge-count></p>
+      <div class="grid grid-cols-2 gap-3 mt-3"><div><label class="field-label">Rate for the selected unit (₹)</label><input class="field text-right" type="number" min="0" step="0.01" data-charge-rate></div>
+      <div><label class="field-label">Billed</label><select class="field" data-charge-unit>${units.map(([value, label]) => `<option value="${value}">${label}</option>`).join('')}</select></div></div>
+      <label class="field-label mt-3">Actual start (optional — defaults to now)</label><input class="field" type="datetime-local" data-charge-start min="${esc(String(a.admitted_at || '').replace(' ', 'T').slice(0, 16))}">
+      <p class="text-body-sm mt-2">The rate uses the selected unit. Started hours and 24-hour days have a one-minute grace. ${repeating ? 'The charge runs until you press Stop against it in Running charges.' : 'Stop a daily service before changing to individual visits. Hourly services stop when you record Stop.'}</p>`,
+    footer: `<button class="btn-secondary" data-close>Cancel</button><button class="btn-primary" data-save>${repeating ? 'Start charge' : 'Add to bill'}</button>`,
+    onMount(root, close) {
+      const el = root.querySelector('[role=dialog]') || root;
+      const q = el.querySelector('[data-charge-q]'), svc = el.querySelector('[data-charge-svc]'), rate = el.querySelector('[data-charge-rate]'), unit = el.querySelector('[data-charge-unit]');
+      const chosen = () => catalog.find((c) => c.id === +svc.value) || null;
+      // rate and unit follow the charge picked (a daily service bills by the day); either may still be changed
+      const sync = () => { const c = chosen(); rate.value = c ? c.price ?? 0 : '';
+        if (c) unit.value = ['day', 'hour'].includes(c.billing_unit) ? c.billing_unit : repeating ? 'day' : 'once'; };
+      const fill = () => {
+        const words = q.value.trim().toLowerCase().split(/\s+/).filter(Boolean), keep = svc.value;
+        const found = catalog.filter((c) => { const hay = `${c.name} ${c.code || ''}`.toLowerCase(); return words.every((w) => hay.includes(w)); });
+        svc.innerHTML = found.map(option).join('');
+        if (keep && found.some((c) => String(c.id) === keep)) svc.value = keep; else { svc.selectedIndex = found.length ? 0 : -1; sync(); }
+        el.querySelector('[data-charge-count]').textContent = found.length ? `${found.length} charge(s)${words.length ? ' match' : ''}. Click one to choose it.`
+          : catalog.length ? 'No charge matches what you typed.' : 'The tariff has no charge of this kind.';
+      };
+      q.addEventListener('input', fill); svc.addEventListener('change', sync);
+      fill();
       el.querySelector('[data-save]').onclick = async (e) => {
-        const btn = e.currentTarget; busy(btn, true);
+        const btn = e.currentTarget, c = chosen(), r = Number(rate.value);
+        if (!c) { toast('Choose the charge', 'warning'); q.focus(); return; }
+        if (rate.value.trim() === '' || !Number.isFinite(r) || r < 0) { toast('Enter the rate (0 or more)', 'warning'); rate.focus(); return; }
+        busy(btn, true);
         try {
-          await api.post(`/ipd/admissions/${a.id}/charges`, { service_id: +el.querySelector('[data-svc]').value, rate: +el.querySelector('[data-rate]').value, unit: el.querySelector('[data-unit]').value,started_at:el.querySelector('[data-charge-start]').value || undefined,request_key:requestKey });
-          close(); toast('Charge added to the IP bill', 'success'); after();
+          await api.post(`/ipd/admissions/${a.id}/charges`, { service_id: c.id, rate: r, unit: unit.value, started_at: el.querySelector('[data-charge-start]').value || undefined, request_key: requestKey });
+          close(); toast(unit.value === 'once' ? 'Charge added to the IP bill' : 'Charge started on the IP bill', 'success'); after();
         } catch (err) { apiError(err); busy(btn, false); }
       };
     },

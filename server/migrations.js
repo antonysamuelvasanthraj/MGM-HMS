@@ -17,6 +17,35 @@ export function preMigrate(db) {
       && !tableExists(db, 'stock_transfers_legacy')) {
     db.exec('ALTER TABLE stock_transfers RENAME TO stock_transfers_legacy');
   }
+  rebuildReceptionForms(db);
+}
+
+/**
+ * Reception forms of a stay. The first table allowed three form types by a CHECK; the list of forms now lives in the
+ * code (routes/ipd.js), so the table is rebuilt once without it. Every saved form is carried over unchanged, inside
+ * one transaction; if anything goes wrong the table is left exactly as it was and the server still starts.
+ */
+function rebuildReceptionForms(db) {
+  const stored = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='admission_forms'").get()?.sql || '';
+  if (!/CHECK\s*\(\s*form_type/i.test(stored)) return;
+  const count = (table) => db.prepare(`SELECT COUNT(*) n FROM ${table}`).get().n;
+  try {
+    db.exec('BEGIN IMMEDIATE');
+    db.exec('DROP TABLE IF EXISTS admission_forms_rebuild');
+    db.exec(`CREATE TABLE admission_forms_rebuild (
+      id INTEGER PRIMARY KEY, admission_id INTEGER NOT NULL REFERENCES admissions(id),
+      form_type TEXT NOT NULL,
+      details_json TEXT NOT NULL, created_by INTEGER REFERENCES users(id), created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')))`);
+    db.exec(`INSERT INTO admission_forms_rebuild (id, admission_id, form_type, details_json, created_by, created_at)
+      SELECT id, admission_id, form_type, details_json, created_by, created_at FROM admission_forms`);
+    if (count('admission_forms_rebuild') !== count('admission_forms')) throw new Error('the copy does not hold every saved form');
+    db.exec('DROP TABLE admission_forms');
+    db.exec('ALTER TABLE admission_forms_rebuild RENAME TO admission_forms');
+    db.exec('COMMIT');
+  } catch (e) {
+    try { db.exec('ROLLBACK'); } catch { /* no transaction was open */ }
+    console.error('[migrate] the reception forms table was left as it was:', e.message);
+  }
 }
 
 export function migrate(db) {

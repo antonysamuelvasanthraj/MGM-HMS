@@ -1283,10 +1283,11 @@ CREATE TABLE IF NOT EXISTS shift_handovers (
  notes TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'submitted',
  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')), accepted_at TEXT
 );
+-- Reception forms of a stay (admission form, estimate, consent, feedback). The form types are checked in routes/ipd.js.
 CREATE TABLE IF NOT EXISTS admission_forms (
  id INTEGER PRIMARY KEY, admission_id INTEGER NOT NULL REFERENCES admissions(id),
- form_type TEXT NOT NULL CHECK(form_type IN ('estimate','consent','feedback')),
- details_json TEXT NOT NULL, created_by INTEGER REFERENCES users(id), created_at TEXT NOT NULL DEFAULT (datetime('now'))
+ form_type TEXT NOT NULL,
+ details_json TEXT NOT NULL, created_by INTEGER REFERENCES users(id), created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
 );
 
 CREATE TABLE IF NOT EXISTS scheme_patient_permissions (id INTEGER PRIMARY KEY,bill_id INTEGER NOT NULL REFERENCES bills(id),item_id INTEGER NOT NULL REFERENCES bill_items(id),claim_id INTEGER NOT NULL REFERENCES insurance_claims(id),request_key TEXT UNIQUE NOT NULL,patient_amount REAL NOT NULL,previous_amount REAL NOT NULL,reason TEXT NOT NULL,authorization_ref TEXT NOT NULL,requested_by INTEGER REFERENCES users(id),requested_at TEXT NOT NULL,review_status TEXT NOT NULL DEFAULT 'pending',reviewed_by INTEGER REFERENCES users(id),reviewed_at TEXT,review_note TEXT);

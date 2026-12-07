@@ -420,7 +420,8 @@ export function drawer({ title, subtitle, body, footer, width = 'max-w-xl', onMo
     </aside>`;
   root.classList.remove('hidden');
   const close = () => { root.classList.add('hidden'); root.innerHTML = ''; document.removeEventListener('keydown', onKey); };
-  const onKey = (e) => { if (e.key === 'Escape') close(); };
+  // Escape closes what is on top: while a window is open over this panel, the key belongs to that window
+  const onKey = (e) => { if (e.key === 'Escape' && $('#modal-root').classList.contains('hidden')) close(); };
   document.addEventListener('keydown', onKey);
   $$('[data-close]', root).forEach((b) => (b.onclick = close));
   onMount?.(root, close);

@@ -6,7 +6,7 @@
  * This is a screen, not a paper: the printed stay bill is built in bill-print.js like every other money paper.
  */
 import {
-  api, apiError, can, navigate, esc, bind, toast, modal, pill, money,
+  api, apiError, can, state, navigate, esc, bind, toast, modal, pill, money,
   fmtDate, fmtDateTime, fmtTime, todayISO, modeLabel, receiptKind,
 } from './views/_kit.js';
 import { collectBill } from './collect.js';
@@ -28,6 +28,8 @@ const stayDay = (a) => Math.max(1, Math.ceil(((a.discharged_at ? new Date(a.disc
 const perDay = (rate) => `${money(rate, rate % 1 ? 2 : 0)} / day`;
 const qtyText = (q) => (Number.isInteger(Number(q)) ? String(q) : String(r2(q)));
 const later = (stamp) => !!stamp && new Date(String(stamp).replace(' ', 'T')) > new Date();
+/** Has the hospital any service billed by the day or by the hour (beds apart)? Only then is "Daily / hourly charge" offered. */
+export const hasRepeatingServices = () => (state.meta?.services || []).some((s) => s.active !== 0 && ['day', 'hour'].includes(s.billing_unit) && s.category !== 'bed');
 /** Stop reasons written by the bed move ("Moved to ot ward") in the words the screen uses. */
 const reasonText = (t) => String(t || '').replace(/^Moved to (\w+) ward$/, (m, k) => (WARD_KIND[k] ? `Moved to ${WARD_KIND[k].replace(/^[A-Z][a-z]/, (c) => c.toLowerCase())}` : m));
 
@@ -112,13 +114,13 @@ function otTable(s) {
 function chargesTable(s) {
   if (!s.charges.length) return '';
   const rate = (c) => (c.unit === 'day' ? perDay(c.rate) : c.unit === 'hour' ? `${money(c.rate)} / hour` : money(c.rate, 2));
-  const state = (c) => (c.unit === 'once' ? '<span class="pill-neutral">One time</span>' : c.status === 'active' ? (later(c.started_at) ? '<span class="pill-neutral">Not started yet</span>' : pill('active', 'Running'))
+  const stateOf = (c) => (c.unit === 'once' ? '<span class="pill-neutral">One time</span>' : c.status === 'active' ? (later(c.started_at) ? '<span class="pill-neutral">Not started yet</span>' : pill('active', 'Running'))
     : c.status === 'ended' ? pill('closed', 'Ended') : pill('cancelled', 'Stopped'));
   const rows = s.charges.map((c) => `<tr><td><div>${esc(c.description)}</div>${c.stop_reason ? `<div class="text-body-sm text-on-surface-variant">${esc(reasonText(c.stop_reason))}${c.stopped_by_name ? ` — ${esc(c.stopped_by_name)}` : ''}</div>` : ''}</td>
       <td class="num whitespace-nowrap">${rate(c)}</td><td class="text-body-sm whitespace-nowrap">${fmtDateTime(c.started_at)}</td>
       <td class="text-body-sm whitespace-nowrap">${c.unit === 'once' ? '—' : c.ended_at ? fmtDateTime(c.ended_at) : `<span class="text-on-surface-variant">${later(c.started_at) ? '—' : 'still running'}</span>`}</td>
       <td class="num">${c.unit === 'hour' ? `${qtyText(c.qty_billed)} h` : c.unit === 'once' ? 'once' : `${c.days_billed} d`}</td>
-      <td class="num font-semibold">${money(c.amount, 2)}</td><td class="whitespace-nowrap">${state(c)}</td><td class="text-body-sm whitespace-nowrap">${esc(c.added_by_name || '—')}</td></tr>`).join('');
+      <td class="num font-semibold">${money(c.amount, 2)}</td><td class="whitespace-nowrap">${stateOf(c)}</td><td class="text-body-sm whitespace-nowrap">${esc(c.added_by_name || '—')}</td></tr>`).join('');
   return section('Daily and added charges', 'Doctor visits, nursing, monitor, oxygen and other charges put on this stay.',
     `<table class="tbl"><thead><tr><th>Charge</th><th class="num">Rate</th><th>From</th><th>Until</th><th class="num">Billed</th><th class="num">Amount</th><th>State</th><th>Added by</th></tr></thead><tbody>${rows}</tbody></table>`,
     `${s.charges.length}`);
@@ -200,14 +202,17 @@ function receiptsTable(s) {
 /* ------------------------------------------------------------------ the card */
 
 /** Buttons for the stay: what this login may do with it. */
-function actions(s, { inWindow = false } = {}) {
+function actions(s, { inWindow = false, billingPage = false } = {}) {
   const a = s.admission, ip = s.bills.find((b) => b.id === s.ip_bill_id), out = [];
   if (ip && can('payment.collect') && !SCHEMES.includes(a.financial_category)) {
     const due = ip.patient_due;
     if (s.running) out.push(`<button class="btn-primary btn-sm" data-sa-collect="${ip.id}" title="Advance (deposit) or payment on the in-patient bill">${PAYER[a.financial_category] ? 'Collect deposit / co-pay' : due > 0.005 ? `Collect advance / payment (${money(due)})` : 'Take advance'}</button>`);
     else if (due > 0.005) out.push(`<button class="btn-primary btn-sm" data-sa-collect="${ip.id}">Collect ${money(due, 2)}</button>`);
   }
-  if (s.running && !inWindow && (can('billing.create') || can('ipd.manage'))) out.push('<button class="btn-secondary btn-sm" data-sa-add title="Add a daily, hourly or one-time charge to this stay"><span class="material-symbols-outlined text-[15px]">add</span>Add charge</button>');
+  // the desk adds charges on the billing page (money can be taken with them) and starts a repeating charge apart;
+  // a ward login, which takes no money, adds either kind from one small window
+  if (s.running && !inWindow && (can('billing.create') || can('ipd.manage'))) out.push(`<button class="btn-secondary btn-sm" data-sa-add title="${billingPage ? 'Opens the billing page: add the charges, take what is paid now and leave the rest due on the running bill' : 'Add a daily, hourly or one-time charge to this stay'}"><span class="material-symbols-outlined text-[15px]">add</span>Add charge</button>${billingPage && hasRepeatingServices()
+    ? '<button class="btn-secondary btn-sm" data-sa-daily title="Start a charge that repeats every day or every hour until it is stopped, such as nursing, monitor or oxygen">Daily / hourly charge</button>' : ''}`);
   if (s.running && !inWindow && can('ipd.manage')) out.push('<button class="btn-secondary btn-sm" data-sa-move title="Move the patient to another ward, room, ICU or the theatre / recovery beds">Change room / bed</button>');
   if (ip) out.push(`<button class="btn-secondary btn-sm" data-sa-print="${ip.id}" title="Print the itemised bill of the stay"><span class="material-symbols-outlined text-[15px]">print</span>Print bill</button>
     <button class="btn-secondary btn-sm" data-sa-bill="${ip.id}">Bill details</button>`);
@@ -226,14 +231,14 @@ const headLine = (s) => { const a = s.admission;
   return [a.ip_no, [a.ward_name, a.bed_no].filter(Boolean).join(' · '), a.consultant_name, `admitted ${fmtDateTime(a.admitted_at)}`,
     a.discharged_at ? `discharged ${fmtDateTime(a.discharged_at)}` : `day ${stayDay(a)}`, PAYER[a.financial_category] ? `${PAYER[a.financial_category]}${a.claim?.claim_no ? ` case ${a.claim.claim_no}` : ''}` : ''].filter(Boolean).map(esc).join(' · '); };
 
-/** The card in the patient record. */
-export function stayAccountCard(s) {
+/** The card in the patient record. `billingPage`: this login adds charges on the billing page (see wireStayAccount). */
+export function stayAccountCard(s, { billingPage = false } = {}) {
   if (!s?.admission) return '';
   return `<section class="card" data-stay-account="${s.admission.id}">
     <header class="flex flex-wrap items-start justify-between gap-3 px-4 py-3 border-b border-outline-variant">
       <div class="min-w-0"><h2 class="panel-title flex flex-wrap items-center gap-2">${s.running ? 'Running in-patient bill' : 'In-patient bill of this stay'} ${pill(s.admission.status, s.running && s.admission.status === 'admitted' ? 'Still admitted' : undefined)}</h2>
         <p class="text-body-sm text-on-surface-variant mt-0.5">${headLine(s)}</p></div>
-      <div class="flex flex-wrap items-center gap-2">${actions(s)}</div>
+      <div class="flex flex-wrap items-center gap-2">${actions(s, { billingPage })}</div>
     </header>
     <div class="p-4">${stayAccountBody(s)}</div></section>`;
 }
@@ -244,15 +249,21 @@ export const stayAccountUnavailable = () => '<section class="card p-4" data-stay
 /**
  * Buttons of the card. Bound once on `root` (the screen, or a window): the card inside may be redrawn any number of times.
  * stay() gives the account now on screen, patient() the patient, after() refreshes whatever is behind.
+ * addCharge(stay), when given, opens the billing page for "Add charge"; without it the small charge window opens.
  */
-export function wireStayAccount(root, { stay, patient, after, close = null }) {
+export function wireStayAccount(root, { stay, patient, after, close = null, addCharge = null }) {
   const leave = () => { close?.(); };
+  const stayRef = (s) => ({ id: s.admission.id, patient_name: patient()?.name || '', ip_no: s.admission.ip_no, admitted_at: s.admission.admitted_at });
   bind(root, 'click', '[data-sa-collect]', (_e, b) => { leave(); return collectBill(+b.dataset.saCollect, after); });
   bind(root, 'click', '[data-sa-print]', async (_e, b) => { const { printBill } = await import('./views/bills.js'); return printBill(+b.dataset.saPrint); });
   bind(root, 'click', '[data-sa-bill]', (_e, b) => { leave(); navigate(`/bill/${b.dataset.saBill}`); });
   bind(root, 'click', '[data-sa-add]', async () => { const s = stay(); if (!s?.admission) return;
+    if (addCharge) return addCharge(s);
     const { addChargeForm } = await import('./views/admissions.js');
-    return addChargeForm({ id: s.admission.id, patient_name: patient()?.name || '', ip_no: s.admission.ip_no, admitted_at: s.admission.admitted_at }, after); });
+    return addChargeForm(stayRef(s), after); });
+  bind(root, 'click', '[data-sa-daily]', async () => { const s = stay(); if (!s?.admission) return;
+    const { addChargeForm } = await import('./views/admissions.js');
+    return addChargeForm(stayRef(s), after, { repeating: true }); });
   bind(root, 'click', '[data-sa-move]', async () => { const s = stay(); if (!s?.admission) return;
     const { transferBed } = await import('./views/admissions.js');
     return transferBed({ id: s.admission.id, patient_name: patient()?.name || '', bed_no: s.admission.bed_no }, after); });
