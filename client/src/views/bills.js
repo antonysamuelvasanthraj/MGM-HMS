@@ -1,8 +1,7 @@
 import {openSchemePatientPayment} from '../scheme-patient-pay.js';
 import {canChangePayer,openPayerChange} from '../payer-change.js';
 import {printLetterhead} from '../ui.js';
-import {pharmacyInvoice,rupeesInWords} from '../pharmacy-invoice.js';
-import {billPaper} from '../patient-print.js';
+import {rupeesInWords} from '../bill-print.js';
 /**
  * Billing & invoice management.
  *
@@ -59,18 +58,34 @@ export async function mount(ctx) {
     if (b.dataset.act === 'open') navigate(`/bill/${id}`);
     if (b.dataset.act === 'collect') openCollect(null, load, { billId: id });
     if (b.dataset.act === 'print') printBill(id);
+    if (b.dataset.act === 'discharge') {   // a running in-patient bill that is paid: finish the stay from here
+      const row = cache.find((x) => x.id === id);
+      const { doDischarge } = await import('./discharge.js');
+      try { await doDischarge({ id: row.running_admission_id, patient_name: row.patient_name, financial_category: row.payer_type, ip_no: row.ip_no, bed_no: row.bed_no }, load); }
+      catch (err) { if (!err?.handled) apiError(err, 'Could not discharge'); }
+    }
   });
   bind(root,'click','[data-new-op]',async()=>{const {openBillingRegistration}=await import('./op-registration.js');await openBillingRegistration(load);});
   bind(root, 'click', '[data-new]', () => newBill(load, ctx.query.new === 'op'));
   bind(root,'click','[data-change-payer]',()=>modal({title:'Change payer / billing category',size:'xl',body:'<div style="min-height:380px"><label class="field-label">Patient</label><div data-payer-patient></div><div data-payer-visits class="mt-3"></div></div>',footer:'<button class="btn-secondary" data-close>Close</button>',onMount(dialog,close){patientPicker(dialog.querySelector('[data-payer-patient]'),async patient=>{try{const visits=await api.get('/encounters?patient_id='+patient.id);const host=dialog.querySelector('[data-payer-visits]');host.innerHTML=visits.length?visits.map(v=>`<button class="btn-secondary block mt-2" data-payer-visit="${v.id}">${esc(v.encounter_no)} · ${esc(v.kind||'')} · ${esc(v.stage||'')}</button>`).join(''):'No visits found for this patient.';host.querySelectorAll('[data-payer-visit]').forEach(button=>button.onclick=()=>{close();openPayerChange(+button.dataset.payerVisit,load);});}catch(error){apiError(error);}});}}));
   bind(root,'click','[data-op-procedure]',()=>newBill(load,true));
   bind(root,'click','[data-new-ip]',async()=>{const {admitPatient}=await import('./admissions.js');await admitPatient(load);});
-  bind(root,'click','[data-bill-view]',(_event,button)=>{
-    const view=button.dataset.billView;overview=view==='pharmacy';
+  // The list in view (today / running in-patient bills / pharmacy / all) is shown on its button and kept in the address,
+  // so coming Back from Bill details — or a refresh — returns to the same list instead of dropping to today's bills.
+  const markView=(view)=>root.querySelectorAll('[data-bill-view]').forEach((b)=>{const on=b.dataset.billView===view;b.classList.toggle('btn-primary',on);b.classList.toggle('btn-secondary',!on);b.setAttribute('aria-pressed',on?'true':'false');});
+  const setView=(view)=>{
+    overview=view==='pharmacy';
     f={date:view==='today'?todayISO():'',type:view==='ip'?'IP':view==='pharmacy'?'PHARM':'all',status:'all',q:'',active_ip:view==='ip'?'1':''};
     for(const field of root.querySelectorAll('[data-f]'))field.value=f[field.dataset.f] || (['type','status'].includes(field.dataset.f)?'all':'');
-    load();
-  });
+    markView(view);
+    root.classList.toggle('bills-ip',view==='ip');   // running in-patient bills: fewer columns, so the status and Collect / Discharge are on screen
+    const url=new URL(location.href);if(view==='today')url.searchParams.delete('view');else url.searchParams.set('view',view);
+    history.replaceState(history.state,'',url.pathname+url.search);
+  };
+  root.querySelector('[data-bill-view]')?.parentElement.insertAdjacentHTML('beforebegin','<style>.bills-ip table:has([data-rows]) th:nth-child(3),.bills-ip [data-rows] td:nth-child(3),.bills-ip table:has([data-rows]) th:nth-child(6),.bills-ip [data-rows] td:nth-child(6),.bills-ip table:has([data-rows]) th:nth-child(9),.bills-ip [data-rows] td:nth-child(9),.bills-ip table:has([data-rows]) th:nth-child(11),.bills-ip [data-rows] td:nth-child(11),.bills-ip [data-remind]{display:none}.bills-ip table:has([data-rows]) th,.bills-ip .tbl [data-rows] td{padding-left:8px;padding-right:8px}.bills-ip [data-rows] td:first-child{max-width:130px}.bills-ip [data-rows] td:last-child{white-space:normal;min-width:250px}.bills-ip [data-rows] td:last-child>*{margin:2px 0}</style>');
+  bind(root,'click','[data-bill-view]',(_event,button)=>{setView(button.dataset.billView);load();});
+  if(['ip','pharmacy','all'].includes(ctx.query.view)&&ctx.query.type!=='PHARM'&&!ctx.query.due)setView(ctx.query.view);
+  else if(!ctx.query.due&&!ctx.query.type)markView('today');
   if ((ctx.query.new === 'op' || ctx.query.new === 'proc') && (can('billing.create') || can('op.collect'))) newBill(load, true);
   if (ctx.query.new === 'ip' && can('ipd.admit')) import('./admissions.js').then((m) => m.admitPatient(load));
   bind(root, 'click', '[data-export]', () => downloadCSV(`bills-${f.date || 'all'}.csv`, cache.map((b) => ({
@@ -124,7 +139,7 @@ function rowHTML(b) {
   return `
     <td>${esc(b.doctor_name || '—')}</td>
     <td><div class="font-label-lg text-label-lg">${esc(b.patient_name)}</div>
-      <div class="font-data-mono text-label-sm text-on-surface-variant">${esc(b.uhid)}${b.token_no ? ` · Tok ${b.token_no}` : ''}</div></td>
+      <div class="font-data-mono text-label-sm text-on-surface-variant">${esc(b.uhid)}${b.token_no ? ` · Tok ${b.token_no}` : ''}${b.bill_type === 'IP' && b.ip_no ? ` · ${esc(b.ip_no)}` : ''}</div></td>
     <td class="font-data-mono text-body-sm">${esc(b.encounter_no || '—')}</td>
     <td class="font-data-mono text-body-sm">${esc(b.bill_no)}</td>
     <td>${fmtDate(b.bill_date)}</td>
@@ -132,13 +147,14 @@ function rowHTML(b) {
     <td class="num font-semibold">${money(b.total, 2)}</td>
     <td class="num ${due > 0.005 ? 'text-danger font-semibold' : 'text-on-surface-variant'}">${due > 0.005 ? money(due, 2) : '—'}</td>
     <td class="text-body-sm capitalize">${esc(String(b.categories || '').replaceAll(',', ', '))}</td>
-    <td>${billStatus(b)}</td>
+    <td>${billStatus(b)}${b.running_stay ? `<div class="mt-1"><span class="pill-info" title="The patient is still in the bed — the bill keeps running until discharge">Still admitted${b.bed_no ? ` · ${esc(b.bed_no)}` : ''}</span></div>` : ''}</td>
     <td><span class="pill-neutral">${b.bill_type === 'IP' ? 'Inpatient' : b.bill_type === 'PHARM' ? 'Pharmacy' : b.bill_type === 'OP' ? 'Outpatient' : esc(b.bill_type)}</span>${b.payer_type !== 'self' ? ` <span class="pill-info">${esc(b.payer_type)}</span>` : ''}</td>
     <td class="text-right whitespace-nowrap">
       ${!b.view_only && (b.patient_due ?? b.balance) > 0 && b.status !== 'cancelled' && can('payment.collect') ? `<button class="btn-primary btn-xs" data-act="collect">${b.payer_pending > 0 ? 'Patient share' : 'Collect'}</button>` : ''}
       ${b.payer_pending > 0 ? '<span class="pill-neutral">Payer pending</span>' : ''}
       ${!b.view_only && b.balance > 0 && !b.payer_pending && b.status !== 'cancelled' && (can('payment.collect') || can('finance.view') || can('admin.view')) ? `<button class="btn-ghost btn-xs" data-remind="${b.id}" title="Send a due reminder">Remind</button>` : ''}
       ${b.view_only?'<span class="pill-neutral">View only · collect at pharmacy</span>':'<a class="btn-secondary btn-xs" href="/bill/${b.id}">Bill details</a>'}
+      ${!b.view_only && b.running_stay && b.running_admission_id && !((b.patient_due ?? b.balance) > 0.5) && can('ipd.discharge') ? '<button class="btn-primary btn-xs" data-act="discharge" title="The bill is paid — complete the discharge and release the bed">Discharge</button>' : ''}
       ${b.view_only?'':'<button class="btn-ghost btn-xs" data-act="print" title="Print"><span class="material-symbols-outlined text-[15px]">print</span></button>'}
     </td>`;
 }
@@ -180,7 +196,9 @@ export async function openBill(id, after) {
             <td class="num text-warning">− ${money(b.discount, 2)}</td></tr>` : ''}
           ${b.tax ? `<tr><td colspan="5" class="text-right text-on-surface-variant py-1.5">Tax</td><td class="num">${money(b.tax, 2)}</td></tr>` : ''}
           <tr><td colspan="5" class="text-right font-title-md py-1.5">Total</td><td class="num font-headline-md">${money(b.total, 2)}</td></tr>
-          <tr><td colspan="5" class="text-right text-success py-1.5">Received</td><td class="num text-success">${money(b.paid, 2)}</td></tr>
+          ${b.advance_paid > 0.005 ? `<tr><td colspan="5" class="text-right text-success py-1.5">Advance received</td><td class="num text-success">${money(b.advance_paid, 2)}</td></tr>` : ''}
+          <tr><td colspan="5" class="text-right text-success py-1.5">${b.advance_paid > 0.005 ? 'Paid (other than advance)' : 'Received'}</td><td class="num text-success">${money(b.advance_paid > 0.005 || b.refunded > 0.005 ? b.payments_paid : b.paid, 2)}</td></tr>
+          ${b.refunded > 0.005 ? `<tr><td colspan="5" class="text-right text-danger py-1.5">Refunded to patient</td><td class="num text-danger">− ${money(b.refunded, 2)}</td></tr>` : ''}
           <tr><td colspan="5" class="text-right font-title-md py-1.5">Balance</td>
             <td class="num font-headline-md ${b.balance > 0 ? 'text-danger' : 'text-success'}">${money(b.balance, 2)}</td></tr>
         </tfoot></table></div></details>
@@ -189,8 +207,8 @@ export async function openBill(id, after) {
         <tbody>${b.payments.map((p) => `<tr>
           <td><div class="font-data-mono text-body-sm">${esc(p.receipt_no)}</div>
             <div class="text-label-sm text-on-surface-variant">${fmtDateTime(p.created_at)} · ${esc(p.received_by_name || '')}</div></td>
-          <td>${esc(modeLabel(p.mode))}</td>
-          <td class="num ${p.amount < 0 ? 'text-danger' : 'text-success'} font-semibold">${money(p.amount, 2)}</td>
+          <td>${p.kind === 'advance' ? '<span class="pill-info">Advance</span>' : p.kind === 'refund' ? '<span class="pill-warning">Refund</span>' : '<span class="pill-neutral">Payment</span>'} ${esc(modeLabel(p.mode))}${p.cancelled ? ' · <span class="text-danger font-semibold">Cancelled</span>' : ''}</td>
+          <td class="num ${p.cancelled ? 'line-through text-on-surface-variant' : p.amount < 0 ? 'text-danger' : 'text-success'} font-semibold">${money(p.amount, 2)}</td>
           <td class="text-right"><button class="btn-ghost btn-xs" data-rec="${p.id}">Print</button>
             ${can('payment.cancel') && !p.cancelled && p.amount > 0 ? `<button class="btn-ghost btn-xs" data-cancel-pay="${p.id}">Cancel</button>` : ''}</td>
         </tr>`).join('')}</tbody></table>` }) : ''}
@@ -1132,21 +1150,16 @@ export async function newBill(after, opd = false, {patientId=null,encounterId=nu
   });
 }
 
-export async function printBill(id, documentType = null) {
+/**
+ * Print a bill. Every bill — reception, pharmacy or in-patient — prints on the same sheet (bill-print.js):
+ * every line item, the totals with advance / paid / refunded apart, and every receipt one by one.
+ * An in-patient bill prints the whole stay (the emergency bill it came in on included).
+ */
+export async function printBill(id) {
   const b = await api.get(`/bills/${id}`);
-  if(!documentType && b.admission?.id){
-    return modal({title:'Print IP billing documents',body:'<p>All documents remain linked to the same admission. Reimbursement prints document money already received; they do not collect money again.</p>',footer:'<button class="btn-secondary" data-close>Cancel</button><button class="btn-secondary" data-document="reimbursement">Patient payment statement</button><button class="btn-primary" data-document="complete">Complete bill / stay</button>',onMount(root,close){root.querySelectorAll('[data-document]').forEach(button=>button.onclick=()=>{close();printBill(id,button.dataset.document);});}});
+  const { billDoc, stayDoc, showDoc } = await import('../bill-print.js');
+  if (b.bill_type === 'IP' && b.admission?.id) {
+    try { return showDoc(stayDoc(await api.get(`/ipd/admissions/${b.admission.id}/print-pack`))); } catch { /* no ward access: the bill itself carries every line */ }
   }
-  if(documentType==='reimbursement'){
-    const receipts=(b.payments||[]).filter(p=>!p.cancelled);
-    const net=receipts.reduce((sum,p)=>sum+Number(p.amount||0),0);
-    if(net<=0){toast('No net patient payment is available for reimbursement documentation','warning');return;}
-    return printDocument(`Patient payment statement — ${b.bill_no}`,`<h2>Patient payment statement</h2><p>${esc(b.patient_name)} · ${esc(b.uhid)} · ${esc(b.bill_no)}</p><p>Evidence of payments recorded against this bill. Subject to the reimbursing payer’s eligibility rules.</p><table><thead><tr><th>Receipt</th><th>Date</th><th>Mode</th><th>Amount</th></tr></thead><tbody>${receipts.map(p=>`<tr><td>${esc(p.receipt_no||'')}</td><td>${esc(fmtDateTime(p.created_at))}</td><td>${esc(p.mode||'')}</td><td>${money(p.amount,2)}</td></tr>`).join('')}</tbody></table><p>Net paid after refunds: <b>${money(net,2)}</b></p><p>This statement does not create a new charge or receipt.</p>`,{paper:'A4'});
-  }
-  const s = state.meta.settings;
-  // every inpatient bill prints as the itemised stay bill (grouped by department), the same as at discharge
-  if(b.admission?.id&&b.bill_type!=='PHARM'){const {printStay}=await import('../patient-print.js');return printStay(b.admission.id,false);}
-  if(b.bill_type==='PHARM')return printDocument(`${b.bill_no} — ${b.patient_name}`,pharmacyInvoice(b),{paper:billPaper(b.items.length)});
-  // reception bills: laid out like the discharge bill; small ones on half an A4 sheet, bigger ones on a full page
-  {const {billSheet}=await import('../patient-print.js');return printDocument(`${b.bill_no} — ${b.patient_name}`,billSheet(b),{paper:billPaper(b.items.length)});}
+  return showDoc(billDoc(b));
 }

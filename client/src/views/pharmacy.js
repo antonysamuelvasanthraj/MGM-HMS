@@ -488,17 +488,9 @@ const seesIpBills = () => can('admin.view') || can('finance.view') || can('insur
   || (!['pharmacy', 'pharmacy_all', 'store', 'pharmacy_admin'].includes(state.user?.role) && can('op.collect'));
 
 /** The paper that goes to the ward with medicines issued to an in-patient. Not a receipt: the amount is on the IP bill. */
-function printIssueSlip(s) {
-  printDocument(`Medicine issue slip — ${s.name}`, `
-    <div style="display:flex;justify-content:space-between;align-items:flex-end;border-bottom:2px solid #881D2C;padding-bottom:6px">
-      <div style="font-size:16px;font-weight:700">Pharmacy — medicines issued to in-patient</div><div>${esc(s.at)}</div></div>
-    <p style="margin:10px 0"><b>${esc(s.name)}</b> · ${esc(s.uhid || '')} · ${esc(s.ip_no || '')} · added to in-patient bill <b>${esc(s.bill_no)}</b></p>
-    <table class="tbl"><thead><tr><th>#</th><th>Medicine</th><th>Batch</th><th>Expiry</th><th style="text-align:right">Qty</th><th style="text-align:right">Rate</th><th style="text-align:right">Amount</th></tr></thead>
-      <tbody>${s.lines.map((l, n) => `<tr><td>${n + 1}</td><td>${esc(l.description)}</td><td>${esc(l.batch_no || '—')}</td><td>${esc(String(l.expiry || '').slice(0, 7))}</td>
-        <td style="text-align:right">${l.qty}</td><td style="text-align:right">${money(l.rate, 2)}</td><td style="text-align:right">${money(l.amount, 2)}</td></tr>`).join('')}</tbody></table>
-    <p style="text-align:right;margin-top:8px"><b>Total added to the in-patient bill: ${money(s.total, 2)}</b></p>
-    <p style="margin-top:8px">This is not a receipt. No money is taken at the pharmacy for this issue; the amount is on the in-patient bill and is settled at the billing desk.</p>
-    <div style="display:flex;justify-content:space-between;margin-top:40px"><span>Issued by: ${esc(s.by)}</span><span>Received by (ward nurse): ______________________</span></div>`);
+async function printIssueSlip(s) {
+  const { issueSlipDoc, showDoc } = await import('../bill-print.js');   // the same sheet as every bill
+  showDoc(issueSlipDoc(s));
 }
 
 /** A small figure chip — the pharmacy counter needs the numbers, not big cards. */

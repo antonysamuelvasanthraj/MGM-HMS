@@ -7,7 +7,7 @@ import {
 import { requireAuth, requirePerm, can } from '../auth.js';
 import {
   takePayment, settleBill, cancelPayment, cancelSettlement, receiveSettlement, refund,
-  billSettlements, collectionReceipt, CATEGORIES, PAYERS, MODE_LABEL,
+  billSettlements, collectionReceipt, CATEGORIES, PAYERS, MODE_LABEL, tagPayments,
 } from '../payments.js';
 
 import { accrueAdmission, ipBill } from '../ipd-charges.js';
@@ -91,8 +91,9 @@ billing.post('/bills/:id/settle', requirePerm('payment.collect'), h((req) => {
   accrueFor(+req.params.id);
   const before = get('SELECT * FROM bills WHERE id=?', +req.params.id);
   counterFor(req, before);
+  // purpose: the desk may say "this is the admission advance" or "this is the final payment at discharge"
   const r = settleBill(req, { bill_id: +req.params.id, lines: b.lines, category: b.category, notes: b.notes,
-    request_key: b.request_key, allow_advance: before?.bill_type === 'IP' });
+    request_key: b.request_key, allow_advance: before?.bill_type === 'IP', purpose: ['advance', 'settlement'].includes(b.purpose) ? b.purpose : null });
   const view = billView(r.bill.id);
   emit(req, {
     topics: [...TOPICS, 'display', `patient:${view.patient_id}`, view.encounter_id ? `encounter:${view.encounter_id}` : 'billing'],
@@ -163,8 +164,12 @@ function billView(id) {
                       LEFT JOIN users u ON u.id=pm.received_by
                      WHERE pm.bill_id=? ORDER BY pm.id`, id);
   b.settlements = billSettlements(id);
+  // every receipt says what it was: an advance (in-patient deposit), a payment or a refund — the same word on every screen and print
+  const paidAs = tagPayments(b.payments, b);
+  b.advance_paid = paidAs.advance; b.payments_paid = paidAs.payment; b.refunded = paidAs.refund;
   if(b.bill_type==='IP'){
-    b.admission=get('SELECT id,ip_no,status FROM admissions WHERE encounter_id=?',b.encounter_id);
+    b.admission=get(`SELECT a.id,a.ip_no,a.status,a.admitted_at,a.discharged_at,bd.bed_no,w.name ward_name FROM admissions a
+      LEFT JOIN beds bd ON bd.id=a.bed_id LEFT JOIN wards w ON w.id=bd.ward_id WHERE a.encounter_id=? ORDER BY a.id DESC LIMIT 1`,b.encounter_id);
     const assignment=b.admission?activeAssignment({admissionId:b.admission.id}):null;
     if(assignment)b.package_usage=packageUsage(assignment);
   }
@@ -231,7 +236,10 @@ billing.get('/bills', requirePerm('billing.view'), h((req) => {
             e.token_no, e.encounter_no, d.name doctor_name, c.name counter_name,
             (SELECT group_concat(DISTINCT i.category) FROM bill_items i WHERE i.bill_id=b.id) categories,
             (SELECT coalesce(sum(i.discount),0) FROM bill_items i WHERE i.bill_id=b.id AND i.waiver_of IS NULL) line_discount,
-            (b.bill_type='IP' AND EXISTS(SELECT 1 FROM admissions a WHERE a.encounter_id=b.encounter_id AND a.status<>'discharged')) running_stay
+            (b.bill_type='IP' AND EXISTS(SELECT 1 FROM admissions a WHERE a.encounter_id=b.encounter_id AND a.status<>'discharged')) running_stay,
+            CASE WHEN b.bill_type='IP' THEN (SELECT a.id FROM admissions a WHERE a.encounter_id=b.encounter_id AND a.status<>'discharged' ORDER BY a.id DESC LIMIT 1) END running_admission_id,
+            CASE WHEN b.bill_type='IP' THEN (SELECT a.ip_no FROM admissions a WHERE a.encounter_id=b.encounter_id ORDER BY a.id DESC LIMIT 1) END ip_no,
+            CASE WHEN b.bill_type='IP' THEN (SELECT bd.bed_no FROM admissions a JOIN beds bd ON bd.id=a.bed_id WHERE a.encounter_id=b.encounter_id AND a.status<>'discharged' ORDER BY a.id DESC LIMIT 1) END bed_no
        FROM bills b JOIN patients p ON p.id=b.patient_id
        LEFT JOIN encounters e ON e.id=b.encounter_id
        LEFT JOIN users d ON d.id=coalesce(b.doctor_id,e.doctor_id)
@@ -688,6 +696,9 @@ function receiptView(id) {
       WHERE pm.id=?`, id);
   if (!p) fail(404, 'receipt_not_found');
   p.items = p.bill_id ? all('SELECT * FROM bill_items WHERE bill_id=?', p.bill_id) : [];
+  // a receipt prints as the bill it belongs to — every line, every other receipt, advances apart — with this receipt marked
+  p.bill_view = p.bill_id ? billView(p.bill_id) : null;
+  p.kind = p.bill_view?.payments.find((x) => x.id === p.id)?.kind || (p.amount < 0 ? 'refund' : 'payment');
   // what else settled the bill: package / free adjustments and payer amounts, and money taken before this receipt
   p.adjustments = p.bill_id ? all("SELECT mode, amount, payer_name, reason FROM bill_settlements WHERE bill_id=? AND status<>'cancelled' AND mode NOT IN ('due','credit')", p.bill_id) : [];
   p.paid_before = p.bill_id ? get('SELECT coalesce(sum(amount),0) v FROM payments WHERE bill_id=? AND cancelled=0 AND id<?', p.bill_id, p.id).v : 0;

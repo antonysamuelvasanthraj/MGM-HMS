@@ -35,6 +35,8 @@ export function migrateUpgrade(db) {
   // every registered setting has a stored value, so the settings screen shows what is really in force
   for (const st of SETTINGS) if (!st.mode) defaultSetting(db, st.key, st.def ?? '');
   // a line discount keeps its own reason and who gave it (the overall bill discount already has bills.discount_reason)
+  // in-patient money: an advance (deposit while the stay runs) is told apart from the payment that settles the bill
+  add('payments', 'purpose', 'TEXT');                   // 'advance' | 'settlement' | NULL (judged by when it was taken)
   add('bill_items', 'discount_reason', 'TEXT');
   add('bill_items', 'discount_by', 'INTEGER REFERENCES users(id)');        // lab / radiology may record a paper request themselves
   defaultSetting(db, 'duplicate_order_guard', '1');     // warn before a second open order for the same test

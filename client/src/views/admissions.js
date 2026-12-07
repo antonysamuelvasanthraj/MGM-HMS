@@ -593,6 +593,6 @@ function admittedWindow(a, patient, bedText, after) {
     footer: `<button class="btn-secondary" data-close>Close</button><button class="${collect ? 'btn-secondary' : 'btn-primary'}" data-adm-forms>Admission forms</button>${collect ? '<button class="btn-primary" data-adm-advance>Collect advance</button>' : ''}`,
     onMount(root, close) {
       root.querySelector('[data-adm-forms]').onclick = () => { close(); openAdmissionForms(a.id); };
-      root.querySelector('[data-adm-advance]')?.addEventListener('click', () => { close(); collectBill(a.ip_bill_id, after); });
+      root.querySelector('[data-adm-advance]')?.addEventListener('click', () => { close(); collectBill(a.ip_bill_id, after, { purpose: 'advance' }); });
     } });
 }

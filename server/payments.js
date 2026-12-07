@@ -47,8 +47,53 @@ export function releaseOrders(billId) {
   }
 }
 
+/**
+ * In-patient money is one of two things: an ADVANCE (a deposit or on-account payment while the stay runs)
+ * or the PAYMENT that settles the bill. The desk can say which (hint); otherwise the amount decides:
+ * more than the charges so far is a deposit, exactly the charges so far clears the bill, and a part
+ * payment is left unmarked — it counts as an advance unless it was taken on the day of discharge.
+ */
+export function stayPurpose(bill, amount, hint = null) {
+  if (bill?.bill_type !== 'IP' || !(amount > 0)) return null;
+  const adm = get('SELECT status FROM admissions WHERE encounter_id=? ORDER BY id DESC LIMIT 1', bill.encounter_id);
+  if (!adm || adm.status === 'discharged') return null;        // a due paid after discharge is an ordinary receipt
+  if (hint === 'advance' || hint === 'settlement') return hint;
+  const due = money(bill.balance);
+  if (amount > due + 0.005) return 'advance';
+  if (amount >= due - 0.005) return 'settlement';
+  return null;
+}
+
+/** What a receipt is called on every bill, receipt and statement: 'advance' | 'payment' | 'refund'. */
+export function paymentKind(p, bill, admission) {
+  if (Number(p.amount) < 0) return 'refund';
+  if (bill?.bill_type !== 'IP') return 'payment';
+  if (p.purpose === 'advance') return 'advance';
+  if (p.purpose === 'settlement') return 'payment';
+  if (!admission) return 'payment';
+  if (admission.status !== 'discharged') return 'advance';
+  return String(p.pay_date || p.created_at || '').slice(0, 10) < String(admission.discharged_at || '').slice(0, 10) ? 'advance' : 'payment';
+}
+
+/** Tag every receipt of a bill with its kind, and add up advances, payments and refunds (cancelled receipts count for nothing). */
+export function tagPayments(payments, bill) {
+  const admission = bill?.bill_type === 'IP' && bill.encounter_id
+    ? get('SELECT id, status, discharged_at FROM admissions WHERE encounter_id=? ORDER BY id DESC LIMIT 1', bill.encounter_id) : null;
+  const sums = { advance: 0, payment: 0, refund: 0 };
+  // receipts taken before advances were marked, on a stay still running: the receipt that cleared the bill to the rupee
+  // was the payment of the bill (the same rule stayPurpose applies to new money); every other one was a deposit
+  const live = (payments || []).filter((p) => !p.cancelled);
+  const last = live[live.length - 1];
+  const cleared = admission && admission.status !== 'discharged' && last && !last.purpose && Number(last.amount) > 0 && Math.abs(Number(bill.balance) || 0) <= 1 ? last : null;
+  for (const p of payments || []) {
+    p.kind = p === cleared ? 'payment' : paymentKind(p, bill, admission);
+    if (!p.cancelled) sums[p.kind] = money(sums[p.kind] + Math.abs(Number(p.amount) || 0));
+  }
+  return sums;
+}
+
 /** Money received against a bill. Negative amounts are refunds. */
-export function takePayment(req, { bill_id, amount, mode, reference, remarks, transaction_id, collection_group, allow_advance = false, patient_share_authorized = false }) {
+export function takePayment(req, { bill_id, amount, mode, reference, remarks, transaction_id, collection_group, allow_advance = false, patient_share_authorized = false, purpose }) {
   return tx(() => {
     const bill = get('SELECT * FROM bills WHERE id=?', bill_id);
     if (bill?.bill_type === 'PHARM' && ['reception','cashier','registration','frontoffice','front_office'].includes(req.user?.role))
@@ -76,6 +121,8 @@ export function takePayment(req, { bill_id, amount, mode, reference, remarks, tr
       receipt_no: nextNo('receipt'), bill_id, patient_id: bill.patient_id, encounter_id: bill.encounter_id,
       amount: amt, mode, reference: reference || null, transaction_id: transaction_id || null, collection_group,
       counter_id: counterId, session_id: session?.id || null, received_by: req.user?.id || null, remarks,
+      // a split collection passes one purpose for all its lines; a single receipt is judged on its own amount
+      purpose: purpose === undefined ? stayPurpose(bill, amt) : (['advance', 'settlement'].includes(purpose) ? purpose : null),
     });
     const payment = get('SELECT * FROM payments WHERE id=?', pid);
     postPayment(payment);
@@ -157,7 +204,7 @@ function syncAdmissionCategory(bill, category) {
  * Repeating the same request key returns the first response, so a double
  * click never collects twice.
  */
-export function settleBill(req, { bill_id, lines, category, notes, request_key, allow_advance = false, byApprovedCase = false, claim_id = null }) {
+export function settleBill(req, { bill_id, lines, category, notes, request_key, allow_advance = false, byApprovedCase = false, claim_id = null, purpose: purposeHint = null }) {
   return tx(() => {
     const key = String(request_key || '');
     if (!/^[a-zA-Z0-9_-]{16,100}$/.test(key)) fail(400, 'request_key_required');
@@ -209,9 +256,11 @@ export function settleBill(req, { bill_id, lines, category, notes, request_key, 
         payer_name: p.payer_name, reference: p.reference, reason: p.reason || notes, collection_group: key, byApprovedCase }).settlement);
     }
     const receipts = [];
+    // advance or bill payment: decided once for the whole collection (part cash + part UPI is one act), after the payer / free lines above
+    const purpose = stayPurpose(get('SELECT * FROM bills WHERE id=?', bill.id), moneyTotal, purposeHint);
     for (const p of parts.filter((x) => MONEY.includes(x.mode))) {
       receipts.push(takePayment(req, { bill_id: bill.id, amount: p.amount, mode: p.mode, reference: p.reference,
-        transaction_id: p.transaction_id || p.reference, remarks: p.notes || notes, collection_group: key,
+        transaction_id: p.transaction_id || p.reference, remarks: p.notes || notes, collection_group: key, purpose,
         allow_advance, patient_share_authorized: bill.payer_type === 'self' && nonMoney > 0 && can(req.user, 'payment.authorize') }).payment);
     }
     const after = recalcBill(bill.id);

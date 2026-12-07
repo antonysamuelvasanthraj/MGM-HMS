@@ -1,8 +1,9 @@
 /** One bill on its own page — every line visible, with totals, receipts and print. Route: /bill/<id> */
-import { mergeLines, mergedNote, mergedDate } from '../patient-print.js';
+import { mergeLines, mergedNote, mergedDate, rupeesInWords } from '../bill-print.js';
+import { modeLabel } from '../ui.js';
 import { page, eyebrow, liveChip, card, live, mountPage, api, can, esc, bind, money, fmtDate, fmtDateTime, billStatus, emptyState, apiError, navigate, $ } from './_kit.js';
 import { printBill, openBill, editBill } from './bills.js';
-import { rupeesInWords } from '../pharmacy-invoice.js';
+
 import { collectBill } from '../collect.js';
 import { printReceipt } from './op-registration.js';
 
@@ -52,9 +53,11 @@ function view(b) {
           ${b.discount ? `<tr><td class="text-on-surface-variant pr-6">Bill discount${b.discount_reason ? ` <span class="text-body-sm">(${esc(b.discount_reason)})</span>` : ''}</td><td class="num">− ${money(b.discount, 2)}</td></tr>` : ''}
           <tr><td class="text-on-surface-variant pr-6">Tax amount</td><td class="num">${money(b.tax || 0, 2)}</td></tr>
           <tr><td class="font-semibold pr-6">Grand total</td><td class="num font-semibold">${money(b.total, 2)}</td></tr>
-          <tr><td class="text-on-surface-variant pr-6">Paid amount</td><td class="num text-success">${money(b.paid, 2)}</td></tr>
+          ${b.advance_paid > 0.005 ? `<tr><td class="text-on-surface-variant pr-6">Advance received</td><td class="num text-success">${money(b.advance_paid, 2)}</td></tr>` : ''}
+          <tr><td class="text-on-surface-variant pr-6">${b.advance_paid > 0.005 ? 'Paid (other than advance)' : 'Paid amount'}</td><td class="num text-success">${money(b.advance_paid > 0.005 || b.refunded > 0.005 ? b.payments_paid : b.paid, 2)}</td></tr>
+          ${b.refunded > 0.005 ? `<tr><td class="text-on-surface-variant pr-6">Refunded to patient</td><td class="num text-danger">− ${money(b.refunded, 2)}</td></tr>` : ''}
           <tr><td class="font-semibold pr-6">Payment due</td><td class="num font-semibold ${due > 0.005 ? 'text-danger' : ''}">${money(Math.max(0, due), 2)}</td></tr></table></div>
         <p class="px-4 pb-4 text-body-md">Paid amount (Rs.): <b>${esc(rupeesInWords(b.paid))}</b></p>` })}
-      ${(b.payments || []).length ? card({ title: 'Payment history', pad: false, body: `<table class="tbl"><thead><tr><th>Receipt</th><th>Date</th><th>Mode</th><th class="num">Amount</th><th>Received by</th><th></th></tr></thead><tbody>${b.payments.map((p) => `<tr><td class="font-data-mono">${esc(p.receipt_no)}</td><td>${fmtDateTime(p.created_at)}</td><td>${esc(p.mode)}</td><td class="num ${p.cancelled ? 'line-through text-on-surface-variant' : p.amount < 0 ? 'text-danger' : 'text-success'} font-semibold">${money(p.amount, 2)}</td><td>${esc(p.received_by_name || '')}${p.cancelled ? ' · <span class="text-danger font-semibold">Cancelled</span>' : ''}</td><td class="text-right">${p.cancelled ? '' : `<button class="btn-ghost btn-xs" data-rec="${p.id}">Print receipt</button>`}</td></tr>`).join('')}</tbody></table>` }) : ''}`,
+      ${(b.payments || []).length ? card({ title: 'Payment history', pad: false, body: `<table class="tbl"><thead><tr><th>Receipt</th><th>Type</th><th>Date</th><th>Mode</th><th class="num">Amount</th><th>Received by</th><th></th></tr></thead><tbody>${b.payments.map((p) => `<tr><td class="font-data-mono">${esc(p.receipt_no)}</td><td>${p.kind === 'advance' ? '<span class="pill-info">Advance</span>' : p.kind === 'refund' ? '<span class="pill-warning">Refund</span>' : '<span class="pill-neutral">Payment</span>'}</td><td>${fmtDateTime(p.created_at)}</td><td>${esc(modeLabel(p.mode))}</td><td class="num ${p.cancelled ? 'line-through text-on-surface-variant' : p.amount < 0 ? 'text-danger' : 'text-success'} font-semibold">${money(p.amount, 2)}</td><td>${esc(p.received_by_name || '')}${p.cancelled ? ' · <span class="text-danger font-semibold">Cancelled</span>' : ''}</td><td class="text-right">${p.cancelled ? '' : `<button class="btn-ghost btn-xs" data-rec="${p.id}">Print receipt</button>`}</td></tr>`).join('')}</tbody></table>` }) : ''}`,
   });
 }

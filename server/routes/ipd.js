@@ -10,7 +10,8 @@ import { activeAssignment, applyPackage, assignPackage, markPayerPackageExclusio
 import { accrueAdmission, accrueAll, startBedCharge, addCharge, stopCharge, transferBed, endCharges, chargePlan, ipBill, wardChargePlan } from '../ipd-charges.js';
 
 import { admissionForUser, canReadAdmissionClinical } from '../admission-access.js';
-import { refund, takePayment } from '../payments.js';
+import { refund, takePayment, tagPayments } from '../payments.js';
+import { collectionPolicy } from '../collection-policy.js';
 import { feeSnapshot } from '../doctor-fees.js';
 import { convertPayer, mayChangePayer, needsApproval } from '../payer-convert.js';
 import { paperAllowed } from '../operating-mode.js';
@@ -64,11 +65,19 @@ ipd.get('/admissions/:id/print-pack', requirePerm('ipd.view'), h(req=>{
   if(a.status!=='discharged')accrueAdmission(a.id);
   const er=a.emergency_id?get('SELECT encounter_id FROM emergency_cases WHERE id=?',a.emergency_id)?.encounter_id:-1;
   const bills=all("SELECT * FROM bills WHERE encounter_id IN (?,?) AND status<>'cancelled' ORDER BY created_at,id",a.encounter_id,er||-1);
-  for(const b of bills){b.items=all('SELECT * FROM bill_items WHERE bill_id=? ORDER BY id',b.id);b.receipts=all('SELECT receipt_no,pay_date,created_at,mode,amount FROM payments WHERE bill_id=? AND cancelled=0 ORDER BY id',b.id);}
+  for(const b of bills){
+    b.items=all('SELECT i.*, mb.batch_no, mb.expiry FROM bill_items i LEFT JOIN medicine_batches mb ON mb.id=i.batch_id WHERE i.bill_id=? ORDER BY i.id',b.id);
+    // every receipt with what it was: advance (deposit during the stay), payment or refund
+    b.receipts=all(`SELECT p.id,p.receipt_no,p.pay_date,p.created_at,p.mode,p.reference,p.amount,p.purpose,p.cancelled,u.name received_by_name
+      FROM payments p LEFT JOIN users u ON u.id=p.received_by WHERE p.bill_id=? AND p.cancelled=0 ORDER BY p.id`,b.id);
+    tagPayments(b.receipts,b);
+    b.settlements=all("SELECT mode,amount,transferred_to_patient,payer_name,reason,status FROM bill_settlements WHERE bill_id=? AND status<>'cancelled' ORDER BY id",b.id);
+    Object.assign(b,collectionPolicy(b));   // who owes what is left: the patient, or the payer
+  }
   const clinical=canReadAdmissionClinical(req.user),released=a.summary_status==='final'&&can(req.user,'ipd.discharge');
   const diagnostics=clinical||released?all(`SELECT id,order_no,label,category,status,verified_at FROM orders WHERE encounter_id IN (?,?) AND status<>'cancelled' ${clinical?'':"AND status IN ('verified','completed')"} ORDER BY id`,a.encounter_id,er||-1):[];
   for(const o of diagnostics){o.results=all('SELECT name,value,unit,ref_range,flag FROM lab_results WHERE order_id=? ORDER BY id',o.id);o.reports=all(`SELECT technique,findings,impression,advice,status,signed_at FROM reports WHERE order_id=? ${clinical?'':"AND status IN ('final','amended')"} ORDER BY id`,o.id);}
-  return {admission:{id:a.id,ip_no:a.ip_no,patient_name:a.patient_name,uhid:a.uhid,age_years:a.age_years,gender:a.gender,admitted_at:a.admitted_at,discharged_at:a.discharged_at,consultant_name:a.consultant_name,ward_name:a.ward_name,bed_no:a.bed_no,financial_category:a.financial_category,claim:a.claim,diagnosis:clinical||released?a.diagnosis:null},bills,clinical:clinical||released?{diagnosis:a.diagnosis,summary_status:a.summary_status,summary:a.discharge_summary,summary_json:a.summary_json,diagnostics,consultations:clinical?all('SELECT c.diagnosis,c.plan,c.advice,c.created_at,u.name doctor_name FROM consultations c LEFT JOIN users u ON u.id=c.doctor_id WHERE c.encounter_id IN (?,?) ORDER BY c.id',a.encounter_id,er||-1):[]}:null};
+  return {admission:{id:a.id,ip_no:a.ip_no,status:a.status,patient_name:a.patient_name,uhid:a.uhid,mobile:a.mobile,referral_name:a.referral_name,age_years:a.age_years,gender:a.gender,admitted_at:a.admitted_at,discharged_at:a.discharged_at,consultant_name:a.consultant_name,ward_name:a.ward_name,bed_no:a.bed_no,financial_category:a.financial_category,claim:a.claim,diagnosis:clinical||released?a.diagnosis:null},bills,clinical:clinical||released?{diagnosis:a.diagnosis,summary_status:a.summary_status,summary:a.discharge_summary,summary_json:a.summary_json,diagnostics,consultations:clinical?all('SELECT c.diagnosis,c.plan,c.advice,c.created_at,u.name doctor_name FROM consultations c LEFT JOIN users u ON u.id=c.doctor_id WHERE c.encounter_id IN (?,?) ORDER BY c.id',a.encounter_id,er||-1):[]}:null};
 }));
 
 /* ------------------------------------------------------------ bed board */

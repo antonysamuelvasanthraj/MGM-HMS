@@ -74,7 +74,7 @@ export async function mount(ctx) {
       if (pharm.length) toast(`${money(pharm.reduce((t, x) => t + x.balance, 0), 2)} on pharmacy bill ${pharm.map((x) => x.bill_no).join(', ')} — collected at the pharmacy counter`, 'info');
       if (!due.length) { if (!pharm.length) toast('Nothing outstanding', 'info'); return; }
       // one bill after another (IP, pharmacy, ER…) until the stay is settled
-      const next = (i) => (i < due.length ? collectBill(due[i].id, () => { load(); next(i + 1); }) : null);
+      const next = (i) => (i < due.length ? collectBill(due[i].id, () => { load(); next(i + 1); }, { purpose: 'settlement' }) : null);
       next(0);
     }
     if (b.dataset.act === 'refund') refundExcess(row, load);
@@ -145,14 +145,14 @@ function rowHTML(r) {
         ${tick(c.insurance, 'Insurance settled or self pay')}</div>
       <div class="text-label-sm text-on-surface-variant mt-0.5">${r.ready ? 'All gates closed' : `${Object.values(c).filter(Boolean).length}/5 closed`}</div></td>
     <td class="num">${money(r.total)}</td>
-    <td class="num ${r.balance > 0 ? 'text-danger font-semibold' : 'text-success'}">${r.balance < -0.005 ? `Advance ${money(-r.balance)}` : money(r.balance)}</td>
+    <td class="num ${r.balance > 0.005 ? 'text-danger font-semibold' : 'text-success'}">${r.balance < -0.005 ? `Advance ${money(-r.balance, r.balance % 1 ? 2 : 0)}` : money(r.balance, r.balance % 1 ? 2 : 0)}</td>
     <td>${pill(r.status)}${r.claim_status ? ` ${pill(r.claim_status)}` : ''}${r.claim_status === 'rejected' ? `<div class="text-body-sm mt-1">${esc(r.claim_rejected_by ? `Rejection recorded by ${r.claim_rejected_by}` : 'Rejection recorder unavailable in audit history')}${r.claim_rejected_at ? ` · ${fmtDateTime(r.claim_rejected_at)}` : ''}</div>${r.claim_stage_note ? `<div class="text-body-sm">${esc(r.claim_stage_note)}</div>` : ''}` : ''}</td>
     <td class="text-right whitespace-nowrap">
       ${can('billing.view') ? `<button class="btn-secondary btn-xs" data-act="print-stay">Print all charges${r.access?.clinical?' & diagnosis':''}</button>` : ''}
       ${r.access?.clinical ? `<button class="btn-secondary btn-xs" data-act="summary">${r.summary_status === 'final' ? 'Summary ✓' : c.summary ? 'Summary (draft)' : 'Write summary'}</button>` : ''}
       ${!c.clinical && can('ipd.order') ? `<button class="btn-secondary btn-xs" data-act="clear">Clear</button>` : ''}
       ${r.open_due > 0.5 && r.advance > 0.005 && can('payment.collect') ? `<button class="btn-primary btn-xs" data-act="adjust" title="Use the unused deposit to pay ${money(r.open_due)} on the other bills">Adjust advance to dues</button>` : ''}
-      ${r.balance > 0 && can('payment.collect') && r.financial_category !== 'aarogyasri' ? `<button class="btn-primary btn-xs" data-act="collect">Collect ${money(r.balance)}</button>` : ''}
+      ${r.balance > 0.005 && can('payment.collect') && r.financial_category !== 'aarogyasri' ? `<button class="btn-primary btn-xs" data-act="collect">Collect ${money(r.balance, r.balance % 1 ? 2 : 0)}</button>` : ''}
       ${r.financial_category === 'aarogyasri' && r.balance > 0 ? `<span class="pill-info" title="Billed to Aarogyasri — the Insurance desk claims it">Due from Aarogyasri</span>` : ''}
       ${r.balance < -0.005 && !(r.open_due > 0.5) && can('payment.collect') ? `<button class="btn-secondary btn-xs" data-act="refund">Return ${money(-r.balance)}</button>` : ''}
       ${can('ipd.discharge') ? `<button class="btn-primary btn-xs" data-act="discharge" ${r.ready ? '' : `title="${paperMode() ? 'The bill still has a balance to collect' : 'Some gates are still open'}"`}>Discharge</button>`
@@ -225,7 +225,7 @@ export async function doDischarge(row, after) {
       tone: isAdmin ? 'danger' : 'primary', requireReason: isAdmin, reasonLabel: 'Reason for discharging with dues',
     });
     if (!r) return;
-    if (!isAdmin) { collectBill(due[0].id, after); return; }
+    if (!isAdmin) { collectBill(due[0].id, after, { purpose: 'settlement' }); return; }
     try { await postDischarge(row, { force: true, reason: r.reason, discharge_type: 'routine' }); toast(`${row.patient_name} discharged with dues recorded`, 'warning'); after(); offerPrintPack(row); }
     catch (e) { if (!e.handled) apiError(e, 'Could not complete the discharge'); }
     return;

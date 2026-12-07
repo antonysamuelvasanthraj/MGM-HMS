@@ -55,14 +55,10 @@ export async function mount(ctx) {
       const head = box.querySelector('h2, h3, [data-card-title]')?.textContent.trim() || '';
       // the paper that goes to the ward with the medicines; the amount is on the in-patient bill
       toast(`${money(r.issued_total || 0, 2)} of medicines added to in-patient bill ${r.bill.bill_no}`, 'success', { title: 'Issued to the ward', timeout: 12000,
-        action: r.issued?.length ? { label: 'Print issue slip', run: () => printDocument(`Medicine issue slip — ${head}`, `
-          <div style="display:flex;justify-content:space-between;align-items:flex-end;border-bottom:2px solid #881D2C;padding-bottom:6px"><div style="font-size:16px;font-weight:700">Pharmacy — medicines issued to in-patient</div><div>${esc(new Date().toLocaleString('en-IN'))}</div></div>
-          <p style="margin:10px 0"><b>${esc(head)}</b> · added to in-patient bill <b>${esc(r.bill.bill_no)}</b></p>
-          <table class="tbl"><thead><tr><th>#</th><th>Medicine</th><th>Expiry</th><th style="text-align:right">Qty</th><th style="text-align:right">Rate</th><th style="text-align:right">Amount</th></tr></thead>
-            <tbody>${r.issued.map((l, n) => `<tr><td>${n + 1}</td><td>${esc(l.description)}</td><td>${esc(String(l.expiry || '').slice(0, 7))}</td><td style="text-align:right">${l.qty}</td><td style="text-align:right">${money(l.rate, 2)}</td><td style="text-align:right">${money(l.amount, 2)}</td></tr>`).join('')}</tbody></table>
-          <p style="text-align:right;margin-top:8px"><b>Total added to the in-patient bill: ${money(r.issued_total || 0, 2)}</b></p>
-          <p style="margin-top:8px">This is not a receipt. No money is taken at the pharmacy for this issue; the amount is on the in-patient bill and is settled at the billing desk.</p>
-          <div style="display:flex;justify-content:space-between;margin-top:40px"><span>Issued by: ____________________</span><span>Received by (ward nurse): ______________________</span></div>`) } : undefined });
+        action: r.issued?.length ? { label: 'Print issue slip', run: async () => {
+          const { issueSlipDoc, showDoc } = await import('../bill-print.js');   // the same sheet as every bill
+          showDoc(issueSlipDoc({ name: head, bill_no: r.bill.bill_no, lines: r.issued, total: r.issued_total || 0 }));
+        } } : undefined });
       load();
     }
     catch (err) { apiError(err, 'Not issued'); busy(b, false); }

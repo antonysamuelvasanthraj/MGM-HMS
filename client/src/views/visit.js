@@ -225,23 +225,9 @@ function wire(root, e, reload) {
     try{
       const bills=await Promise.all((e.bills||[]).filter(b=>b.status!=='cancelled').map(b=>api.get(`/bills/${b.id}`)));
       if(!bills.length){toast('No bills recorded for this visit','info');return;}
-      const {billSheet,mergeLines,mergedNote}=await import('../patient-print.js');
-      const sum=key=>bills.reduce((total,bill)=>total+Number(bill[key]||0),0);
-      const combined={...bills[0],bill_no:`Statement ${e.encounter_no}`,bill_type:e.kind==='IP'?'IP':e.kind==='EMG'?'ER':'OP',show_paid_column:true,
-        items:bills.flatMap(bill=>{
-          const status=Number(bill.balance)>0.005?`${Number(bill.paid)>0?'Partially paid':'Pending'} — bill due ${money(bill.balance,2)}`:'';
-          const paymentStatus=Number(bill.balance)>0.005?`${Number(bill.paid)>0?'Part paid':'Unpaid'}; bill paid ${money(bill.paid,2)}; due ${money(bill.balance,2)}`:Number(bill.free_treatment_value)>0?'Free treatment':Number(bill.paid)>0?'Paid':'Covered';
-          const list=bill.items||[],weight=list.reduce((sum,item)=>sum+Math.max(0,Number(item.amount)||0),0);
-          let remaining=Math.round(Math.max(0,Number(bill.paid)||0)*100);
-          const positive=list.filter(item=>Number(item.amount)>0);let index=0;
-          return list.map(item=>{let cents=0;if(Number(item.amount)>0){index++;cents=index===positive.length?remaining:Math.min(remaining,Math.round(Math.max(0,Number(bill.paid)||0)*100*Number(item.amount)/weight));remaining-=cents;}const share=weight>0?Math.max(0,Number(item.amount))/weight:0;return {...item,print_paid:cents/100,print_due:Number(bill.balance)>0.005,print_free:Math.round(Number(bill.free_treatment_value||0)*share*100)/100,bill_no:bill.bill_no,created_at:item.created_at||bill.created_at,line_note:` (${bill.bill_no})${status?' — '+status:''}`};});
-        }),
-        payments:bills.flatMap(bill=>bill.payments||[]),
-        gross:sum('gross'),discount:sum('discount'),tax:sum('tax'),total:sum('total'),paid:sum('paid'),balance:sum('balance'),
-        free_treatment_value:sum('free_treatment_value'),covered_amount:sum('covered_amount')};
-      const ld=(b)=>(b.items||[]).filter(i=>!i.waiver_of).reduce((t,i)=>t+Number(i.discount||0),0);
-      const review=`<section style="margin:18px 0;break-inside:avoid"><h2>Final settlement review — bill-wise</h2><p>Review these charges and payments before final settlement. Rate × quantity is the service charge; the Due column below shows the remaining bill balance.</p><table style="width:100%;border-collapse:collapse;font-size:11px"><thead><tr><th>Bill / services</th><th>Charges</th><th>Discount</th><th>Free</th><th>Covered</th><th>Received</th><th>Due</th></tr></thead><tbody>${bills.map(b=>`<tr><td>${esc(b.bill_no)}<br>${esc(mergeLines(b.items||[],b.created_at).map(i=>i.description+mergedNote(i,{range:true})).join('; '))}</td><td>${money(Number(b.gross)+ld(b),2)}</td><td>${money(Number(b.discount||0)+ld(b),2)}</td><td>${money(b.free_treatment_value||0,2)}</td><td>${money(b.covered_amount||0,2)}</td><td>${money(b.paid,2)}</td><td><b>${money(b.balance,2)}</b></td></tr>`).join('')}</tbody><tfoot><tr><td><b>Total</b></td><td>${money(Number(combined.gross)+bills.reduce((t,b)=>t+ld(b),0),2)}</td><td>${money(Number(combined.discount||0)+bills.reduce((t,b)=>t+ld(b),0),2)}</td><td>${money(combined.free_treatment_value,2)}</td><td>${money(combined.covered_amount,2)}</td><td>${money(combined.paid,2)}</td><td><b>${money(combined.balance,2)}</b></td></tr></tfoot></table></section>`;
-      printDocument(`Consolidated bill — ${e.patient_name}`,`<h1>Consolidated bill — current visit</h1><p>Original bills: ${bills.map(b=>esc(b.bill_no)).join(', ')}</p>${billSheet(combined,{signature:false,grouped:true})}<div style="display:flex;justify-content:space-between;margin-top:30px"><span>Patient / attendant signature</span><span>Billing / authorised signatory</span></div>`,{paper:'A4'});
+      // one bill prints as itself, several as one statement — the same sheet either way: every line, every receipt, advances apart
+      const {visitDoc,showDoc}=await import('../bill-print.js');
+      showDoc(visitDoc(e,bills));
     }catch(error){apiError(error,'Could not prepare consolidated bills');}
   };
   root.querySelectorAll('[data-print-session]').forEach(button=>button.addEventListener('click',printSession));

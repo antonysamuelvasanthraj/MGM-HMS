@@ -13,7 +13,7 @@ import { modal, esc, money, toast, printDocument, uid, pill } from './ui.js';
 import { busy, apiError } from './views/_kit.js';
 import { can, setting, state, vitalsStation } from './store.js';
 import { openPayerChange, canChangePayer } from './payer-change.js';
-import { mergeLines, mergedNote, mergedDate } from './patient-print.js';
+import { mergeLines, mergedNote, mergedDate } from './bill-print.js';
 
 export const MODES = {
   cash: { label: 'Cash', group: 'money', ref: false },
@@ -77,7 +77,8 @@ function extraFor(mode, patient) {
 /** `current` (optional): the charges just added — { title, lines:[{description, qty, amount}], total }.
  *  The window then collects those first; the rest of this bill and other bills with dues are offered below. */
 // stack: open on top of the window that is already showing (a half-filled form) and give it back afterwards
-export async function collectBill(billId, after, { mode: preferMode = null, reference: preferRef = '', current = null, stack = false } = {}) {
+// purpose: on a running in-patient stay, what the money is — 'advance' (deposit) or 'settlement' (payment of the bill); the desk can change it
+export async function collectBill(billId, after, { mode: preferMode = null, reference: preferRef = '', current = null, stack = false, purpose: purposeHint = null } = {}) {
   let bill;
   try { bill = await api.get(`/bills/${billId}`); } catch (err) { apiError(err, 'Could not open the bill'); return; }
   if (bill.status === 'cancelled') { toast('This bill is cancelled', 'warning'); return; }
@@ -87,6 +88,8 @@ export async function collectBill(billId, after, { mode: preferMode = null, refe
   }
   // An inpatient bill takes deposits: money may exceed what has accrued so far.
   const ip = bill.bill_type === 'IP';
+  // a running stay takes two kinds of money — an advance (deposit) and the payment that settles the bill; each prints under its own name
+  const running = ip && !!bill.admission && bill.admission.status !== 'discharged';
   if (bill.balance <= 0.005 && !ip) { paidWindow(bill, null, after); return; }
   const fullDue = ip&&bill.package_usage?0:Math.max(0, bill.payer_pending > 0 ? bill.patient_due : bill.balance);
   const currentDue = current ? r2(Math.min(fullDue, Math.max(0, Number(current.total) || 0))) : fullDue;
@@ -143,7 +146,8 @@ export async function collectBill(billId, after, { mode: preferMode = null, refe
     body: `
       ${payerBill ? whoPaysHTML : ''}
       <div class="grid grid-cols-2 md:grid-cols-4 gap-2 mb-3">
-        ${[[ip ? 'Charges so far' : 'Bill total', bill.total], ['Paid', bill.paid], ['Covered / free', r2((bill.covered_amount || 0) + (bill.waived_amount || 0))], [bill.balance < 0 ? 'Advance held' : 'Outstanding', Math.abs(bill.balance)]]
+        ${(ip ? [['Charges so far', bill.total], ['Advance received', bill.advance_paid || 0], ['Paid / covered', r2((bill.paid || 0) - (bill.advance_paid || 0) + (bill.covered_amount || 0) + (bill.waived_amount || 0))], [bill.balance < 0 ? 'Advance in hand' : 'Outstanding', Math.abs(bill.balance)]]
+          : [['Bill total', bill.total], ['Paid', bill.paid], ['Covered / free', r2((bill.covered_amount || 0) + (bill.waived_amount || 0))], [bill.balance < 0 ? 'To be returned' : 'Outstanding', Math.abs(bill.balance)]])
           .map(([l, v], i) => `<div class="rounded-lg ${i === 3 ? 'bg-primary-fixed' : 'bg-surface-container-low'} px-3 py-2">
             <div class="font-label-sm text-label-sm uppercase tracking-wider text-on-surface-variant">${l}</div>
             <div class="font-data-mono text-title-md ${i === 3 ? 'text-primary' : ''}">${money(v, 2)}</div></div>`).join('')}
@@ -162,7 +166,12 @@ export async function collectBill(billId, after, { mode: preferMode = null, refe
             <button type="button" class="btn-secondary btn-sm" data-quick="upi">Full balance by UPI</button>
           </div>
         </div>
-        ${ip ? '<p class="text-body-md mb-2 rounded-lg bg-info-bg px-3 py-2">Choose the mode (cash, UPI, card…) and type the amount received now — nothing is saved until you do. To keep it as due, press <b>Leave as due</b>. A deposit above the charges so far is allowed; unused money is returned at discharge.</p>' : ''}
+        ${running ? `<div class="mb-2 rounded-lg bg-info-bg px-3 py-2" data-purpose-box>
+          <div class="flex flex-wrap items-center gap-x-5 gap-y-1"><span class="font-label-lg text-label-lg">This money is</span>
+            <label class="flex items-center gap-1.5 cursor-pointer text-body-md"><input type="radio" name="purpose-${key}" value="advance" data-purpose> Advance / deposit</label>
+            <label class="flex items-center gap-1.5 cursor-pointer text-body-md"><input type="radio" name="purpose-${key}" value="settlement" data-purpose> Payment of the bill</label></div>
+          <p class="text-body-sm text-on-surface-variant mt-1" data-purpose-note></p></div>` : ''}
+        ${ip ? '<p class="text-body-sm text-on-surface-variant mb-2">Choose the mode (cash, UPI, card…) and type the amount received now — nothing is saved until you do. To keep it as due, press <b>Leave as due</b>.</p>' : ''}
         <div class="space-y-2" data-lines>${lineHTML(defaultMode, ip ? '' : due0 || '')}</div>
         <div class="flex items-center justify-between gap-2 flex-wrap mt-2">
           <button type="button" class="btn-ghost btn-sm" data-add><span class="material-symbols-outlined text-[16px]">add</span>Add another mode (part cash, part UPI…)</button>
@@ -173,6 +182,7 @@ export async function collectBill(billId, after, { mode: preferMode = null, refe
           <div><div class="font-label-sm text-label-sm uppercase text-on-surface-variant">Payer / approved</div><div class="font-data-mono text-title-md" data-sum-other>—</div></div>
           <div><div class="font-label-sm text-label-sm uppercase text-on-surface-variant">Still due</div><div class="font-data-mono text-title-md" data-sum-left>—</div></div>
         </div>
+        <p class="text-body-md mt-2 hidden rounded-lg border border-warning/50 bg-warning-bg px-3 py-2" data-near role="status"></p>
         <p class="text-body-md text-danger mt-2 hidden" data-error role="alert"></p>
       </div>
       <label class="field-label mt-3">Notes</label>
@@ -235,7 +245,7 @@ export async function collectBill(billId, after, { mode: preferMode = null, refe
           close(); openPayerChange(bill.encounter_id, () => collectBill(billId, after), { category: v });
         }
       });
-      const reopen = () => { close(); collectBill(billId, after, { mode: preferMode, reference: preferRef, current, stack }); };
+      const reopen = () => { close(); collectBill(billId, after, { mode: preferMode, reference: preferRef, current, stack, purpose: purposeHint }); };
       root.querySelectorAll('[data-line-disc]').forEach((b) => { b.onclick = () => discountWindow(bill, bill.items.find((i) => i.id === +b.dataset.lineDisc), reopen); });
       root.querySelector('[data-bill-disc]')?.addEventListener('click', () => discountWindow(bill, null, reopen));
       root.querySelector('[data-bill-disc2]')?.addEventListener('click', () => discountWindow(bill, null, reopen));
@@ -279,6 +289,19 @@ export async function collectBill(billId, after, { mode: preferMode = null, refe
         payer_name: l.querySelector('[data-payer]')?.value.trim() || undefined,
         reason: l.querySelector('[data-reason]')?.value.trim() || undefined,
       }));
+      // running stay: advance or payment of the bill. Until the desk picks one, it follows the amount — the exact balance settles the bill, anything else is an advance.
+      let purposeTouched = !!purposeHint, nearShown = '';
+      const purposeOf = () => q('[data-purpose]:checked')?.value || null;
+      const setPurpose = (v) => root.querySelectorAll('[data-purpose]').forEach((el) => { el.checked = el.value === v; });
+      root.querySelectorAll('[data-purpose]').forEach((el) => el.addEventListener('change', () => { purposeTouched = true; validate(); }));
+      if (purposeHint) setPurpose(purposeHint);
+      // a slip of a few paise (a mouse wheel over the amount box, a mistyped digit) must not leave a bill "part paid": offer the exact balance
+      root.addEventListener('click', (e) => {
+        if (!e.target.closest('[data-near-fix]')) return;
+        const off = +e.target.closest('[data-near-fix]').dataset.nearFix;
+        const box = [...host.querySelectorAll('[data-line]')].filter((l) => MODES[l.querySelector('[data-mode]').value]?.group === 'money').pop()?.querySelector('[data-amount]');
+        if (box) { box.value = r2((+box.value || 0) + off); validate(); q('[data-save]').focus(); }
+      });
       const validate = () => {
         const lines = read();
         const sumMoney = r2(lines.filter((l) => MODES[l.mode].group === 'money').reduce((s, l) => s + l.amount, 0));
@@ -289,6 +312,18 @@ export async function collectBill(billId, after, { mode: preferMode = null, refe
         q('[data-sum-other]').textContent = money(sumOther, 2);
         q('[data-sum-left]').textContent = ip && left < -0.005 ? `Advance ${money(-left, 2)}` : money(left, 2);
         q('[data-sum-left]').className = `font-data-mono text-title-md ${left < -0.005 ? (ip ? 'text-info' : 'text-danger') : left > 0.005 ? 'text-warning' : 'text-success'}`;
+        if (running) {
+          if (!purposeTouched) setPurpose(fullDue > 0.005 && Math.abs(sumMoney - fullDue) <= 0.005 ? 'settlement' : 'advance');
+          q('[data-purpose-note]').textContent = purposeOf() === 'settlement'
+            ? 'Payment of the bill: prints as a RECEIPT against the bill.'
+            : 'Advance: prints as an ADVANCE RECEIPT and is shown apart on the bill. It is adjusted against the charges; what is not used is returned at discharge.';
+        }
+        const near = q('[data-near]'), target = r2(due0 + extra);
+        const slip = sumMoney > 0 && target > 0.005 && Math.abs(left) > 0.005 && Math.abs(left) <= 1 && !lines.some((l) => l.mode === 'due');
+        near.classList.toggle('hidden', !slip);
+        // redrawn only when it changes: a click on its button must land on the same button it started on
+        const nearHTML = slip ? `<b>${money(Math.abs(left), 2)} ${left > 0 ? 'short of' : 'more than'} the full balance ${money(target, 2)}.</b> If the patient is paying the whole balance: <button type="button" class="btn-secondary btn-xs ml-1" data-near-fix="${left}">Make it ${money(target, 2)}</button>` : '';
+        if (nearShown !== nearHTML) { near.innerHTML = nearHTML; nearShown = nearHTML; }
         let err = '';
         if (lines.some((l) => !(l.amount > 0))) err = 'Every line needs an amount above zero.';
         else if (extra > 0 && sumMoney < extra - 0.005) err = `The earlier bills ticked need ${money(extra, 2)} in cash / UPI / card lines.`;
@@ -368,6 +403,7 @@ export async function collectBill(billId, after, { mode: preferMode = null, refe
           if (lines.length) {
             r = await api.post(`/bills/${bill.id}/settle`, {
               request_key: key, lines, category: q('[data-category]').value, notes: q('[data-notes]').value.trim() || undefined,
+              purpose: running ? purposeOf() || undefined : undefined,
             });
           }
           let alsoPaid = 0; const alsoBills = [];
@@ -442,36 +478,58 @@ function itemsBlock(bill) {
       ${allow ? `<td class="text-right">${bill.bill_type !== 'PHARM' ? '<button type="button" class="btn-ghost btn-xs" data-bill-disc>Change</button>' : ''}</td>` : ''}</tr></tfoot></table></div>`;
 }
 
+/** A stored bill-discount reason reads "<reason> (20%) — approved by <name>": give back the two parts, clean. */
+function splitDiscountReason(text) {
+  const parts = String(text || '').split(/\s+—\s+approved by\s+/i).map((s) => s.replace(/\s*\(\d+(\.\d+)?%\)\s*$/, '').trim());
+  return { reason: parts[0] || '', by: parts.length > 1 ? parts[parts.length - 1] : '' };
+}
+
 /** Line discount (item set) or the overall bill discount (item null): raise, lower or remove it, with reason and approver. */
 export function discountWindow(bill, item, done) {
   // the base a percentage applies to: the line value, or the bill's discountable charges (pharmacy lines never take a discount)
   const gross = item ? Math.round(item.qty * item.rate * 100) / 100
     : Math.round((bill.items || []).filter((i) => !isPharmacyLine(i, bill) && !i.waiver_of).reduce((t, i) => t + Number(i.amount || 0), 0) * 100) / 100;
   const current = item ? (item.discount || 0) : (bill.discount || 0);
+  const was = splitDiscountReason(item ? item.discount_reason : bill.discount_reason);
   const staff = (state.meta?.staff || []).map((s) => s.name).filter(Boolean);
+  const pctOf = (rs) => (gross > 0 ? Math.round(rs / gross * 10000) / 100 : 0);
   modal({ title: item ? `Discount — ${esc(item.description)}` : 'Overall bill discount', size: 'sm', stack: true,
     body: `<p class="text-body-sm text-on-surface-variant mb-2">${item ? `Line value ${money(gross, 2)} · current discount ${money(current, 2)}` : `Bill ${esc(bill.bill_no)} · current bill discount ${money(current, 2)} · outstanding ${money(bill.balance, 2)}`}. Enter 0 to remove it.</p>
-      <div class="flex items-end gap-3"><div class="flex-1"><label class="field-label" data-d-label>Discount (₹)</label><input class="field" type="number" min="0" step="0.01" data-d-amt value="${current || ''}"></div>
-        <label class="flex items-center gap-1.5 pb-2.5 text-body-md font-medium cursor-pointer"><input type="checkbox" data-d-pct> In %</label></div>
-      <p class="text-body-sm text-on-surface-variant mt-1" data-d-hint>${item ? 'Line' : 'Discountable charges'} ${money(gross, 2)}</p>
-      <label class="field-label mt-2">Reason *</label><input class="field" data-d-reason value="${esc(item ? '' : bill.discount_reason || '')}" placeholder="e.g. senior citizen, staff family, doctor concession">
-      <label class="field-label mt-2">Approved by *</label><input class="field" data-d-by list="disc-approvers" placeholder="Name of the person approving"><datalist id="disc-approvers">${staff.map((n) => `<option value="${esc(n)}">`).join('')}</datalist>`,
+      <div class="grid grid-cols-2 gap-3">
+        <div><label class="field-label">Discount in rupees (₹)</label><input class="field text-right font-data-mono" type="number" min="0" step="0.01" data-d-amt value="${current || ''}"></div>
+        <div><label class="field-label">or in percent (%)</label><input class="field text-right font-data-mono" type="number" min="0" max="100" step="0.01" data-d-pct value="${current ? pctOf(current) : ''}"></div></div>
+      <p class="text-body-md mt-2 rounded-lg bg-surface-container-low px-3 py-2" data-d-hint aria-live="polite"></p>
+      <label class="field-label mt-2">Reason *</label><input class="field" data-d-reason value="${esc(was.reason)}" placeholder="e.g. senior citizen, staff family, doctor concession">
+      <label class="field-label mt-2">Approved by *</label><input class="field" data-d-by list="disc-approvers" value="${esc(was.by)}" placeholder="Name of the person approving"><datalist id="disc-approvers">${staff.map((n) => `<option value="${esc(n)}">`).join('')}</datalist>`,
     footer: '<button class="btn-secondary" data-close>Cancel</button><button class="btn-primary" data-d-save>Save discount</button>',
     onMount(root, close) {
       const q = (s) => root.querySelector(s);
-      const pct = () => q('[data-d-pct]').checked;
-      const rupees = () => { const v = Math.max(0, +q('[data-d-amt]').value || 0); return pct() ? Math.round(gross * Math.min(100, v)) / 100 : v; };
-      const hint = () => { q('[data-d-hint]').textContent = `${item ? 'Line' : 'Discountable charges'} ${money(gross, 2)}${pct() ? ` · discount ${money(rupees(), 2)}` : ''}`; };
-      q('[data-d-pct]').onchange = () => {
-        const v = +q('[data-d-amt]').value || 0;
-        q('[data-d-amt]').value = v ? (pct() ? (gross ? Math.round(v / gross * 10000) / 100 : 0) : Math.round(gross * v) / 100) : '';
-        q('[data-d-amt]').max = pct() ? 100 : ''; q('[data-d-label]').textContent = pct() ? 'Discount (%)' : 'Discount (₹)'; hint();
+      const amt = q('[data-d-amt]'), pct = q('[data-d-pct]');
+      let byPercent = false;                                  // which box was typed in last: it is what the reason records
+      const rupees = () => Math.max(0, Math.round((+amt.value || 0) * 100) / 100);
+      const hint = () => {
+        const d = rupees(), over = d > gross + 0.005;
+        q('[data-d-hint]').innerHTML = over ? `<span class="text-danger font-semibold">The discount cannot be more than ${money(gross, 2)}.</span>`
+          : `${item ? 'Line value' : 'Discountable charges'} ${money(gross, 2)} − discount <b>${money(d, 2)}</b> (${pctOf(d)}%) = <b>${money(gross - d, 2)}</b>`;
+        q('[data-d-save]').disabled = over;
       };
-      q('[data-d-amt]').addEventListener('input', hint);
+      // the two boxes fill each other: nothing typed is ever re-read as the other unit
+      amt.addEventListener('input', () => { byPercent = false; pct.value = amt.value === '' ? '' : pctOf(rupees()); hint(); });
+      pct.addEventListener('input', () => { byPercent = true; const p = Math.min(100, Math.max(0, +pct.value || 0)); amt.value = pct.value === '' ? '' : Math.round(gross * p) / 100; hint(); });
+      hint();
+      root.addEventListener('keydown', (e) => {               // Enter walks the form: amount → reason → approved by → Save
+        if (e.key !== 'Enter' || !e.target.matches('input')) return;
+        e.preventDefault();
+        const order = [e.target === pct ? pct : amt, q('[data-d-reason]'), q('[data-d-by]'), q('[data-d-save]')];
+        const next = order[order.indexOf(e.target) + 1] || (e.target === amt || e.target === pct ? q('[data-d-reason]') : q('[data-d-save]'));
+        next.focus();
+      });
+      setTimeout(() => { amt.focus(); amt.select(); }, 60);
       q('[data-d-save]').onclick = async (ev) => {
         const amount = rupees(), typed = q('[data-d-reason]').value.trim(), by = q('[data-d-by]').value.trim();
-        const reason = typed && pct() && amount > 0 ? `${typed} (${+q('[data-d-amt]').value}%)` : typed;
-        if (amount > 0 && (!reason || !by)) { toast('Reason and approver are required for a discount', 'warning'); return; }
+        if (amount > gross + 0.005) { toast(`The discount cannot be more than ${money(gross, 2)}`, 'warning'); return; }
+        const reason = typed && byPercent && amount > 0 ? `${typed} (${+pct.value}%)` : typed;
+        if (amount > 0 && (!reason || !by)) { toast('Reason and approver are required for a discount', 'warning'); (typed ? q('[data-d-by]') : q('[data-d-reason]')).focus(); return; }
         busy(ev.currentTarget, true, 'Saving');
         try {
           if (item) await api.patch(`/bills/${bill.id}/items/${item.id}/discount`, { discount: amount, reason, approved_by: by });
@@ -498,65 +556,45 @@ export async function paidWindow(bill, r, after) {
   // the screen behind refreshes first; whatever it wants to show next (e.g. the visit slip) joins this window
   const add = r ? await runAfter(after, r) : null;
   const view = r?.bill || bill, due = Number(view.balance) || 0, ipBill = view.bill_type === 'IP';
-  const dischargeOffer = ipBill && due <= 0.005 && view.admission && view.admission.status !== 'discharged' && can('ipd.discharge');
-  modal({ title: add?.title || (r ? (due > 0.005 ? 'Payment saved' : 'Payment saved — bill cleared') : 'Bill already paid'), size: add ? 'md' : 'sm', stack: true,
+  const running = ipBill && !!view.admission && view.admission.status !== 'discharged';
+  // what the money just taken was: an advance (deposit on a running stay) or a payment of the bill
+  const taken = (r?.receipts || []).map((p) => (view.payments || []).find((x) => x.id === p.id)).filter(Boolean);
+  const advance = taken.length > 0 && taken.every((p) => p.kind === 'advance');
+  // the bill is paid and the patient is still in the bed: the next step is the discharge — say so, and offer it here
+  const cleared = running && !advance && due <= 0.5, dischargeOffer = cleared && can('ipd.discharge');
+  const heading = !r ? 'Bill already paid' : advance ? 'Advance saved' : due > 0.005 ? 'Payment saved' : 'Payment saved — bill cleared';
+  modal({ title: add?.title || heading, size: add || running ? 'md' : 'sm', stack: true,
     body: `${add?.html || ''}<div class="text-center py-2 ${add ? 'mt-3 border-t border-outline-variant pt-3' : ''}" data-paid-tick><span class="material-symbols-outlined text-[44px] text-success">task_alt</span>
-      ${add ? `<p class="font-label-lg text-label-lg">${due > 0.005 ? 'Payment saved' : 'Payment saved — bill cleared'}</p>` : ''}
-      <p class="font-title-md mt-1">${esc(view.bill_no)}</p><p class="text-body-md text-on-surface-variant">${esc(view.patient_name || '')} · ${r?.received ? `${money(r.received, 2)} received now` : `total ${money(view.total, 2)}`}</p>
-      ${due > 0.005 ? `<p class="text-body-md mt-1 ${ipBill ? 'text-on-surface-variant' : 'text-danger font-semibold'}">${ipBill ? 'Running IP bill — still due' : 'Still due'} ${money(due, 2)}</p>` : ''}
-      ${dischargeOffer ? '<p class="text-body-sm text-on-surface-variant mt-2">The stay is fully paid — you can complete the discharge now.</p>' : ''}</div>`,
-    footer: `<button class="btn-secondary" data-close>Close</button>${dischargeOffer ? '<button class="btn-secondary" data-p-discharge>Discharge now</button>' : ''}${r?.received && view.bill_type !== 'PHARM' ? '<button class="btn-secondary" data-p-receipt>Print receipt</button>' : ''}<button class="${add?.actions?.length ? 'btn-secondary' : 'btn-primary'}" data-p-bill>Print bill</button>${extraButtons(add)}`,
+      ${add ? `<p class="font-label-lg text-label-lg">${heading}</p>` : ''}
+      <p class="font-title-md mt-1">${esc(view.bill_no)}</p><p class="text-body-md text-on-surface-variant">${esc(view.patient_name || '')} · ${r?.received ? `${money(r.received, 2)} received now${advance ? ' as advance' : ''}` : `total ${money(view.total, 2)}`}</p>
+      ${due > 0.005 ? `<p class="text-body-md mt-1 ${ipBill ? 'text-on-surface-variant' : 'text-danger font-semibold'}">${running ? 'Running in-patient bill — still due' : 'Still due'} ${money(due, 2)}</p>` : ''}
+      ${running && due < -0.005 ? `<p class="text-body-md mt-1 text-on-surface-variant">Advance in hand (not yet used) ${money(-due, 2)}</p>` : ''}
+      ${dischargeOffer ? '<p class="text-body-md mt-3 rounded-lg bg-info-bg px-3 py-2 text-left"><b>The bill is paid, but the patient is still admitted.</b> Press <b>Discharge now</b> to complete the discharge and release the bed, or Close to keep the patient admitted.</p>'
+        : cleared ? '<p class="text-body-md mt-3 rounded-lg bg-info-bg px-3 py-2 text-left"><b>The bill is paid, but the patient is still admitted.</b> The discharge is completed at <b>IP Bill &amp; Discharge</b> by a login with discharge rights.</p>' : ''}</div>`,
+    footer: `<button class="btn-secondary" data-close>Close</button>${r?.received && view.bill_type !== 'PHARM' ? `<button class="btn-secondary" data-p-receipt>${advance ? 'Print advance receipt' : 'Print receipt'}</button>` : ''}<button class="${add?.actions?.length || dischargeOffer ? 'btn-secondary' : 'btn-primary'}" data-p-bill>Print bill</button>${dischargeOffer ? `<button class="${add?.actions?.length ? 'btn-secondary' : 'btn-primary'}" data-p-discharge>Discharge now</button>` : ''}${extraButtons(add)}`,
     onMount(root, close) {
       wireExtra(root, close, add);
+      // both prints open on top of this window, so it is still here (with Discharge now) when the preview is closed
       root.querySelector('[data-p-receipt]')?.addEventListener('click', () => printReceipt(view, r));
       root.querySelector('[data-p-bill]').onclick = async () => { const { printBill } = await import('./views/bills.js'); printBill(view.id); };
       root.querySelector('[data-p-discharge]')?.addEventListener('click', async () => {
         close();
         const { doDischarge } = await import('./views/discharge.js');
-        try { await doDischarge({ id: view.admission.id, patient_name: view.patient_name, financial_category: view.payer_type, ip_no: view.admission.ip_no }, () => after?.()); }
+        try { await doDischarge({ id: view.admission.id, patient_name: view.patient_name, financial_category: view.payer_type, ip_no: view.admission.ip_no, bed_no: view.admission.bed_no }, () => after?.()); }
         catch (e2) { if (!e2?.handled) apiError(e2, 'Could not discharge'); }
       });
     } });
 }
 
+/** The receipt for the money just taken — the bill it belongs to, on the shared sheet, with this receipt marked. */
 export async function printReceipt(bill, r) {
-  const money0 = (r.receipts || []).find((p) => p.id);
-  if (money0) {
-    try { const { printReceipt: full } = await import('./views/op-registration.js'); full(await api.get(`/payments/${money0.id}/receipt`)); return; }
-    catch { /* fall back to the summary below */ }
-  }
-  const name = setting?.('hospital_name') || 'Hospital';
-  let full = bill;
-  try { full = await api.get(`/bills/${bill.id}`); } catch { /* print with what we have */ }
-  const items = (full.items || []).filter((i) => i.amount || i.waiver_of);
-  const adjustments = (full.settlements || []).filter((x) => x.status !== 'cancelled');
-  const paidNow = [...(r.receipts || []).map((p) => ({ no: p.receipt_no, mode: MODES[p.mode]?.label || p.mode, ref: p.reference, amount: p.amount })),
-    ...(r.settlements || []).map((x) => ({ no: x.settlement_no, mode: MODES[x.mode]?.label || x.mode, ref: x.reference || x.payer_name, amount: x.amount }))];
-  const earlier = (full.payments || []).filter((p) => !p.cancelled && !(r.receipts || []).some((x) => x.receipt_no === p.receipt_no));
-  const collector = r.receipts?.[0]?.received_by_name || state.user?.name || '';
-  const row = (l, v, b) => `<tr><td>${b ? `<b>${l}</b>` : l}</td><td style="text-align:right">${b ? `<b>${money(v, 2)}</b>` : money(v, 2)}</td></tr>`;
-  printDocument('Receipt', `
-    <div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #881D2C;padding-bottom:8px">
-      <div><div style="font-size:18px;font-weight:700">${esc(name)}</div><div>${esc(setting?.('address') || '')}</div></div>
-      <div style="text-align:right"><div style="font-size:15px;font-weight:600">Payment receipt</div><div>${esc(new Date().toLocaleString('en-IN'))}</div></div>
-    </div>
-    <p style="margin:10px 0">${esc(bill.patient_name || '')} · ${esc(bill.uhid || '')} · Bill ${esc(bill.bill_no)}</p>
-    <table class="tbl"><thead><tr><th>#</th><th>Service</th><th style="text-align:right">Qty</th><th style="text-align:right">Rate</th><th style="text-align:right">Discount</th><th style="text-align:right">Amount</th></tr></thead>
-      <tbody>${items.map((i, n) => `<tr><td>${n + 1}</td><td>${esc(i.description)}</td><td style="text-align:right">${i.qty}</td><td style="text-align:right">${money(i.rate, 2)}</td>
-        <td style="text-align:right">${i.discount > 0 ? `−${money(i.discount, 2)}` : ''}</td><td style="text-align:right">${money(i.amount, 2)}</td></tr>`).join('')}</tbody></table>
-    <table style="width:55%;margin:8px 0 0 auto">
-      ${row('Services', items.reduce((t, i) => t + (+i.amount || 0), 0))}
-      ${full.discount > 0 ? row(`Bill discount${full.discount_reason ? ` (${esc(full.discount_reason)})` : ''}`, -full.discount) : ''}
-      ${row('Bill total', full.total, true)}
-      ${adjustments.filter((x) => x.mode === 'free').map((x) => row(esc(x.payer_name === 'Package adjustment' ? 'Covered by the package' : `Free — ${x.reason || x.payer_name || 'approved'}`), -x.amount)).join('')}
-      ${adjustments.filter((x) => !['free', 'due', 'credit'].includes(x.mode)).map((x) => row(`Payer — ${esc(x.payer_name || MODES[x.mode]?.label || x.mode)}`, -x.amount)).join('')}
-      ${earlier.length ? row('Paid earlier', -earlier.reduce((t, p) => t + p.amount, 0)) : ''}
-      ${row('Paid now', -(r.received || 0), true)}
-      ${row('Balance due', r.bill?.balance ?? full.balance, true)}
-    </table>
-    <table class="tbl" style="margin-top:12px"><thead><tr><th>Receipt</th><th>Mode</th><th>Reference</th><th style="text-align:right">Amount</th></tr></thead>
-    <tbody>${paidNow.map((l) => `<tr><td>${esc(l.no)}</td><td>${esc(l.mode)}</td><td>${esc(l.ref || '—')}</td><td style="text-align:right">${money(l.amount, 2)}</td></tr>`).join('')}</tbody></table>
-    <p style="margin-top:28px;color:#526176">Collected by ${esc(collector)}. This is a computer-generated receipt.</p>`);
+  const { billDoc, receiptDoc, showDoc } = await import('./bill-print.js');
+  const taken = (r?.receipts || []).find((p) => p.id);
+  try {
+    if (taken) return showDoc(receiptDoc(await api.get(`/payments/${taken.id}/receipt`)));
+    // nothing was taken at the counter (billed to a payer, free, approved due): the bill itself shows how it was settled
+    return showDoc(billDoc(await api.get(`/bills/${bill.id}`)));
+  } catch (err) { apiError(err, 'Could not open the receipt'); }
 }
 
 export { pill };
