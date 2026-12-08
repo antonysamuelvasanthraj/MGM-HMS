@@ -4,9 +4,10 @@
  * expenses by day and by head, cuts and payouts, fuel, ambulance, dues, the in-patient
  * list and the referral statement. Figures come from the ledger and transaction tables.
  */
-import { all, today } from './db.js';
+import { all, one, today } from './db.js';
 import {receiptDeskSql} from './receipt-desk.js';
 import {collectionPolicy} from './collection-policy.js';
+import { tagReceiptRows } from './payments.js';
 
 const r2 = (v) => Math.round((+v || 0) * 100) / 100;
 const col = (key, label, type = 'text') => ({ key, label, type });
@@ -133,6 +134,30 @@ function cashClosing(desk) {
   };
 }
 
+const MODE_NAME = { cash: 'Cash', upi: 'UPI', debit_card: 'Debit card', credit_card: 'Credit card', card: 'Card', bank_transfer: 'Bank transfer', cheque: 'Cheque', netbanking: 'Net banking', wallet: 'Wallet' };
+const PAYER_NAME = { self: 'Self', insurance: 'Insurance', aarogyasri: 'Aarogyasri', scheme: 'Aarogyasri', corporate: 'Corporate', trust: 'Trust', credit: 'Credit', free: 'Free', due: 'Self' };
+const RECEIPT_KIND = { advance: 'Advance', payment: 'Payment', refund: 'Refund' };
+
+/** Bills that still carry a balance (reception bills; the pharmacy has its own due report), one line a bill. */
+function openDues(where, args, extra) {
+  const bills = all(`SELECT b.*, pt.uhid, pt.name patient, coalesce(pt.mobile,'') mobile, ${VISIT_SQL} visit,
+      (SELECT a.ip_no FROM admissions a WHERE a.encounter_id=b.encounter_id ORDER BY a.id DESC LIMIT 1) ip_no,
+      (SELECT group_concat(s.reason,'; ') FROM bill_settlements s WHERE s.bill_id=b.id AND s.mode IN ('due','credit') AND s.status<>'cancelled' AND s.reason IS NOT NULL AND s.reason<>'') due_reason
+    FROM bills b JOIN patients pt ON pt.id=b.patient_id LEFT JOIN encounters e ON e.id=b.encounter_id
+    WHERE b.status<>'cancelled' AND b.bill_type<>'PHARM' AND b.balance>0.005 AND ${where} ORDER BY b.bill_date, b.id`, ...args);
+  const rows = bills.map((b, i) => { const policy = collectionPolicy(b);
+    return { sno: i + 1, d: b.bill_date, bill_no: b.bill_no, uhid: b.uhid, patient: b.patient, mobile: b.mobile, visit: b.visit === 'IP' && b.ip_no ? `IP · ${b.ip_no}` : b.visit,
+      payer: PAYER_NAME[b.payer_type] || 'Self', total: r2(b.total), paid: r2(b.paid), balance: r2(b.balance), patient_due: r2(policy.patient_due), payer_pending: r2(policy.payer_pending),
+      remarks: b.due_reason || b.authorization_reason || b.notes || '', _bill_id: b.id, _patient_id: b.patient_id, _due: r2(policy.patient_due) }; });
+  const payer = rows.some((r) => r.payer_pending > 0.005 || r.payer !== 'Self');
+  return { ...extra, no_period: true,
+    kpis: [kpi('Bills', rows.length, 'number'), kpi('Balance due', sum(rows, 'balance')), ...(payer ? [kpi('Patient due', sum(rows, 'patient_due')), kpi('Payer pending', sum(rows, 'payer_pending'))] : [])],
+    columns: [num('sno', 'S.No.'), date('d', 'Bill Date'), col('bill_no', 'Bill No'), col('uhid', 'Patient Id'), col('patient', 'Patient Name'), col('mobile', 'Mobile'), col('visit', 'Type'),
+      ...(payer ? [col('payer', 'Payer')] : []), money('total', 'Bill Amount'), money('paid', 'Paid Amount'), money('balance', 'Balance Due'),
+      ...(payer ? [money('patient_due', 'Patient Due'), money('payer_pending', 'Payer Pending')] : []), col('remarks', 'Remarks')],
+    rows, total: ['total', 'paid', 'balance', ...(payer ? ['patient_due', 'payer_pending'] : [])] };
+}
+
 const billedWith = (where, args) => all(`SELECT b.bill_date d, p.uhid, p.name patient, bi.description item, bi.qty, round(bi.amount,2) amount, b.bill_no, b.status
   FROM bill_items bi JOIN bills b ON b.id=bi.bill_id JOIN patients p ON p.id=b.patient_id LEFT JOIN services s ON s.id=bi.service_id
   WHERE b.status<>'cancelled' AND ${where} ORDER BY b.bill_date, b.id`, ...args);
@@ -214,69 +239,98 @@ export const MGM_REPORTS = [
       return { kpis: [kpi('Total due', sum(rows, 'due')), kpi('Patient due', sum(rows.filter((r) => r.kind === 'Patient due'), 'due')), kpi('Payer due', sum(rows.filter((r) => r.kind !== 'Patient due'), 'due'))],
         columns: [date('d', 'Date'), col('desk', 'Desk'), col('uhid', 'Patient ID'), col('patient', 'Patient name'), col('bill_no', 'Bill'), col('kind', 'Type'), money('due', 'Due'), col('remarks', 'Remarks')], rows, total: ['due'] }; } },
 
-  { id: 'ip_patient_list', group: 'Reception', title: 'In-patient list — who is admitted now, days, bill and paid', perm: R, filters: [],
+  { id: 'ip_patient_list', group: 'Reception', title: 'In-patient list — who is admitted now, bed, days, bill, paid and balance', perm: R, filters: [],
     run: () => {
-      const rows = all(`SELECT p.uhid, p.name patient, coalesce(a.diagnosis,'') diagnosis, coalesce(u.name,'') consultant, a.admitted_at, coalesce(w.name,'') ward, coalesce(bd.bed_no,'') bed_no, a.ip_no,
-          CAST(julianday(date('now','localtime')) - julianday(date(a.admitted_at)) AS INTEGER) + 1 days, a.financial_category category,
+      const rows = all(`SELECT a.ip_no, p.id patient_id, p.uhid, p.name patient, coalesce(a.diagnosis,'') diagnosis, coalesce(u.name,'') consultant, a.admitted_at,
+          trim(coalesce(w.name,'') || ' ' || coalesce(bd.bed_no,'')) ward,
+          CAST(julianday(date('now','localtime')) - julianday(date(a.admitted_at)) AS INTEGER) + 1 days, a.financial_category category, a.status,
           (SELECT round(coalesce(sum(total),0),2) FROM bills x WHERE x.encounter_id=a.encounter_id AND x.status<>'cancelled') total,
-          (SELECT round(coalesce(sum(paid),0),2) FROM bills x WHERE x.encounter_id=a.encounter_id AND x.status<>'cancelled') paid
+          (SELECT round(coalesce(sum(paid),0),2) FROM bills x WHERE x.encounter_id=a.encounter_id AND x.status<>'cancelled') paid,
+          (SELECT round(coalesce(sum(balance),0),2) FROM bills x WHERE x.encounter_id=a.encounter_id AND x.status<>'cancelled') balance,
+          (SELECT x.id FROM bills x WHERE x.encounter_id=a.encounter_id AND x.bill_type='IP' AND x.status<>'cancelled' ORDER BY x.id DESC LIMIT 1) bill_id
         FROM admissions a JOIN patients p ON p.id=a.patient_id LEFT JOIN users u ON u.id=a.consultant_id LEFT JOIN beds bd ON bd.id=a.bed_id LEFT JOIN wards w ON w.id=bd.ward_id
-        WHERE a.status NOT IN ('discharged','requested','cancelled') ORDER BY u.name, a.admitted_at`).map((r, i) => ({ sno: i + 1, ...r }));
-      return { subtitle: `Patients in the hospital now (${today()}). Days count the admission day as day 1.`,
-        kpis: [kpi('In-patients', rows.length, 'number'), kpi('Total billed', sum(rows, 'total')), kpi('Paid', sum(rows, 'paid'))],
-        columns: [num('sno', 'S.No'), col('uhid', 'Patient ID'), col('patient', "Patient's name"), col('diagnosis', 'Diagnosis'), col('consultant', 'Consultant'), date('admitted_at', 'Admission date & time'), col('ward', 'Ward'), col('category', 'Category'), num('days', 'No. of days'), money('total', 'Total amt'), money('paid', 'Paid amt')],
-        rows, total: ['total', 'paid'] }; } },
+        WHERE a.status NOT IN ('discharged','requested','cancelled') ORDER BY a.admitted_at, a.id`)
+        .map((r, i) => ({ sno: i + 1, ...r, category: PAYER_NAME[r.category] || r.category || 'Self', due: r.balance > 0 ? r.balance : 0, advance: r.balance < 0 ? r2(-r.balance) : 0,
+          state: r.status === 'admitted' ? 'Admitted' : 'Discharge in progress', _patient_id: r.patient_id, _bill_id: r.bill_id, _due: r.balance > 0 ? r.balance : 0 }));
+      return { heading: `Current In-Patient List as on ${dmy(today())}`, no_period: true,
+        subtitle: 'Patients in the hospital now. Days count the admission day as day 1. Balance due is what the running bill still owes; advance held is money paid above the bill so far.',
+        kpis: [kpi('In-patients', rows.length, 'number'), kpi('Total billed', sum(rows, 'total')), kpi('Paid', sum(rows, 'paid')), kpi('Balance due', sum(rows, 'due')), kpi('Advance held', sum(rows, 'advance'))],
+        columns: [num('sno', 'S.No.'), col('ip_no', 'IP No'), col('uhid', 'Patient Id'), col('patient', 'Patient Name'), col('ward', 'Ward / Bed'), col('consultant', 'Consultant'), col('diagnosis', 'Diagnosis'),
+          col('admitted_at', 'Admitted On', 'datetime'), num('days', 'Days'), col('category', 'Category'), col('state', 'Status'), money('total', 'Bill Amount'), money('paid', 'Paid Amount'), money('due', 'Balance Due'), money('advance', 'Advance Held')],
+        rows, total: ['total', 'paid', 'due', 'advance'] }; } },
 
-  { id: 'collection_op_ip', group: 'Reception', title: 'Collection report — OP and IP, with summary', perm: R, filters: ['range', 'encounter_type', 'mode', 'doctor', 'cashier', 'referral'],
+  { id: 'collection_op_ip', group: 'Reception', title: 'Collection report — OP / IP detailed, with summary', perm: R, filters: ['range', 'encounter_type', 'mode', 'doctor', 'cashier', 'referral'],
     run: (q) => {
-      const { from, to } = range(q), w = ['p.cancelled=0', 'p.pay_date BETWEEN ? AND ?'], args = [from, to];
+      const { from, to } = range(q), w = ['p.cancelled=0', 'p.pay_date BETWEEN ? AND ?', `${receiptDeskSql()}='reception'`], args = [from, to];
       if (q.mode) { w.push('p.mode=?'); args.push(q.mode); }
       if (q.doctor_id) { w.push('coalesce(b.doctor_id,e.doctor_id)=?'); args.push(q.doctor_id); }
       if (q.user_id) { w.push('p.received_by=?'); args.push(q.user_id); }
       if (q.referral_id) { w.push('pt.referral_doctor_id=?'); args.push(q.referral_id); }
       if (q.encounter_type) { w.push(`${VISIT_SQL}=?`); args.push(q.encounter_type); }
-      const rows = all(`SELECT p.id pid, p.receipt_no, substr(p.created_at,1,16) at, b.bill_no, b.bill_date, b.total bill_total, b.discount bill_disc, pt.uhid, pt.name patient,
-          coalesce(d.name,'') doctor, coalesce(rf.name,'') referral, ${VISIT_SQL} visit, coalesce(a.ip_no,'') ip_no,
-          a.status adm_status, a.discharged_at, p.created_at paid_at,
-          b.total - (SELECT coalesce(sum(x.amount),0) FROM payments x WHERE x.bill_id=p.bill_id AND x.cancelled=0 AND (x.created_at < p.created_at OR (x.created_at=p.created_at AND x.id<=p.id))) bill_balance,
-          p.mode, p.amount, coalesce(u.name,'') cashier,
-          coalesce((SELECT group_concat(substr(i.description,1,38), '; ') FROM bill_items i WHERE i.bill_id=b.id AND i.amount>0),'') particulars
+      // every receipt of the period in the order the money came in; a refund is a line of its own with a minus amount.
+      // Bill Amount = the bill before its discount; Pending = what the bill still owed right after this receipt.
+      const paid = tagReceiptRows(all(`SELECT p.id, p.bill_id, p.receipt_no, p.created_at paid_at, b.bill_no, b.bill_date, b.total bill_total, b.discount bill_disc, pt.id patient_id, pt.uhid, pt.name patient,
+          ${VISIT_SQL} visit, (SELECT a.ip_no FROM admissions a WHERE a.encounter_id=b.encounter_id ORDER BY a.id DESC LIMIT 1) ip_no,
+          b.balance + (SELECT coalesce(sum(x.amount),0) FROM payments x WHERE x.bill_id=p.bill_id AND x.cancelled=0 AND (x.created_at > p.created_at OR (x.created_at=p.created_at AND x.id>p.id))) pending_after,
+          p.mode, p.amount, coalesce(u.name,'') cashier
         FROM payments p JOIN bills b ON b.id=p.bill_id JOIN patients pt ON pt.id=p.patient_id
-        LEFT JOIN encounters e ON e.id=b.encounter_id LEFT JOIN admissions a ON a.encounter_id=b.encounter_id
-        LEFT JOIN users d ON d.id=coalesce(b.doctor_id,e.doctor_id) LEFT JOIN users u ON u.id=p.received_by
-        LEFT JOIN referral_sources rf ON rf.id=pt.referral_doctor_id
-        WHERE ${w.join(' AND ')} ORDER BY p.created_at, p.id`, ...args);
-      // IP receipts: advance while admitted, part / final settlement after the discharge, refunds negative
-      const stage = (r) => r.visit !== 'IP' ? '' : r.amount < 0 ? 'Refund'
-        : (r.adm_status !== 'discharged' || !r.discharged_at || r.paid_at <= r.discharged_at) ? 'Advance' : (r.bill_balance <= 0.005 ? 'Final settlement' : 'Part payment');
-      const MODE = (m) => (m === 'cash' ? 'Cash' : /card/.test(m) ? 'Card' : ['upi', 'bank_transfer', 'wallet', 'online'].includes(m) ? 'Online' : 'Others');
-      const line = (r) => ({ section: r.visit === 'IP' ? 'B · IP' : 'A · OP', at: r.at, uhid: r.uhid, patient: r.patient, receipt_no: r.receipt_no, bill_no: r.bill_no, bill_date: r.bill_date,
-        doctor: r.doctor, referral: r.referral, ip_no: r.ip_no, stage: stage(r), particulars: r.particulars, bill_total: r2(r.bill_total), bill_disc: r2(r.bill_disc),
-        amount: r2(r.amount), pending: r2(Math.max(0, r.bill_balance)), mode: r.mode, cashier: r.cashier });
-      const op = rows.filter((r) => r.visit === 'OP'), ip = rows.filter((r) => r.visit === 'IP');
-      const total = (list) => r2(list.reduce((s, r) => s + r.amount, 0));
-      const received = (list) => r2(list.filter((r) => r.amount > 0).reduce((s, r) => s + r.amount, 0));
-      const refunds = (list) => r2(-list.filter((r) => r.amount < 0).reduce((s, r) => s + r.amount, 0));
-      const out = [];
-      const block = (label, list) => { out.push(...list.map(line)); out.push({ section: label, receipt_no: `${label} total`, amount: total(list), bold: true }); };
-      if (!q.encounter_type || q.encounter_type === 'OP') block('A · OP', op);
-      if (!q.encounter_type || q.encounter_type === 'IP') block('B · IP', ip);
-      const sumRow = (label, v, bold) => out.push({ section: 'Summary', receipt_no: label, amount: v, ...(bold ? { bold: true } : {}) });
-      sumRow('GRAND TOTAL (OP + IP)', total(rows), true);
-      for (const m of ['Cash', 'Card', 'Online', 'Others']) { const v = total(rows.filter((r) => MODE(r.mode) === m)); if (v || m !== 'Others') sumRow(`Amount collected in ${m} (OP ${total(op.filter((r) => MODE(r.mode) === m))} · IP ${total(ip.filter((r) => MODE(r.mode) === m))})`, v); }
-      sumRow('Total amount collected', received(rows), true);
-      sumRow('Total refund', -refunds(rows));
-      sumRow('Total collected (minus refund)', total(rows), true);
-      const byMode = new Map(); for (const r of rows) byMode.set(r.mode, r2((byMode.get(r.mode) || 0) + r.amount));
-      for (const [m, v] of [...byMode].sort()) sumRow(`Payments — ${m}`, v);
-      const discount = r2(all(`SELECT coalesce(sum(discount),0) d FROM bills WHERE status<>'cancelled' AND bill_date BETWEEN ? AND ?`, from, to)[0]?.d);
-      return { subtitle: `Receipts from ${dmy(from)} to ${dmy(to)}${q.encounter_type ? ` · ${q.encounter_type} only` : ''}. OP or IP follows the bill's visit. Advances are listed once as received and not counted again against the final IP bill. Discounts (₹${discount}) are separate and not part of collection.`,
-        kpis: [kpi('OP collection', total(op)), kpi('IP collection', total(ip)), kpi('Grand total', total(rows)), kpi('Refunds', refunds(rows)), kpi('Net collection', total(rows)), kpi('Discounts given', discount)],
-        columns: [col('section', 'Section'), col('at', 'Paid date'), col('uhid', 'Patient Id'), col('patient', 'Patient name'), col('receipt_no', 'Receipt no.'), col('bill_no', 'Bill no'), date('bill_date', 'Bill date'),
-          col('doctor', 'Doctor'), col('referral', 'Referral doctor'), col('ip_no', 'IP no'), col('stage', 'IP receipt'), col('particulars', 'Particulars'), money('bill_total', 'Bill amount'), money('bill_disc', 'Discount'),
-          money('amount', 'Paid amount'), money('pending', 'Pending amount'), col('mode', 'Payment type'), col('cashier', 'Created by')],
-        rows: out };
+        LEFT JOIN encounters e ON e.id=b.encounter_id LEFT JOIN users u ON u.id=p.received_by
+        WHERE ${w.join(' AND ')} ORDER BY p.created_at, p.id`, ...args));
+      const all_ = !q.encounter_type, ipOnly = q.encounter_type === 'IP';
+      let n = 0;
+      const rows = paid.map((r) => ({ sno: ++n, visit: r.visit, at: r.paid_at, uhid: r.uhid, patient: r.patient, receipt_no: r.receipt_no, bill_no: r.bill_no, bill_date: r.bill_date,
+        ip_no: r.visit === 'IP' ? r.ip_no || '' : '', kind: RECEIPT_KIND[r.kind] || 'Payment', bill_total: r2(r.bill_total + r.bill_disc), bill_disc: r2(r.bill_disc), amount: r2(r.amount),
+        pending: r2(Math.max(0, r.pending_after)), mode: `${MODE_NAME[r.mode] || r.mode}${r.amount < 0 ? ' refund' : ''}`, cashier: r.cashier, _patient_id: r.patient_id, _bill_id: r.bill_id }));
+      const inflow = (list) => r2(list.filter((r) => r.amount > 0).reduce((s, r) => s + r.amount, 0));
+      const outflow = (list) => r2(-list.filter((r) => r.amount < 0).reduce((s, r) => s + r.amount, 0));
+      const net = (list) => r2(list.reduce((s, r) => s + r.amount, 0));
+      // a bill with two receipts in the period is one bill: its amount and discount are counted once in the total line
+      const bills = new Map(); for (const r of paid) bills.set(r.bill_id, r);
+      const totals = { bill_total: r2([...bills.values()].reduce((s, r) => s + r.bill_total + r.bill_disc, 0)), bill_disc: r2([...bills.values()].reduce((s, r) => s + r.bill_disc, 0)), amount: net(paid) };
+      const GROUP = (m) => (m === 'cash' ? 'cash' : /card/.test(m) ? 'card' : ['upi', 'bank_transfer', 'netbanking', 'wallet', 'online'].includes(m) ? 'online' : 'other');
+      const by = (g) => inflow(paid.filter((r) => GROUP(r.mode) === g));
+      const summary = { cash: by('cash'), card: by('card'), online: by('online'), other: by('other'), received: inflow(paid), refund: outflow(paid), net: net(paid) };
+      const byMode = new Map(); for (const r of paid) byMode.set(r.mode, r2((byMode.get(r.mode) || 0) + r.amount));
+      const modes = [...byMode].sort((a, b) => b[1] - a[1]).map(([m, v], i) => ({ sno: i + 1, mode: MODE_NAME[m] || m, amount: v }));
+      // money the payers sent in (insurance, Aarogyasri, corporate) is collection too, but it is not a patient receipt: it has a table of its own
+      const payer = q.doctor_id || q.user_id || q.referral_id ? [] : all(`SELECT r.received_on d, r.receipt_no, s.payer_name, s.mode payer_type, b.bill_no, pt.uhid, pt.name patient, r.mode, r.amount
+        FROM settlement_receipts r JOIN bill_settlements s ON s.id=r.settlement_id JOIN bills b ON b.id=s.bill_id JOIN patients pt ON pt.id=b.patient_id LEFT JOIN encounters e ON e.id=b.encounter_id
+        WHERE r.received_on BETWEEN ? AND ? AND b.bill_type<>'PHARM' ${q.mode ? 'AND r.mode=?' : ''} ${q.encounter_type ? `AND ${VISIT_SQL}=?` : ''} ORDER BY r.received_on, r.id`,
+        from, to, ...(q.mode ? [q.mode] : []), ...(q.encounter_type ? [q.encounter_type] : []))
+        .map((r, i) => ({ sno: i + 1, ...r, payer_name: r.payer_name || PAYER_NAME[r.payer_type] || r.payer_type, mode: MODE_NAME[r.mode] || r.mode }));
+      const payerIn = sum(payer, 'amount');
+      const discount = r2(all(`SELECT coalesce(sum(b.discount),0) d FROM bills b LEFT JOIN encounters e ON e.id=b.encounter_id
+        WHERE b.status<>'cancelled' AND b.bill_type<>'PHARM' AND b.bill_date BETWEEN ? AND ? ${q.encounter_type ? `AND ${VISIT_SQL}=?` : ''}`, from, to, ...(q.encounter_type ? [q.encounter_type] : []))[0]?.d);
+      const op = paid.filter((r) => r.visit === 'OP'), ip = paid.filter((r) => r.visit === 'IP');
+      const split = [['OP', op], ['IP', ip]].map(([visit, list]) => ({ visit, receipts: list.length, received: inflow(list), refund: outflow(list), net: net(list) }));
+      return {
+        heading: `${q.encounter_type || 'OP and IP'} Detailed Report from ${dmy(from)} to ${dmy(to)}`,
+        subtitle: `Receipts taken at the reception counters${q.encounter_type ? `, ${q.encounter_type} only` : ''}. OP or IP follows the visit of the bill. A bill with more than one receipt is counted once in the Bill Amount and Discount totals. Pharmacy counter receipts are in the pharmacy reports.`,
+        print_kpis: false, print_note: false, total_label: 'Total Received Amount',
+        kpis: [...(all_ ? [kpi('OP collection', net(op)), kpi('IP collection', net(ip))] : []), kpi('Receipts', paid.length, 'number'), kpi('Total collected', summary.received), kpi('Refunds', summary.refund),
+          kpi('Collected (minus refund)', summary.net), ...(payerIn ? [kpi('Received from payers', payerIn)] : []), kpi('Discounts given', discount)],
+        columns: [num('sno', 'S.No.'), ...(all_ ? [col('visit', 'Type')] : []), col('at', 'Paid Date', 'datetime'), col('uhid', 'Patient Id'), col('patient', 'Patient Name'), col('receipt_no', 'Receipt No.'),
+          col('bill_no', 'Bill No'), date('bill_date', 'Bill Date'), ...(ipOnly ? [col('ip_no', 'IP No'), col('kind', 'Receipt')] : []),
+          money('bill_total', 'Bill Amount'), money('bill_disc', 'Discount'), money('amount', 'Paid Amount'), money('pending', 'Pending Amount'), col('mode', 'Payment Type'), col('cashier', 'Created By')],
+        rows, totals,
+        blocks: [
+          { title: 'Summary', columns: [money('cash', 'Amount Collected In Cash'), money('card', 'Amount Collected In Card'), money('online', 'Amount Collected In Online'),
+            ...(summary.other ? [money('other', 'Amount Collected In Cheque / Other')] : []), money('received', 'Total Amount Collected'), money('refund', 'Total Refund'), money('net', 'Total Collected (minus Refund)')], rows: [summary] },
+          ...(all_ ? [{ title: 'OP and IP', columns: [col('visit', 'Type'), num('receipts', 'Receipts'), money('received', 'Amount Collected'), money('refund', 'Refund'), money('net', 'Collected (minus Refund)')],
+            rows: split, total: ['receipts', 'received', 'refund', 'net'] }] : []),
+          { title: 'Payments', columns: [num('sno', 'S.No.'), col('mode', 'Payment Mode'), money('amount', 'Amount')], rows: modes, total: ['amount'] },
+          ...(payer.length ? [{ title: 'Money received from payers (insurance, Aarogyasri, corporate) — not counted above', columns: [num('sno', 'S.No.'), date('d', 'Received On'), col('receipt_no', 'Receipt No.'),
+            col('payer_name', 'Payer'), col('bill_no', 'Bill No'), col('uhid', 'Patient Id'), col('patient', 'Patient Name'), col('mode', 'Payment Mode'), money('amount', 'Amount')], rows: payer, total: ['amount'] }] : []),
+        ],
+      };
     } },
+
+  /* The bills behind "Due today" and "Patient receivables" on the reception dashboard: one line a bill, the same bills and the same balance the dashboard adds up. */
+  { id: 'dues_of_day', group: 'Reception', title: 'Dues of the day — bills of that day not fully paid', perm: R, filters: ['asof'],
+    run: (q) => openDues('b.bill_date=?', [q.to], { heading: `Due Report of ${dmy(q.to)}`, subtitle: 'Bills raised on this day that still carry a balance. Balance due = patient due + payer pending.' }) },
+  { id: 'dues_open', group: 'Reception', title: 'All open dues — every bill with a balance', perm: R, filters: ['asof', 'encounter_type'],
+    run: (q) => openDues(`b.bill_date<=?${q.encounter_type ? ` AND ${VISIT_SQL}=?` : ''}`, [q.to, ...(q.encounter_type ? [q.encounter_type] : [])],
+      { heading: `Open Dues as on ${dmy(q.to)}${q.encounter_type ? ` — ${q.encounter_type}` : ''}`, subtitle: 'Every bill that still carries a balance, oldest first. The running bill of a patient who is still admitted is included. Pharmacy bills are in the pharmacy due report.' }) },
 
   { id: 'due_report', group: 'Reception', title: 'Due report — pending and excess by bill', perm: R, filters: ['range', 'encounter_type', 'dueexcess'],
     run: (q) => {
@@ -293,7 +347,7 @@ export const MGM_REPORTS = [
         if (q.dueexcess === 'due' ? due <= 0.5 : q.dueexcess === 'excess' ? excess <= 0.5 : (due <= 0.5 && excess <= 0.5)) return [];
         return [{ sno: ++n, d: b.bill_date, uhid: b.uhid, patient: b.patient, bill_no: b.bill_no, mobile: b.mobile,
           status: excess > 0.5 ? 'Excess' : b.paid > 0 ? 'Part paid' : 'Pending', total: r2(b.total), paid: r2(b.paid), due, excess,
-          remarks: b.due_reason || b.authorization_reason || b.notes || '' }];
+          remarks: b.due_reason || b.authorization_reason || b.notes || '', _bill_id: b.id, _patient_id: b.patient_id, _due: due }];
       });
       return { subtitle: `Due report from ${dmy(from)} to ${dmy(to)}${q.encounter_type ? ` · ${q.encounter_type}` : ''}. Due is what the patient still owes; excess is money held beyond the bill.`,
         kpis: [kpi('Bills listed', rows.length, 'number'), kpi('Total due', sum(rows, 'due')), kpi('Total excess', sum(rows, 'excess'))],
@@ -302,47 +356,60 @@ export const MGM_REPORTS = [
         rows, total: ['total', 'paid', 'due', 'excess'] };
     } },
 
-  { id: 'category_wise', group: 'Reception', title: 'Category-wise report — summary, detailed, toggle down, doctor-wise', perm: R, filters: ['range', 'svc_category', 'report_type', 'encounter_type'],
+  /* The old system's category-wise report, four ways: Summary (one line a category), Detailed (every service line),
+     Toggle down (the categories, each opening to its service lines) and Doctor wise (the bills of each consultant). */
+  { id: 'category_wise', group: 'Reception', title: 'Category-wise report — summary, detailed, toggle down, doctor-wise', perm: R, filters: ['range', 'svc_category', 'report_type', 'biller', 'encounter_type'],
     run: (q) => {
       const { from, to } = range(q), w = ["b.status<>'cancelled'", "b.bill_type<>'PHARM'", 'b.bill_date BETWEEN ? AND ?', 'i.amount<>0'], args = [from, to];
       if (q.encounter_type) { w.push(`${VISIT_SQL}=?`); args.push(q.encounter_type); }
-      const raw = all(`SELECT b.id bid, b.bill_no, substr(b.created_at,1,16) at, pt.uhid, pt.name patient, coalesce(d.name,'Direct / unassigned') doctor,
+      if (q.user_id) { w.push('coalesce(i.created_by, b.created_by)=?'); args.push(q.user_id); }
+      // every charge line of the bills of the period, with the category the old register would file it under
+      const items = all(`SELECT b.id bid, b.bill_no, b.created_at at, pt.id patient_id, pt.uhid, pt.name patient, coalesce(d.name,'Direct / unassigned') doctor,
           i.category icat, i.description, i.qty, i.amount, i.batch_id, i.discount line_disc, b.discount bill_disc
         FROM bill_items i JOIN bills b ON b.id=i.bill_id JOIN patients pt ON pt.id=b.patient_id
         LEFT JOIN encounters e ON e.id=b.encounter_id LEFT JOIN users d ON d.id=coalesce(b.doctor_id,e.doctor_id)
-        WHERE ${w.join(' AND ')} ORDER BY b.created_at, b.id, i.id`, ...args);
-      // one line per bill and category, the way the old report listed them
-      const per = new Map();
-      for (const r of raw) {
-        const category = serviceCategory({ category: r.icat, description: r.description, batch_id: r.batch_id });
-        if (q.svc_category && category !== q.svc_category) continue;
-        const key = `${r.bid}|${category}`, cur = per.get(key) || { at: r.at, uhid: r.uhid, patient: r.patient, bill_no: r.bill_no, category, doctor: r.doctor, qty: 0, amount: 0, disc: 'No' };
-        cur.qty += +r.qty || 0; cur.amount = r2(cur.amount + r.amount);
-        if (+r.line_disc > 0 || +r.bill_disc > 0) cur.disc = 'YES';
-        per.set(key, cur);
-      }
-      const detail = [...per.values()];
+        WHERE ${w.join(' AND ')} ORDER BY b.created_at, b.id, i.id`, ...args)
+        .map((r) => ({ at: r.at, uhid: r.uhid, patient: r.patient, bill_no: r.bill_no, bid: r.bid, category: serviceCategory({ category: r.icat, description: r.description, batch_id: r.batch_id }),
+          service: r.description, qty: +r.qty || 0, doctor: r.doctor, disc: +r.line_disc > 0 || +r.bill_disc > 0 ? 'YES' : 'No', amount: r2(r.amount), _patient_id: r.patient_id, _bill_id: r.bid }))
+        .filter((r) => !q.svc_category || r.category === q.svc_category);
       const type = ['summary', 'detailed', 'toggle', 'doctor'].includes(q.report_type) ? q.report_type : 'summary';
-      const grand = r2(detail.reduce((s, r) => s + r.amount, 0));
-      const byCat = new Map(); for (const r of detail) { const c = byCat.get(r.category) || { name: r.category, qty: 0, amount: 0 }; c.qty += r.qty; c.amount = r2(c.amount + r.amount); byCat.set(r.category, c); }
+      const lineCount = (n) => `${n} line${n === 1 ? '' : 's'}`;
+      const grand = sum(items, 'amount'), units = sum(items, 'qty');
+      const byCat = new Map();
+      for (const r of items) { const c = byCat.get(r.category) || { name: r.category, qty: 0, amount: 0, lines: 0 }; c.qty = r2(c.qty + r.qty); c.amount = r2(c.amount + r.amount); c.lines++; byCat.set(r.category, c); }
       const cats = [...byCat.values()].sort((a, b) => a.name.localeCompare(b.name));
-      const TITLE = { summary: 'SUMMARY', detailed: 'DETAILED', toggle: 'TOGGLE DOWN', doctor: 'DOCTOR WISE' }[type];
-      const subtitle = `Category wise report ${TITLE} from ${dmy(from)} to ${dmy(to)}${q.encounter_type ? ` in '${q.encounter_type}'` : ''}${q.svc_category ? ` · ${q.svc_category}` : ''}. Pharmacy counter sales are not included.`;
-      const kpis = [kpi('Total amount', grand), kpi('Categories', cats.length, 'number'), kpi('Lines', detail.length, 'number')];
-      if (type === 'summary') {
-        const rows = cats.map((c, i) => ({ sno: i + 1, name: c.name, qty: c.qty, amount: c.amount }));
-        rows.push({ name: 'Total', qty: sum(rows, 'qty'), amount: grand, bold: true });
-        return { subtitle, kpis, columns: [num('sno', 'S.No.'), col('name', 'Name'), num('qty', 'Quantity'), money('amount', 'Total amount')], rows };
+      const TITLE = { summary: 'Summary', detailed: 'Detailed', toggle: 'Toggle Down', doctor: 'Doctor Wise' }[type];
+      const by = q.user_id ? one('SELECT name FROM users WHERE id=?', q.user_id) : '';
+      const base = {
+        heading: `Category Wise Report ${TITLE} from ${dmy(from)} to ${dmy(to)}${q.encounter_type ? ` in '${q.encounter_type}'` : ''}${by ? ` by '${by}'` : ''}`,
+        subtitle: 'Charges on the bills of the period, by bill date. Pharmacy counter sales are in the pharmacy sales report.',
+        print_kpis: false, print_note: false,
+        kpis: [kpi('Total amount', grand), kpi('Categories', cats.length, 'number'), kpi('Charge lines', items.length, 'number'), kpi('Bills', new Set(items.map((r) => r.bid)).size, 'number')],
+      };
+      if (type === 'summary') return { ...base, columns: [num('sno', 'S.No.'), col('name', 'Name'), num('qty', 'Quantity'), money('amount', 'Total Amount')],
+        rows: cats.map((c, i) => ({ sno: i + 1, name: c.name, qty: c.qty, amount: c.amount })), totals: { qty: units, amount: grand } };
+      const lineCols = [num('sno', 'Sl.No'), col('at', 'Bill Date', 'datetime'), col('uhid', 'Patient Id'), col('patient', 'Patient Name'), col('bill_no', 'Order No'), col('category', 'Category'), col('service', 'Service'),
+        num('qty', 'Qty'), col('doctor', 'Consultant Name'), col('disc', 'Is Discount Bill'), money('amount', 'Total')];
+      const sorted = [...items].sort((a, b) => a.category.localeCompare(b.category) || a.at.localeCompare(b.at));
+      if (type === 'detailed') return { ...base, columns: lineCols, rows: sorted.map((r, i) => ({ sno: i + 1, ...r })), totals: { qty: units, amount: grand } };
+      if (type === 'toggle') {
+        // the categories; each opens to its service lines. On screen a category is pressed to open it; paper and Excel carry the ones that are open.
+        const rows = [];
+        for (const c of cats) { let n = 0; rows.push({ _head: c.name, _note: lineCount(c.lines), category: c.name, service: lineCount(c.lines), qty: c.qty, amount: c.amount, bold: true }); for (const r of sorted) if (r.category === c.name) rows.push({ sno: ++n, _in: c.name, ...r }); }
+        return { ...base, columns: lineCols, rows, totals: { qty: units, amount: grand }, collapsible: true, group_label: 'categories', sortable: false };
       }
-      const columns = [num('sno', 'Sl.No'), col('at', 'Bill date'), col('uhid', 'Patient Id'), col('patient', 'Patient name'), col('bill_no', 'Order no'), col('category', 'Category'),
-        col('doctor', 'Consultant name'), col('disc', 'Is discount bill'), money('amount', 'Total')];
-      const rows = []; let n = 0;
-      const lines = (list) => list.forEach((r) => rows.push({ sno: ++n, ...r }));
-      if (type === 'detailed') lines([...detail].sort((a, b) => a.category.localeCompare(b.category) || a.at.localeCompare(b.at)));
-      else if (type === 'toggle') for (const c of cats) { rows.push({ category: c.name, bill_no: `${c.qty} item(s)`, amount: c.amount, bold: true }); lines(detail.filter((r) => r.category === c.name)); }
-      else { const docs = [...new Set(detail.map((r) => r.doctor))].sort(); for (const dname of docs) { const list = detail.filter((r) => r.doctor === dname); rows.push({ doctor: dname, bill_no: `${list.length} line(s)`, amount: r2(list.reduce((s, r) => s + r.amount, 0)), bold: true }); lines(list.sort((a, b) => a.category.localeCompare(b.category) || a.at.localeCompare(b.at))); } }
-      rows.push({ category: 'Total', amount: grand, bold: true });
-      return { subtitle, kpis, columns, rows };
+      // doctor wise: one line per bill and category under each consultant, as the old register listed them
+      const per = new Map();
+      for (const r of items) { const key = `${r.bid}|${r.category}`, cur = per.get(key) || { at: r.at, uhid: r.uhid, patient: r.patient, bill_no: r.bill_no, category: r.category, doctor: r.doctor, disc: 'No', amount: 0, _patient_id: r._patient_id, _bill_id: r._bill_id };
+        cur.amount = r2(cur.amount + r.amount); if (r.disc === 'YES') cur.disc = 'YES'; per.set(key, cur); }
+      const detail = [...per.values()], rows = [];
+      for (const name of [...new Set(detail.map((r) => r.doctor))].sort()) {
+        const list = detail.filter((r) => r.doctor === name).sort((a, b) => a.category.localeCompare(b.category) || a.at.localeCompare(b.at)); let n = 0;
+        rows.push({ _head: name, _note: lineCount(list.length), doctor: name, bill_no: lineCount(list.length), amount: sum(list, 'amount'), bold: true });
+        for (const r of list) rows.push({ sno: ++n, _in: name, ...r });
+      }
+      return { ...base, columns: [num('sno', 'Sl.No'), col('at', 'Bill Date', 'datetime'), col('uhid', 'Patient Id'), col('patient', 'Patient Name'), col('bill_no', 'Order No'), col('category', 'Category'),
+        col('doctor', 'Consultant Name'), col('disc', 'Is Discount Bill'), money('amount', 'Total')], rows, totals: { amount: grand }, collapsible: true, group_label: 'consultants', open_all: true, sortable: false };
     } },
 
   { id: 'referral_statement', group: 'Finance', title: 'Referral statement — patient, referred by, final, discount, proceeds', perm: F, filters: ['range'],

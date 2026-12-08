@@ -620,3 +620,21 @@ html[data-theme="calm"] #topbar #user-initials { background: rgb(var(--c-accent)
 .stay-lines details > summary::-webkit-details-marker { display: none; }
 .stay-lines details > summary .stay-chev { transition: transform .12s ease; }
 .stay-lines details[open] > summary .stay-chev { transform: rotate(90deg); }
+
+/* Report tables (report-sheet.js): a number, a date or a bill number is never broken across two lines; a wide report gets closer cells. */
+.tbl.rep td.nw, .tbl.rep th.nw { white-space: nowrap; }
+.tbl.rep-dense thead th { padding-left: 8px; padding-right: 8px; }
+/* the buttons of a row (Collect, Open) stay in view when a wide list is scrolled sideways */
+.tbl.rep th.rep-act, .tbl.rep td.rep-act { position: sticky; right: 0; }
+.tbl.rep td.rep-act { background: #fff; box-shadow: -8px 0 8px -8px rgba(23, 43, 77, .28); }
+.tbl.rep-dense tbody td, html[data-theme="calm"] .tbl.rep-dense tbody td { height: 38px; padding: 5px 8px; font-size: 13px; line-height: 1.3; }
+/* a folded report (categories, consultants) keeps its last column, the amount, in view while the others scroll sideways */
+.tbl.rep th.rep-pin, .tbl.rep td.rep-pin { position: sticky; right: 0; }
+.tbl.rep thead th.rep-pin { z-index: 11; }
+.tbl.rep td.rep-pin { background: #fff; box-shadow: -8px 0 8px -8px rgba(23, 43, 77, .28); }
+.tbl.rep tr[class~="bg-surface-container-low"] > td.rep-pin { background: #f5f7fa; }
+/* A bold row or cell of a table (a total line, the head of a group, a net amount): the cell rule of .tbl sets its own weight,
+   so the bold has to be named here to reach the cell. Written as [class~=…] so the stylesheet build does not take it for a utility. */
+.tbl tbody tr[class~="font-semibold"] > td, .tbl tbody td[class~="font-semibold"] { font-weight: 600; }
+.tbl tbody tr[class~="font-bold"] > td, .tbl tbody td[class~="font-bold"] { font-weight: 700; }
+.tbl tbody td[class~="font-medium"] { font-weight: 500; }

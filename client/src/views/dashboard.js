@@ -15,6 +15,7 @@ import { chart } from '../charts.js';
 import { NAV } from '../shell/nav.js';
 import { collectBill } from '../collect.js';
 import { exportWorkbook } from '../excel.js';
+import { openReport } from '../report-sheet.js';
 
 const VIEW_LABEL = { work:'Staff workspace', owner: 'Owner', reception: 'Reception', doctor: 'Doctor', pharmacy: 'Pharmacy', lab: 'Laboratory', nurse: 'Nursing / IP', insurance: 'Insurance desk', quality: 'Quality' };
 const PRESETS = [['today', 'Today'], ['yesterday', 'Yesterday'], ['7d', 'Last 7 days'], ['30d', 'Last 30 days'], ['week', 'This week'], ['month', 'This month'], ['last_month', 'Last month'], ['year', 'This FY'], ['custom', 'Custom']];
@@ -119,6 +120,10 @@ export async function mount(ctx) {
 
   bind(root, 'click', '[data-view]', (e, b) => { f.view = b.dataset.view; f.preset = ''; f.tab = 'overview'; load(); });
   bind(root, 'click', '[data-go]', (e, b) => navigate(b.dataset.go));
+  // a figure opens the list it was counted from; money taken from that list refreshes the board
+  bind(root, 'click', '[data-list]', (e, b) => { e.stopPropagation(); openReport({ id: b.dataset.list, query: JSON.parse(b.dataset.q || '{}'), title: b.dataset.listTitle || '', after: load }); });
+  bind(root, 'click', '[data-queue]', (e, b) => { f.rtab = b.dataset.queue; paint(); root.querySelector('[data-work-queues]')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); });
+  bind(root, 'keydown', '[role=button][tabindex]', (e, b) => { if (e.target === b && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); b.click(); } });
   // a ready report opens straight away — lab and imaging each print their own
   bind(root, 'click', '[data-open-report]', async (e, b) => {
     if (b.dataset.cat === 'imaging') (await import('./imaging.js')).printImagingReport(+b.dataset.openReport);
@@ -316,11 +321,24 @@ function taskPanel(view) {
 }
 
 const tiles = (list, cols = 4) => `<div class="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-${cols} gap-3">${list.map(kpi).join('')}</div>`;
-/** Compact figure tile for dense ERP-style strips. */
-const mini = ({ label, value, sub = '', tone = '' , go: route = '' }) => `<div class="card dashboard-mini px-3 py-2.5 ${route ? 'cursor-pointer hover:bg-surface-container-low' : ''}" ${route ? `data-go="${route}"` : ''}>
-  <div class="font-label-sm text-label-sm uppercase tracking-wider text-on-surface-variant truncate" title="${esc(label)}">${esc(label)}</div>
+/**
+ * The list behind a figure. A figure on a board is never a dead number: pressing it opens the patients, bills or
+ * receipts it was counted from, in a window (report-sheet.js) with search, Print, Excel and CSV.
+ * `day` is the day the board shows; `more` adds filters of the report.
+ */
+const dayList = (id, day, title = '', more = {}) => ({ id, title, query: { preset: 'custom', from: day, to: day, ...more } });
+const listAttrs = (list) => (list ? ` data-list="${esc(list.id)}" data-q="${esc(JSON.stringify(list.query || {}))}" data-list-title="${esc(list.title || '')}"` : '');
+/** One number inside a tile that carries two (paid / free): each opens its own list. */
+const listLink = (text, list, cls = 'font-semibold') => `<button type="button" class="tabular-nums ${cls} hover:underline underline-offset-4"${listAttrs(list)} title="Open the list">${text}</button>`;
+const PRESS = '<span class="material-symbols-outlined text-[14px] align-middle text-on-surface-variant" aria-hidden="true">open_in_new</span>';
+/** Compact figure tile for dense ERP-style strips. `go` opens a screen, `list` the list behind the number, `queue` a work-queue tab below. */
+const mini = ({ label, value, sub = '', tone = '', go: route = '', list = null, queue = '' }) => {
+  const press = route || list || queue;
+  return `<div class="card dashboard-mini px-3 py-2.5 ${press ? 'cursor-pointer hover:bg-surface-container-low' : ''}" ${route ? `data-go="${route}"` : ''}${listAttrs(list)}${queue ? ` data-queue="${queue}"` : ''}${press ? ` role="button" tabindex="0" title="${list ? 'Open the list' : queue ? 'Show this queue below' : 'Open'}"` : ''}>
+  <div class="font-label-sm text-label-sm uppercase tracking-wider text-on-surface-variant truncate" title="${esc(label)}">${esc(label)}${list ? ` ${PRESS}` : ''}</div>
   <div class="text-title-lg font-semibold tabular-nums ${tone ? `text-${tone}` : ''}">${value}</div>
   ${sub ? `<div class="text-body-sm text-on-surface-variant truncate">${sub}</div>` : ''}</div>`;
+};
 const minis = (list, cls = 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6') => `<div class="grid ${cls} gap-2.5">${list.map(mini).join('')}</div>`;
 const chartCard = (title, sel, { sub = '', span = '', actions = '' } = {}) => card({ title, subtitle: sub, className: span, actions, body: `<div data-chart="${sel}" class="min-h-[200px]"></div>` });
 const grid2 = (...cards) => `<div class="grid grid-cols-1 xl:grid-cols-2 gap-4 items-start">${cards.join('')}</div>`;
@@ -400,20 +418,21 @@ function stockRows(d, f) {
 function pharmacy(d, f) {
   const k = d.kpis, g = d.grn, s = d.series;
   const exp = f.expiry === 'all' ? d.expiry : d.expiry.filter((e) => e.bucket === f.expiry);
+  const L = (id, title, more) => dayList(id, d.to, title, more);   // the list behind a figure, for the day on the board
   return `${sessionDueCard(d)}
     ${minis([
       { label: 'Sales today (net)', value: m2(k.sales), sub: `${n0(k.bills)} bills · returns ${compactMoney(k.returns)}` },
-      { label: 'OP sales', value: m2(k.op_sales) },
-      { label: 'IP consumption', value: m2(k.ip_consumption), sub: 'Charged to IP bills' },
-      { label: 'Collected today', value: m2((+k.cash || 0) + (+k.upi || 0) + (+k.card || 0)), tone: 'success', sub: `Cash ${compactMoney(k.cash)} · UPI ${compactMoney(k.upi)} · Card ${compactMoney(k.card)}` },
-      { label: 'Due today', value: m2(k.due_today), tone: k.due_today ? 'danger' : '', sub: 'Billed, not yet paid' },
-      { label: 'Billed to payers', value: m2((+k.insurance || 0) + (+k.aarogyasri || 0)), sub: `Insurance ${compactMoney(k.insurance)} · Aarogyasri ${compactMoney(k.aarogyasri)}` },
+      { label: 'OP sales', value: m2(k.op_sales), list: L('pharm_op_sales', 'OP pharmacy sales') },
+      { label: 'IP consumption', value: m2(k.ip_consumption), sub: 'Charged to IP bills', list: L('pharm_ip_consumption', 'IP pharmacy consumption') },
+      { label: 'Collected today', value: m2((+k.cash || 0) + (+k.upi || 0) + (+k.card || 0)), tone: 'success', sub: `Cash ${compactMoney(k.cash)} · UPI ${compactMoney(k.upi)} · Card ${compactMoney(k.card)}`, list: L('pharm_payment_mode', 'Pharmacy collection of the day') },
+      { label: 'Due today', value: m2(k.due_today), tone: k.due_today ? 'danger' : '', sub: 'Billed, not yet paid', list: L('pharm_due', 'Pharmacy dues of the day') },
+      { label: 'Billed to payers', value: m2((+k.insurance || 0) + (+k.aarogyasri || 0)), sub: `${listLink(`Insurance ${compactMoney(k.insurance)}`, L('pharm_insurance', 'Insurance pharmacy'), '')} · ${listLink(`Aarogyasri ${compactMoney(k.aarogyasri)}`, L('pharm_aarogyasri', 'Aarogyasri pharmacy'), '')}` },
       { label: 'Medicines dispensed', value: n0(k.units) },
       { label: 'Stock value', value: compactMoney(k.stock_value), sub: 'At cost, all stores', go: '/stock' },
-      { label: 'Low stock', value: n0(k.low_stock), tone: k.low_stock ? 'warning' : '', sub: 'At or below minimum' },
-      { label: 'Out of stock', value: n0(k.out_of_stock), tone: k.out_of_stock ? 'danger' : '' },
-      { label: 'Near expiry', value: n0(k.near_expiry), tone: k.near_expiry ? 'warning' : '', sub: 'Batches ≤ 90 days' },
-      { label: 'Expired', value: n0(k.expired), tone: k.expired ? 'danger' : '', sub: 'Batches still in stock' },
+      { label: 'Low stock', value: n0(k.low_stock), tone: k.low_stock ? 'warning' : '', sub: 'At or below minimum', list: L('pharm_low_stock', 'Low stock') },
+      { label: 'Out of stock', value: n0(k.out_of_stock), tone: k.out_of_stock ? 'danger' : '', list: L('pharm_out_of_stock', 'Out of stock') },
+      { label: 'Near expiry', value: n0(k.near_expiry), tone: k.near_expiry ? 'warning' : '', sub: 'Batches ≤ 90 days', list: L('pharm_expiry', 'Expiry — next 90 days and expired') },
+      { label: 'Expired', value: n0(k.expired), tone: k.expired ? 'danger' : '', sub: 'Batches still in stock', list: L('pharm_expiry', 'Expiry — next 90 days and expired') },
       { label: 'GRNs to verify', value: n0(k.pending_grn), tone: k.pending_grn ? 'warning' : '', go: '/grn' },
       { label: 'Supplier outstanding', value: compactMoney(k.supplier_outstanding), go: '/suppliers' },
     ])}
@@ -524,6 +543,7 @@ function sessionDueCard(d){const rows=d.session_dues||[];if(!rows.length)return 
   return card({title:`Patient dues for this day / session (${rows.length})`,subtitle:'Collectible patient share only. Pending TPA, Aarogyasri, corporate and trust amounts stay with the payer.',pad:false,body:tbl([['Patient / bill'],['Type'],['Patient due','r'],['Payer pending','r'],['']],rows.map(b=>`<tr><td>${esc(b.patient_name)} · ${esc(b.uhid)}<div>${esc(b.bill_no)}</div></td><td>${esc(b.kind||b.bill_type)} · ${esc(b.payer_type)}</td><td class="num">${m2(b.patient_due)}</td><td class="num">${m2((b.payer_pending||0)+(b.payer_receivable||0))}</td><td>${can('payment.collect')?`<button class="btn-primary btn-xs" data-collect="${b.id}">Collect patient share</button>`:''}</td></tr>`),'No patient amount is due for this day.')});}
 function reception(d, f) {
   const k = d.kpis, c = d.collection, Q = d.queues;
+  const L = (id, title, more) => dayList(id, d.to, title, more);   // the list behind a figure, for the day on the board
   const tabs = [['registration', 'Registration', Q.registration.length], ['vitals', 'Vitals', Q.vitals.length], ['doctor', 'Doctor', Q.doctor.length],
     ['lab', 'Lab payment', Q.lab.length], ['imaging', 'Imaging payment', Q.imaging.length], ['admission', 'Admission', Q.admission.length],
     ['discharge', 'Discharge billing', Q.discharge.length], ['pending', 'Pending payments', Q.pending.length]].filter(([k]) => k !== 'vitals' || vitalsStation());
@@ -544,24 +564,25 @@ function reception(d, f) {
   };
   return `${sessionDueCard(d)}
     ${minis([
-      { label: 'OP registrations', value: n0(k.op), go: '/visit-tracking' },
-      { label: 'Paid / free OP', value: `${n0(k.paid_op)} / ${n0(k.free_op)}`, tone: 'success' },
-      { label: 'Follow-ups', value: n0(k.followups) },
-      { label: 'New / returning', value: `${n0(k.new_patients)} / ${n0(k.returning)}` },
-      { label: 'Admissions', value: n0(k.admissions), sub: `${n0(k.in_house)} in house` },
-      { label: 'Discharges', value: n0(k.discharges) },
-      { label: 'Pending admissions', value: n0(k.pending_admissions), tone: k.pending_admissions ? 'warning' : '' },
-      ...(paperDoctors() ? [] : [{ label: 'Vitals queue', value: n0(k.vitals_queue), tone: k.vitals_queue ? 'warning' : '' },
-        { label: 'Doctor queue', value: n0(k.doctor_queue) }]),   // paper mode: no on-screen vitals or doctor queue
+      { label: 'OP registrations', value: n0(k.op), list: L('rec_op', 'OP registrations') },
+      { label: 'Paid / free OP', value: `${listLink(n0(k.paid_op), L('rec_paid_op', 'Paid OP visits'))} / ${listLink(n0(k.free_op), L('rec_free_op', 'Free OP visits'))}`, tone: 'success' },
+      { label: 'Follow-ups', value: n0(k.followups), list: L('rec_followup', 'Follow-up visits') },
+      { label: 'New / returning', value: `${listLink(n0(k.new_patients), L('rec_new_patients', 'New patients', { visit_kind: 'OP' }))} / ${listLink(n0(k.returning), L('rec_returning', 'Returning patients', { visit_kind: 'OP' }))}` },
+      { label: 'Admissions', value: n0(k.admissions), sub: 'Admitted on this day', list: L('rec_admissions', 'Admissions') },
+      { label: 'In-patients now', value: n0(k.in_house), sub: 'Bed, bill, paid, balance', list: L('ip_patient_list', 'In-patients now') },
+      { label: 'Discharges', value: n0(k.discharges), list: L('rec_discharges', 'Discharges') },
+      { label: 'Pending admissions', value: n0(k.pending_admissions), tone: k.pending_admissions ? 'warning' : '', queue: 'admission' },
+      ...(paperDoctors() ? [] : [{ label: 'Vitals queue', value: n0(k.vitals_queue), tone: k.vitals_queue ? 'warning' : '', queue: vitalsStation() ? 'vitals' : '' },
+        { label: 'Doctor queue', value: n0(k.doctor_queue), queue: 'doctor' }]),   // paper mode: no on-screen vitals or doctor queue
       { label: 'Tests awaiting payment', value: n0((+k.lab_queue || 0) + (+k.imaging_queue || 0)), sub: `Lab ${n0(k.lab_queue)} · Imaging ${n0(k.imaging_queue)} · ${m2((+k.lab_queue_amount || 0) + (+k.imaging_queue_amount || 0))}`, tone: (k.lab_queue || k.imaging_queue) ? 'warning' : '', go: '/service-payments' },
-      { label: 'Collected today', value: m2(k.collected), tone: 'success' },
-      { label: 'Due today', value: m2(k.due_today), tone: k.due_today ? 'danger' : '', sub: 'Billed today, unpaid' },
-      { label: 'Patient receivables', value: m2(k.receivables), sub: 'All open patient dues', tone: k.receivables ? 'warning' : '' },
+      { label: 'Collected today', value: m2(k.collected), tone: 'success', sub: 'Receipts of this day', list: L('collection_op_ip', 'Collection of the day') },
+      { label: 'Due today', value: m2(k.due_today), tone: k.due_today ? 'danger' : '', sub: 'Billed today, unpaid', list: L('dues_of_day', 'Dues of the day') },
+      { label: 'Patient receivables', value: m2(k.receivables), sub: 'All open patient dues', tone: k.receivables ? 'warning' : '', list: L('dues_open', 'All open dues') },
       { label: 'Free / discount approvals', value: n0(k.approvals), go: can('payment.approve_free') || can('billing.discount_over') ? '/approvals' : '' },
     ])}
     <div class="card p-3"><div class="flex flex-wrap items-center gap-2"><span class="font-label-md text-label-md uppercase tracking-wider text-on-surface-variant mr-1">Patients today by category</span>
       ${d.categories.map((x) => `<span class="rounded-full border border-outline-variant px-3 py-1 text-body-md">${esc(x.label)} <b class="tabular-nums">${n0(x.value)}</b></span>`).join('')}</div></div>
-    ${card({ title: 'Work queues', pad: false, body: `${tabBar('data-rtab', tabs, f.rtab)}${panes[f.rtab]}` })}
+    <div data-work-queues>${card({ title: 'Work queues', pad: false, body: `${tabBar('data-rtab', tabs, f.rtab)}${panes[f.rtab]}` })}</div>
     ${grid3(
       card({ title: 'Collection today', subtitle: c.note, body: `<dl class="grid grid-cols-2 gap-y-1.5 text-body-md">
         <dt class="text-on-surface-variant">Gross billed</dt><dd class="text-right tabular-nums">${m2(c.gross)}</dd>
@@ -695,10 +716,10 @@ const section = (title, sub, body, { open = true, id = title } = {}) => `<detail
 const dl = (pairs) => `<dl class="grid grid-cols-[1fr_auto] gap-x-4 gap-y-1.5 text-body-md">${pairs.map(([l, v, cls = '']) => `<dt class="${cls.includes('font-semibold') ? 'font-semibold' : 'text-on-surface-variant'}">${l}</dt><dd class="text-right tabular-nums ${cls}">${v}</dd>`).join('')}</dl>`;
 const METRIC_LABEL = { revenue: 'Revenue', collection: 'Collection', expense: 'Expense', op: 'OP visits', admissions: 'Admissions' };
 
-function ownerCard(label, value, cmp, { isMoney = true, good = 'up', sub = '', route = '' } = {}) {
+function ownerCard(label, value, cmp, { isMoney = true, good = 'up', sub = '', route = '', list = null } = {}) {
   const comparisons = cmp ? delta(cmp.yesterday, 'yesterday', { good, isMoney }) + delta(cmp.last_week, 'same day last week', { good, isMoney }) + delta(cmp.month_avg, 'last month’s daily average', { good, isMoney }) : '';
-  return `<div class="card dashboard-primary p-3.5 ${route ? 'cursor-pointer hover:bg-surface-container-low' : ''}" ${route ? `data-go="${route}"` : ''}>
-    <div class="font-label-md text-label-md uppercase tracking-wider text-on-surface-variant">${esc(label)}</div>
+  return `<div class="card dashboard-primary p-3.5 ${route || list ? 'cursor-pointer hover:bg-surface-container-low' : ''}" ${route ? `data-go="${route}"` : ''}${listAttrs(list)}${list ? ' role="button" tabindex="0" title="Open the list"' : ''}>
+    <div class="font-label-md text-label-md uppercase tracking-wider text-on-surface-variant">${esc(label)}${list ? ` ${PRESS}` : ''}</div>
     <div class="text-headline-sm font-semibold tabular-nums mt-0.5">${value}</div>
     ${sub ? `<div class="text-body-sm text-on-surface-variant">${sub}</div>` : ''}
     ${comparisons ? `<div class="mt-1.5 pt-1.5 border-t border-outline-variant/70 space-y-0.5">${comparisons}</div>` : ''}</div>`;
@@ -715,13 +736,14 @@ function owner(d) {
       ${ownerCard('Revenue (earned)', m2(c.revenue), cmp.revenue)}
       ${ownerCard('Collection (received)', m2(c.collection), cmp.collection)}
       ${ownerCard('Expense', m2(c.expense), cmp.expense, { good: 'down', sub: 'Booked today, incl. cost of medicines' })}
-      ${ownerCard('OP visits', n0(c.op), cmp.op, { isMoney: false })}
-      ${ownerCard('Admissions', n0(c.admissions), cmp.admissions, { isMoney: false, sub: `${n0(c.discharges)} discharged · ${n0(c.current_ip)} in house` })}
+      ${ownerCard('OP visits', n0(c.op), cmp.op, { isMoney: false, list: dayList('rec_op', d.as_of, 'OP registrations') })}
+      ${ownerCard('Admissions', n0(c.admissions), cmp.admissions, { isMoney: false, list: dayList('rec_admissions', d.as_of, 'Admissions'),
+        sub: `${listLink(`${n0(c.discharges)} discharged`, dayList('rec_discharges', d.as_of, 'Discharges'), '')} · ${listLink(`${n0(c.current_ip)} in house`, dayList('ip_patient_list', d.as_of, 'In-patients now'), '')}` })}
     </div>
     ${minis([
       { label: 'Net cash movement', value: m2(c.net_cash), tone: c.net_cash < 0 ? 'danger' : 'success', sub: 'Cash in hand: closing − opening' },
       { label: 'Total outstanding', value: m2(c.outstanding), tone: c.outstanding ? 'warning' : '', sub: 'All receivables' },
-      { label: 'Current inpatients', value: n0(c.current_ip) },
+      { label: 'Current inpatients', value: n0(c.current_ip), sub: 'Bed, bill, paid, balance', list: dayList('ip_patient_list', d.as_of, 'In-patients now') },
       { label: 'Bed occupancy', value: `${c.occupancy}%`, sub: 'Blocked beds excluded' },
       { label: 'Payer receivables', value: m2((+c.insurance || 0) + (+c.aarogyasri || 0) + (+c.corporate || 0)), sub: `Ins ${compactMoney(c.insurance)} · Aarogyasri ${compactMoney(c.aarogyasri)} · Corp ${compactMoney(c.corporate)}` },
       { label: 'Revenue MTD', value: compactMoney(t.mtd.revenue), sub: `FYTD ${compactMoney(t.fytd.revenue)}` },

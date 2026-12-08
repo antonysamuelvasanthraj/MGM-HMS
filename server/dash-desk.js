@@ -240,7 +240,7 @@ function receptionDash(q) {
       cast(julianday('now','localtime') - julianday(a.admitted_at) AS int) + 1 days
     FROM admissions a JOIN patients p ON p.id=a.patient_id LEFT JOIN beds bd ON bd.id=a.bed_id LEFT JOIN wards w ON w.id=bd.ward_id
     LEFT JOIN bills bl ON bl.id=(SELECT id FROM bills x WHERE x.encounter_id=a.encounter_id AND x.bill_type='IP' AND x.status<>'cancelled' ORDER BY id DESC LIMIT 1)
-    WHERE a.status NOT IN ('discharged','requested') ORDER BY a.admitted_at`);
+    WHERE a.status NOT IN ('discharged','requested','cancelled') ORDER BY a.admitted_at`);
   const doctors = all(`SELECT u.id, u.name doctor, sum(e.stage IN ('registered','vitals_pending','vitals_done','ready')) waiting,
       sum(e.stage IN ('consulted','services_pending','closed')) completed,
       round(avg(CASE WHEN e.consult_start IS NOT NULL THEN (julianday(e.consult_start)-julianday(e.opened_at))*1440 END)) avg_wait,
@@ -290,7 +290,7 @@ function ownerDash(q) {
     revenue: M.revenue(day).net, collection: M.collections(day).net, expense: M.expenses(day).total, net_cash: r2(cash.closing - cash.opening),
     outstanding: rec.total, op: n("SELECT count(*) FROM encounters WHERE kind='OP' AND visit_date=?", d),
     admissions: n("SELECT count(*) FROM admissions WHERE status<>'requested' AND date(admitted_at)=?", d),
-    current_ip: n("SELECT count(*) FROM admissions WHERE status NOT IN ('discharged','requested')"),
+    current_ip: n("SELECT count(*) FROM admissions WHERE status NOT IN ('discharged','requested','cancelled')"),
     discharges: n('SELECT count(*) FROM admissions WHERE date(discharged_at)=?', d), occupancy: occ.hospital.pct,
     insurance: rec.types.find((t) => t.key === 'insurance').outstanding, aarogyasri: rec.types.find((t) => t.key === 'aarogyasri').outstanding,
     corporate: rec.types.find((t) => t.key === 'corporate').outstanding,

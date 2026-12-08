@@ -441,14 +441,50 @@ export function presetRange(preset, from, to) {
 
 REPORTS.push(...EXTRA_REPORTS);
 
+/** The list behind a figure on a dashboard is open to whoever may open that dashboard (it is the same data, listed). */
+const DASH_LISTS = {
+  'dash.reception': ['rec_op', 'rec_paid_op', 'rec_free_op', 'rec_followup', 'rec_new_patients', 'rec_returning', 'rec_admissions', 'rec_discharges', 'ip_patient_list',
+    'collection_op_ip', 'dues_of_day', 'dues_open'],
+  'dash.pharmacy': ['pharmacy_sales', 'pharm_op_sales', 'pharm_ip_consumption', 'pharm_payment_mode', 'pharm_due', 'pharm_insurance', 'pharm_aarogyasri', 'pharm_low_stock', 'pharm_out_of_stock', 'pharm_expiry'],
+  'dash.owner': ['ip_patient_list', 'dues_open', 'collection_op_ip', 'rec_op', 'rec_admissions', 'rec_discharges'],
+};
+for (const [right, ids] of Object.entries(DASH_LISTS)) for (const id of ids) { const r = REPORTS.find((x) => x.id === id); if (r) r.perm = [...new Set([].concat(r.perm, right))]; }
+
+/** A report names one right, or several when any of them opens it (a list behind a dashboard figure is open to that dashboard). */
+const allowed = (user, r) => (Array.isArray(r.perm) ? r.perm.some((p) => can(user, p)) : can(user, r.perm));
+
 export function catalog(user) {
-  return REPORTS.filter((r) => can(user, r.perm)).map(({ id, group, title, filters }) => ({ id, group, title, filters }));
+  return REPORTS.filter((r) => allowed(user, r)).map(({ id, group, title, filters }) => ({ id, group, title, filters }));
+}
+
+const REPORT_TYPE_LABEL = { summary: 'Summary', detailed: 'Detailed', toggle: 'Toggle down', doctor: 'Doctor wise' };
+/** The filters a report was run with, in words: printed under the heading and written at the top of the Excel and CSV files. */
+function filtersText(r, q) {
+  const has = (k) => r.filters.includes(k), parts = [];
+  const name = (sql, id) => one(sql, id) || `#${id}`;
+  if (has('segment') && q.segment) parts.push(`Department: ${SEGMENT_LABEL[q.segment] || q.segment}`);
+  if (has('category') && q.category) parts.push(`Patient category: ${CATEGORY_LABEL[q.category] || q.category}`);
+  if (has('svc_category') && q.svc_category) parts.push(`Category: ${q.svc_category}`);
+  if (has('report_type')) parts.push(`Report type: ${REPORT_TYPE_LABEL[q.report_type || 'summary']}`);
+  if (has('encounter_type') && q.encounter_type) parts.push(`Encounter type: ${q.encounter_type}`);
+  if (has('mode') && q.mode) parts.push(`Payment mode: ${MODE_LABEL[q.mode] || q.mode}`);
+  if (has('doctor') && q.doctor_id) parts.push(`Doctor: ${name('SELECT name FROM users WHERE id=?', q.doctor_id)}`);
+  if ((has('cashier') || has('biller')) && q.user_id) parts.push(`User: ${name('SELECT name FROM users WHERE id=?', q.user_id)}`);
+  if (has('referral') && q.referral_id) parts.push(`Referral doctor: ${name('SELECT name FROM referral_sources WHERE id=?', q.referral_id)}`);
+  if (has('patient') && q.patient) parts.push(`Patient: ${q.patient}`);
+  if (has('medicine') && q.medicine) parts.push(`Medicine: ${q.medicine}`);
+  if (has('manufacturer') && q.manufacturer) parts.push(`Manufacturer: ${q.manufacturer}`);
+  if (has('dueexcess') && q.dueexcess) parts.push(q.dueexcess === 'due' ? 'Due only' : 'Excess only');
+  if (has('account') && q.account_id) parts.push(`Account: ${name("SELECT code || ' · ' || name FROM accounts WHERE id=?", q.account_id)}`);
+  if (has('store') && q.store) parts.push(`Store: ${q.store}`);
+  if (has('company') && q.company) parts.push(`Company: ${q.company}`);
+  return parts.join(' · ');
 }
 
 export function runReport(user, id, query) {
   const r = REPORTS.find((x) => x.id === id);
   if (!r) return { error: 'report_not_found', status: 404 };
-  if (!can(user, r.perm)) return { error: 'forbidden', status: 403 };
+  if (!allowed(user, r)) return { error: 'forbidden', status: 403 };
   const range = presetRange(query.preset, query.from, query.to);
   const q = {
     ...range,
@@ -467,12 +503,16 @@ export function runReport(user, id, query) {
     report_type: ['summary', 'detailed', 'toggle', 'doctor'].includes(query.report_type) ? query.report_type : null,
     dueexcess: ['due', 'excess'].includes(query.dueexcess) ? query.dueexcess : null,
     referral_id: query.referral_id ? +query.referral_id : null,
+    visit_kind: ['OP', 'IP', 'EMG'].includes(query.visit_kind) ? query.visit_kind : null,
+    store: String(query.store || '').trim().slice(0, 80) || null,
+    company: String(query.company || '').trim().slice(0, 120) || null,
   };
   if (query.department) q.department = String(query.department);
   const out = r.run(q, user);
-  const totals = {};
-  for (const k of out.total || []) totals[k] = r2(out.rows.reduce((s, row) => s + (+row[k] || 0), 0));
-  return { id, title: r.title, group: r.group, filters: r.filters, ...q, generated_at: localStamp(), ...out, totals };
+  // a report may give a total of its own (a bill listed on two receipts is counted once); the rest are added up here
+  const add = (t) => { const totals = { ...(t.totals || {}) }; for (const k of t.total || []) if (totals[k] === undefined) totals[k] = r2(t.rows.reduce((s, row) => s + (+row[k] || 0), 0)); return totals; };
+  for (const b of out.blocks || []) b.totals = add(b);
+  return { id, title: r.title, group: r.group, filters: r.filters, ...q, generated_at: localStamp(), printed_by: user?.name || '', filters_text: filtersText(r, q), ...out, totals: add(out) };
 }
 
 export { naturalBalance, SEGMENT_LABEL, MODE_LABEL };

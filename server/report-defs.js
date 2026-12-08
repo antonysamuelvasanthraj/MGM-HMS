@@ -179,9 +179,9 @@ const visitCols = [date('visit_date', 'Date'), col('token', 'Token'), col('encou
   col('doctor', 'Doctor'), col('department', 'Department'), col('visit_type', 'Visit type'), col('category', 'Category'), col('payment_status', 'Payment'), col('stage', 'Stage'), money('billed', 'OP bill')];
 const visits = (where = '') => (q) => {
   const rows = all(`SELECT e.visit_date, coalesce(e.token_prefix,'') || e.token_no token, e.encounter_no, p.uhid, p.name patient, p.age_years || 'y ' || substr(coalesce(p.gender,''),1,1) agesex,
-      u.name doctor, dp.name department, e.visit_type, coalesce(p.payer_type,'self') category, e.payment_status, e.stage, e.kind,
+      u.name doctor, dp.name department, e.visit_type, coalesce(p.payer_type,'self') category, e.payment_status, e.stage, e.kind, p.id _patient_id,
       (SELECT round(coalesce(sum(b.total),0),2) FROM bills b WHERE b.encounter_id=e.id AND b.bill_type='OP' AND b.status<>'cancelled') billed
-    ${VISITS} ${where} ORDER BY e.id DESC LIMIT 5000`, q.from, q.to);
+    ${VISITS} ${where} ${q.visit_kind ? 'AND e.kind=?' : ''} ORDER BY e.id DESC LIMIT 5000`, q.from, q.to, ...(q.visit_kind ? [q.visit_kind] : []));
   const by = (k) => rows.filter((r) => r.payment_status === k).length;
   return { kpis: [kpi('Visits', rows.length, 'number'), kpi('Paid', by('paid'), 'number'), kpi('Free', rows.filter((r) => ['free', 'waived'].includes(r.payment_status)).length, 'number'), kpi('OP billed', sum(rows, 'billed'))],
     columns: visitCols, rows, total: ['billed'] };
@@ -250,7 +250,7 @@ const payerPatients = (cat) => (q) => {
 };
 const admissionsReport = (which) => (q) => {
   const w = which === 'discharge' ? 'date(a.discharged_at) BETWEEN ? AND ?' : "a.status<>'requested' AND date(a.admitted_at) BETWEEN ? AND ?";
-  const rows = all(`SELECT a.ip_no, p.uhid, p.name patient, u.name consultant, w.name ward, bd.bed_no, a.admitted_at, a.discharged_at, a.discharge_type, a.financial_category category, a.status,
+  const rows = all(`SELECT a.ip_no, p.id _patient_id, p.uhid, p.name patient, u.name consultant, w.name ward, bd.bed_no, a.admitted_at, a.discharged_at, a.discharge_type, a.financial_category category, a.status,
       round(julianday(coalesce(a.discharged_at, datetime('now','localtime'))) - julianday(a.admitted_at),1) los,
       (SELECT round(coalesce(sum(total),0),2) FROM bills x WHERE x.encounter_id=a.encounter_id AND x.status<>'cancelled') billed,
       (SELECT round(coalesce(sum(balance),0),2) FROM bills x WHERE x.encounter_id=a.encounter_id AND x.status<>'cancelled') balance

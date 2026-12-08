@@ -28,6 +28,12 @@ anyone (or anything) editing the code.
   receipts, refund vouchers, visit bills, issue slips and insurance statements are all built in `client/src/bill-print.js`:
   every line item listed, advances / payments / refunds apart. Never add another bill layout. A receipt's type comes from
   `tagPayments()` / `tagReceiptRows()` in `server/payments.js` and is shown with `receiptKind()` from `ui.js`.
+- **One sheet for every report.** The table on screen, the print, the Excel file and the CSV of a report are all drawn in
+  `client/src/report-sheet.js` from one result of `runReport()` (`server/reports.js`): numbers, dates and bill numbers never wrap,
+  zero money is a dash on paper and empty in a file, an empty report has no total line, and every print carries the filters chosen
+  (`filters_text`). Never add another report table, print or export. A folded report marks its rows `_head` / `_in`.
+- **A figure on a dashboard opens the list behind it** with `openReport()`, and the list adds up to the figure. Who may open
+  such a list comes from `DASH_LISTS` in `server/reports.js`; `tools/report-sheet-test.mjs` keeps figure and list together.
 - **The running bill of a stay is read in one place:** `stayAccount()` in `server/stay-account.js` (every bed and room, theatre
   cases, daily and added charges, each bill line by day, receipts), drawn in the patient record by `client/src/stay-account.js`.
   It is a screen, not a paper. A bed left before its first bed-day began is never billed (`NOT_BEGUN` in `server/ipd-charges.js`);
