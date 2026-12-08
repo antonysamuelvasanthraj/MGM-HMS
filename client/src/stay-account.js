@@ -130,7 +130,9 @@ function chargesTable(s) {
 
 function lineRow(l, many) {
   const note = [l.batch_no && `Batch ${l.batch_no}`, l.order_no && `Order ${l.order_no}`, l.returned_qty > 0 && `Returned ${qtyText(l.returned_qty)}`,
-    l.discount > 0.005 && `After discount ${money(l.discount, 2)}${l.discount_reason ? ` (${l.discount_reason})` : ''}`].filter(Boolean).join(' · ');
+    l.discount > 0.005 && `After discount ${money(l.discount, 2)}${l.discount_reason ? ` (${l.discount_reason})` : ''}`,
+    // money was taken for this very charge: say on which receipt (that receipt prints this charge and nothing else)
+    l.paid_on && !l.waiver && `${l.paid_on.left > 0.005 ? 'Part paid' : 'Paid'} on receipt ${l.paid_on.receipts.join(', ')}`].filter(Boolean).join(' · ');
   // a bed-day or a daily / hourly cycle is put on the bill by the system; a one-time charge by whoever added it
   const auto = !l.by_name && ['room', 'daily', 'hourly'].includes(l.source);
   const who = l.by_name || (l.source === 'added' && l.charge_by_name) || '';
@@ -189,12 +191,17 @@ function billsTable(s, opts) {
     `<table class="tbl"><thead><tr><th>Bill</th><th>Type</th><th class="num">Total</th><th class="num">Received</th><th class="num">Due</th><th>Status</th><th></th></tr></thead><tbody>${rows}</tbody></table>`, `${s.bills.length}`);
 }
 
+/** What a receipt was taken for, in a few words: "CBC, X-Ray Chest PA + 2 more". */
+const paidForText = (list) => `${list.slice(0, 2).join(', ')}${list.length > 2 ? ` + ${list.length - 2} more` : ''}`;
+
 function receiptsTable(s) {
-  const many = s.bills.length > 1;
-  const body = s.receipts.length ? `<table class="tbl"><thead><tr><th>Receipt</th><th>Date and time</th><th>Type</th>${many ? '<th>Bill</th>' : ''}<th>Mode</th><th class="num">Amount</th><th>Received by</th></tr></thead><tbody>
-      ${s.receipts.map((p) => `<tr><td class="font-data-mono text-body-sm">${esc(p.receipt_no)}</td><td class="text-body-sm whitespace-nowrap">${fmtDateTime(p.created_at)}</td><td>${receiptKind(p)}</td>
+  const many = s.bills.length > 1, print = ['billing.view', 'payment.view', 'payment.collect', 'finance.view'].some((p) => can(p));
+  const body = s.receipts.length ? `<table class="tbl"><thead><tr><th>Receipt</th><th>Date and time</th><th>Type</th>${many ? '<th>Bill</th>' : ''}<th>Mode</th><th class="num">Amount</th><th>Received by</th>${print ? '<th></th>' : ''}</tr></thead><tbody>
+      ${s.receipts.map((p) => `<tr><td class="font-data-mono text-body-sm">${esc(p.receipt_no)}</td><td class="text-body-sm whitespace-nowrap">${fmtDateTime(p.created_at)}</td>
+        <td>${receiptKind(p)}${p.paid_for?.length ? `<div class="text-body-sm text-on-surface-variant" title="${esc(p.paid_for.join(', '))}">for ${esc(paidForText(p.paid_for))}</div>` : ''}</td>
         ${many ? `<td class="font-data-mono text-body-sm">${esc(p.bill_no)}</td>` : ''}<td>${esc(modeLabel(p.mode))}${p.reference && p.kind !== 'refund' ? ` <span class="text-body-sm text-on-surface-variant">${esc(p.reference)}</span>` : ''}</td>
-        <td class="num font-semibold ${p.amount < 0 ? 'text-danger' : 'text-success'}">${money(p.amount, 2)}</td><td class="text-body-sm">${esc(p.received_by_name || '—')}</td></tr>`).join('')}</tbody></table>`
+        <td class="num font-semibold ${p.amount < 0 ? 'text-danger' : 'text-success'}">${money(p.amount, 2)}</td><td class="text-body-sm">${esc(p.received_by_name || '—')}</td>
+        ${print ? `<td class="text-right"><button class="btn-ghost btn-xs" data-sa-receipt="${p.id}" title="Print this receipt: what it was taken for, and nothing else" aria-label="Print receipt ${esc(p.receipt_no)}"><span class="material-symbols-outlined text-[15px]">print</span></button></td>` : ''}</tr>`).join('')}</tbody></table>`
     : '<p class="p-4 text-body-md text-on-surface-variant">No money received on this stay yet.</p>';
   return section('Advances, payments and refunds', '', body, s.receipts.length ? `${s.receipts.length}` : '');
 }
@@ -257,6 +264,9 @@ export function wireStayAccount(root, { stay, patient, after, close = null, addC
   bind(root, 'click', '[data-sa-collect]', (_e, b) => { leave(); return collectBill(+b.dataset.saCollect, after); });
   bind(root, 'click', '[data-sa-print]', async (_e, b) => { const { printBill } = await import('./views/bills.js'); return printBill(+b.dataset.saPrint); });
   bind(root, 'click', '[data-sa-bill]', (_e, b) => { leave(); navigate(`/bill/${b.dataset.saBill}`); });
+  bind(root, 'click', '[data-sa-receipt]', async (_e, b) => {
+    try { const [rc, { receiptDoc, showDoc }] = await Promise.all([api.get(`/payments/${b.dataset.saReceipt}/receipt`), import('./bill-print.js')]); showDoc(receiptDoc(rc)); }
+    catch (e) { apiError(e, 'Could not open the receipt'); } });
   bind(root, 'click', '[data-sa-add]', async () => { const s = stay(); if (!s?.admission) return;
     if (addCharge) return addCharge(s);
     const { addChargeForm } = await import('./views/admissions.js');

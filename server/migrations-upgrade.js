@@ -37,6 +37,12 @@ export function migrateUpgrade(db) {
   // a line discount keeps its own reason and who gave it (the overall bill discount already has bills.discount_reason)
   // in-patient money: an advance (deposit while the stay runs) is told apart from the payment that settles the bill
   add('payments', 'purpose', 'TEXT');                   // 'advance' | 'settlement' | NULL (judged by when it was taken)
+  // money taken for particular charges: the lines saved together and their receipt carry one key (server/receipt-charges.js)
+  add('bill_items', 'charge_group', 'TEXT');
+  add('payments', 'charge_group', 'TEXT');              // NULL = money against the whole bill
+  db.exec('CREATE INDEX IF NOT EXISTS idx_bill_items_charge_group ON bill_items(charge_group) WHERE charge_group IS NOT NULL');
+  // the save of a billing page is found in the audit trail by its action and bill (the discount of that save, a repeated request)
+  db.exec('CREATE INDEX IF NOT EXISTS idx_audit_action_entity ON audit_log(action, entity_id)');
   add('bill_items', 'discount_reason', 'TEXT');
   add('bill_items', 'discount_by', 'INTEGER REFERENCES users(id)');        // lab / radiology may record a paper request themselves
   defaultSetting(db, 'duplicate_order_guard', '1');     // warn before a second open order for the same test

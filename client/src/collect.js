@@ -74,7 +74,8 @@ function extraFor(mode, patient) {
 }
 
 /** Open the payment dialog for a bill. `after(result)` runs once it is saved. */
-/** `current` (optional): the charges just added — { title, lines:[{description, qty, amount}], total }.
+/** `current` (optional): the charges just added — { title, lines:[{description, qty, amount}], total, charge_group }.
+ *  With `charge_group` (the key those lines were saved under) the receipt of this money lists those lines only.
  *  The window then collects those first; the rest of this bill and other bills with dues are offered below. */
 // stack: open on top of the window that is already showing (a half-filled form) and give it back afterwards
 // purpose: on a running in-patient stay, what the money is — 'advance' (deposit) or 'settlement' (payment of the bill); the desk can change it
@@ -313,7 +314,9 @@ export async function collectBill(billId, after, { mode: preferMode = null, refe
         q('[data-sum-left]').textContent = ip && left < -0.005 ? `Advance ${money(-left, 2)}` : money(left, 2);
         q('[data-sum-left]').className = `font-data-mono text-title-md ${left < -0.005 ? (ip ? 'text-info' : 'text-danger') : left > 0.005 ? 'text-warning' : 'text-success'}`;
         if (running) {
-          if (!purposeTouched) setPurpose(fullDue > 0.005 && Math.abs(sumMoney - fullDue) <= 0.005 ? 'settlement' : 'advance');
+          // the whole balance, or money for the charges just added, is a payment of the bill; anything else is an advance
+          const forCharges = !!current?.charge_group && sumMoney > 0.005 && sumMoney <= currentDue + 0.005;
+          if (!purposeTouched) setPurpose((fullDue > 0.005 && Math.abs(sumMoney - fullDue) <= 0.005) || forCharges ? 'settlement' : 'advance');
           q('[data-purpose-note]').textContent = purposeOf() === 'settlement'
             ? 'Payment of the bill: prints as a RECEIPT against the bill.'
             : 'Advance: prints as an ADVANCE RECEIPT and is shown apart on the bill. It is adjusted against the charges; what is not used is returned at discharge.';
@@ -404,6 +407,7 @@ export async function collectBill(billId, after, { mode: preferMode = null, refe
             r = await api.post(`/bills/${bill.id}/settle`, {
               request_key: key, lines, category: q('[data-category]').value, notes: q('[data-notes]').value.trim() || undefined,
               purpose: running ? purposeOf() || undefined : undefined,
+              charge_group: current?.charge_group || undefined,
             });
           }
           let alsoPaid = 0; const alsoBills = [];
@@ -581,15 +585,19 @@ export async function paidWindow(bill, r, after) {
   // the bill is paid and the patient is still in the bed: the next step is the discharge — say so, and offer it here
   const cleared = running && !advance && due <= 0.5, dischargeOffer = cleared && can('ipd.discharge');
   const heading = !r ? 'Bill already paid' : advance ? 'Advance saved' : due > 0.005 ? 'Payment saved' : 'Payment saved — bill cleared';
+  // on a running stay the paper for the patient is the receipt of what was just paid; the running bill is the whole stay so far
+  const receiptFirst = running && Number(r?.received) > 0.005, forCharges = taken.some((p) => p.charge_group);
+  const billButton = `<button class="${add?.actions?.length || dischargeOffer || receiptFirst ? 'btn-secondary' : 'btn-primary'}" data-p-bill${running ? ' title="Every charge of the stay so far"' : ''}>${running ? 'Print running bill' : 'Print bill'}</button>`;
   modal({ title: add?.title || heading, size: add || running ? 'md' : 'sm', stack: true,
     body: `${add?.html || ''}<div class="text-center py-2 ${add ? 'mt-3 border-t border-outline-variant pt-3' : ''}" data-paid-tick><span class="material-symbols-outlined text-[44px] text-success">task_alt</span>
       ${add ? `<p class="font-label-lg text-label-lg">${heading}</p>` : ''}
       <p class="font-title-md mt-1">${esc(view.bill_no)}</p><p class="text-body-md text-on-surface-variant">${esc(view.patient_name || '')} · ${r?.received ? `${money(r.received, 2)} received now${advance ? ' as advance' : ''}` : `total ${money(view.total, 2)}`}</p>
       ${due > 0.005 ? `<p class="text-body-md mt-1 ${ipBill ? 'text-on-surface-variant' : 'text-danger font-semibold'}">${running ? 'Running in-patient bill — still due' : 'Still due'} ${money(due, 2)}</p>` : ''}
       ${running && due < -0.005 ? `<p class="text-body-md mt-1 text-on-surface-variant">Advance in hand (not yet used) ${money(-due, 2)}</p>` : ''}
+      ${receiptFirst ? `<p class="text-body-sm text-on-surface-variant mt-2">${forCharges ? 'The receipt lists only the charges this money was taken for.' : `The ${advance ? 'advance receipt' : 'receipt'} shows this money and where the bill stands, without the charge lines.`} The running bill lists every charge of the stay.</p>` : ''}
       ${dischargeOffer ? '<p class="text-body-md mt-3 rounded-lg bg-info-bg px-3 py-2 text-left"><b>The bill is paid, but the patient is still admitted.</b> Press <b>Discharge now</b> to complete the discharge and release the bed, or Close to keep the patient admitted.</p>'
         : cleared ? '<p class="text-body-md mt-3 rounded-lg bg-info-bg px-3 py-2 text-left"><b>The bill is paid, but the patient is still admitted.</b> The discharge is completed at <b>IP Bill &amp; Discharge</b> by a login with discharge rights.</p>' : ''}</div>`,
-    footer: `<button class="btn-secondary" data-close>Close</button>${r?.received && view.bill_type !== 'PHARM' ? `<button class="btn-secondary" data-p-receipt>${advance ? 'Print advance receipt' : 'Print receipt'}</button>` : ''}<button class="${add?.actions?.length || dischargeOffer ? 'btn-secondary' : 'btn-primary'}" data-p-bill>Print bill</button>${dischargeOffer ? `<button class="${add?.actions?.length ? 'btn-secondary' : 'btn-primary'}" data-p-discharge>Discharge now</button>` : ''}${extraButtons(add)}`,
+    footer: `<button class="btn-secondary" data-close>Close</button>${receiptFirst ? billButton : ''}${r?.received && view.bill_type !== 'PHARM' ? `<button class="${receiptFirst && !add?.actions?.length && !dischargeOffer ? 'btn-primary' : 'btn-secondary'}" data-p-receipt>${advance ? 'Print advance receipt' : 'Print receipt'}</button>` : ''}${receiptFirst ? '' : billButton}${dischargeOffer ? `<button class="${add?.actions?.length ? 'btn-secondary' : 'btn-primary'}" data-p-discharge>Discharge now</button>` : ''}${extraButtons(add)}`,
     onMount(root, close) {
       wireExtra(root, close, add);
       // both prints open on top of this window, so it is still here (with Discharge now) when the preview is closed

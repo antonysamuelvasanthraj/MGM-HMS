@@ -353,19 +353,21 @@ function addCharge(billId, after) {
         const why = q('[data-discount-reason]').value.trim();
         if (lines.some((l) => l.discount > 0) && !why) { toast('Enter the discount reason', 'warning'); q('[data-discount-reason]').focus(); return; }
         const thenPay = btn.hasAttribute('data-then-pay');
+        // the lines of this save share one key: money taken for them prints a receipt of these lines only
+        const group = `add-${Date.now()}-${Math.random().toString(36).slice(2)}`;
         busy(ev.currentTarget, true, 'Saving');
         let done = 0;
         try {
           for (const l of lines) {
             await api.post(`/bills/${billId}/items`, { service_id: l.service_id, description: l.description, qty: l.qty, rate: l.rate, discount: l.discount,
-              discount_reason: l.discount > 0 ? (pct() ? `${why} (entered in %)` : why) : '' });
+              discount_reason: l.discount > 0 ? (pct() ? `${why} (entered in %)` : why) : '', charge_group: group });
             done++; l.tr.remove();
           }
           close(); toast(`${done} charge${done > 1 ? 's' : ''} added`, 'success'); after?.();
           if (thenPay) {
             const { collectBill } = await import('../collect.js');
             const total = r2(lines.reduce((t, l) => t + l.qty * l.rate - l.discount, 0));
-            collectBill(billId, after, { current: { title: 'Charges just added', lines: lines.map((l) => ({ description: l.description, qty: l.qty, amount: r2(l.qty * l.rate - l.discount) })), total } });
+            collectBill(billId, after, { current: { title: 'Charges just added', lines: lines.map((l) => ({ description: l.description, qty: l.qty, amount: r2(l.qty * l.rate - l.discount) })), total, charge_group: group } });
           }
         } catch (e) { apiError(e, done ? `${done} line(s) added, then one failed` : 'Charges not added'); busy(ev.currentTarget, false); recalc(); if (done) after?.(); }
       }));
@@ -1186,6 +1188,7 @@ export async function newBill(after, opd = false, {patientId=null,encounterId=nu
                 // money taken for the charges just added is the payment of those charges, not a deposit; more than they come to is left for the server to name
                 const paidNow = money2.reduce((t, l) => t + l.amount, 0);
                 const r = await api.post(`/bills/${b.id}/settle`, { request_key: `${ipRequestKey}-pay`, lines: money2, category: b.payer_type || 'self', notes: 'Paid with IP charges',
+                  charge_group: ipRequestKey,   // the receipt lists these charges, not the whole running bill
                   ...(paidNow <= currentBillTotal + 0.005 ? { purpose: 'settlement' } : {}) });
                 settled = r; received = r.received || money2.reduce((t, l) => t + l.amount, 0);
               } catch (err) { close(); after(); apiError(err, `Charges added to ${b.bill_no}, but the payment was not saved — collect it from the bill`); return; }

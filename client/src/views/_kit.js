@@ -344,12 +344,17 @@ export async function showPendingDues(patient) {
   }
   catch { return; }
   if (!rows.length) return;
-  const total = rows.reduce((t, b) => t + (b.patient_due ?? b.balance), 0);
+  // once the window is open it shows everything the patient owes — the running stay bill first — so its total is the patient's outstanding
+  const due = (b) => b.patient_due ?? b.balance, inr = (v) => `₹${Math.round(v).toLocaleString('en-IN')}`;
+  const list = [...stay, ...rows], total = list.reduce((t, b) => t + due(b), 0), stayDue = stay.reduce((t, b) => t + due(b), 0);
+  const mayCollect = (b) => can('payment.collect') && (b.bill_type !== 'PHARM' || can('pharmacy.dispense'));
   modal({
-    title: `Pending bills — ${patient.name}`, subtitle: `${rows.length} open bill${rows.length > 1 ? 's' : ''} · ₹${Math.round(total).toLocaleString('en-IN')} due`, size: 'md', stack: true,
-    body: `<table class="tbl"><thead><tr><th>Bill</th><th>Date</th><th>Type</th><th class="num">Due</th><th></th></tr></thead><tbody>${rows.map((b) => `<tr><td class="font-data-mono">${esc(b.bill_no)}</td><td>${esc(b.bill_date || '')}</td><td>${esc(b.bill_type)}</td><td class="num font-semibold text-danger">₹${Math.round(b.patient_due ?? b.balance).toLocaleString('en-IN')}</td>
-        <td class="text-right whitespace-nowrap">${can('payment.collect') && (b.bill_type !== 'PHARM' || can('pharmacy.dispense')) ? `<button class="btn-primary btn-xs" data-pd-collect="${b.id}">Collect</button> ` : ''}<a class="btn-secondary btn-xs" href="/bill/${b.id}" data-close>Bill details</a></td></tr>`).join('')}</tbody></table>
-      ${stay.length ? `<p class="text-body-sm mt-2"><b>Admitted now:</b> stay bill ${stay.map((b) => `${esc(b.bill_no)} is ₹${Math.round(b.patient_due ?? b.balance).toLocaleString('en-IN')} so far`).join(', ')} — settled at discharge (IP bill &amp; discharge), not listed above.</p>` : ''}
+    title: `Pending bills — ${patient.name}`, subtitle: `${list.length} open bill${list.length > 1 ? 's' : ''} · ${inr(total)} due${stay.length ? ` · ${inr(stayDue)} of it on the running in-patient bill` : ''}`, size: 'md', stack: true,
+    body: `<table class="tbl"><thead><tr><th>Bill</th><th>Date</th><th>Type</th><th class="num">Due</th><th></th></tr></thead><tbody>${list.map((b) => `<tr><td class="font-data-mono">${esc(b.bill_no)}</td><td>${esc(b.bill_date || '')}</td>
+        <td>${esc(b.bill_type)}${b.running_stay ? ' <span class="pill-info">Still admitted</span>' : ''}</td><td class="num font-semibold text-danger">${inr(due(b))}</td>
+        <td class="text-right whitespace-nowrap">${mayCollect(b) ? `<button class="btn-primary btn-xs" data-pd-collect="${b.id}" ${b.running_stay ? 'title="Advance or payment on the running in-patient bill"' : ''}>Collect</button> ` : ''}<a class="btn-secondary btn-xs" href="/bill/${b.id}" data-close>Bill details</a></td></tr>`).join('')}
+        ${list.length > 1 ? `<tr class="font-semibold"><td colspan="3" class="text-right">Total due</td><td class="num text-danger">${inr(total)}</td><td></td></tr>` : ''}</tbody></table>
+      ${stay.length ? '<p class="text-body-sm mt-2"><b>Still admitted:</b> the in-patient bill is running — it grows with every day and charge, can be paid in part now, and is settled at discharge.</p>' : ''}
       <p class="text-body-sm text-on-surface-variant mt-2">Collect any of these here, one bill at a time — a patient can clear some now and the rest later.${can('pharmacy.dispense') ? '' : ' Pharmacy bills are collected at the pharmacy desk.'}</p>`,
     footer: '<button class="btn-secondary" data-close>Close</button>',
     onMount(el, close) {

@@ -61,6 +61,7 @@ import { dailyBackup } from './backup.js';
 import { adminSettings, serveBrand } from './routes/admin-settings.js';
 import { accrueAll } from './ipd-charges.js';
 import { relinkBillsOnEndedStays } from './bill-visit.js';
+import { linkEarlierChargeGroups } from './receipt-charges.js';
 import { ensureChart } from './accounting.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -128,6 +129,19 @@ if (!db.prepare('SELECT 1 FROM settings WHERE key=?').get('bill_visit_relink_202
   const moved = relinkBillsOnEndedStays();
   db.prepare('INSERT OR IGNORE INTO settings (key,value) VALUES (?,?)').run('bill_visit_relink_2026_12', '1');
   if (moved.length) console.log(`  ${moved.length} bill(s) raised after a discharge moved off the finished stay: ${moved.map((m) => m.bill_no).join(', ')}`);
+}
+
+// One time: money taken with charges on a running stay before the charges carried their key is tied to those charges,
+// so its receipt prints what it was taken for. Only the link is written; no amount, receipt or due is changed.
+if (!db.prepare('SELECT 1 FROM settings WHERE key=?').get('receipt_charges_link_2026_12')) {
+  let linked = [];
+  try { linked = linkEarlierChargeGroups(); } catch (err) { console.error('  receipt charges link:', err.message); }
+  db.prepare('INSERT OR IGNORE INTO settings (key,value) VALUES (?,?)').run('receipt_charges_link_2026_12', '1');
+  if (linked.length) {
+    console.log(`  ${linked.length} earlier save(s) of charges on a running stay tied to their receipts`);
+    audit(null, 'receipt.charges_linked', 'bill_items', null,
+      { after: { saves: linked.slice(0, 200), count: linked.length }, reason: 'Start-up, one time: a receipt taken with charges on a running stay lists those charges' });
+  }
 }
 
 { const added = addMissingDemoAccounts(); if (added.length) { console.log(`  demo logins added: ${added.join(', ')}`); audit(null, 'demo.accounts_added', 'users', null, { after: { added }, reason: 'New demo roles while demo mode is on' }); } }

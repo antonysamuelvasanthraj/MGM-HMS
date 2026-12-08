@@ -19,6 +19,7 @@ import { approveDiscount, eligibleDiscount, enforceDiscountLimit, checkRateFloor
 import { routeBillDiagnostics } from '../bill-diagnostics.js';
 import {visitBillingCategory} from '../payer-context.js';
 import { billVisitLink } from '../bill-visit.js';
+import { chargeGroupKey, receiptCharges } from '../receipt-charges.js';
 
 /**
  * Once a day is closed its bills and receipts are locked. Only an
@@ -111,7 +112,8 @@ billing.post('/bills/:id/settle', requirePerm('payment.collect'), h((req) => {
   counterFor(req, before);
   // purpose: the desk may say "this is the admission advance" or "this is the final payment at discharge"
   const r = settleBill(req, { bill_id: +req.params.id, lines: b.lines, category: b.category, notes: b.notes,
-    request_key: b.request_key, allow_advance: before?.bill_type === 'IP', purpose: ['advance', 'settlement'].includes(b.purpose) ? b.purpose : null });
+    request_key: b.request_key, allow_advance: before?.bill_type === 'IP', purpose: ['advance', 'settlement'].includes(b.purpose) ? b.purpose : null,
+    charge_group: b.charge_group });   // money for particular charges (the ones just raised): the receipt lists those
   const view = billView(r.bill.id);
   emit(req, {
     topics: [...TOPICS, 'display', `patient:${view.patient_id}`, view.encounter_id ? `encounter:${view.encounter_id}` : 'billing'],
@@ -454,6 +456,7 @@ billing.post('/bills', requirePerm('billing.create'), h((req) => {
         amount: money(qty * rate - disc),
         discount_reason: disc > 0 ? String(it.discount_reason || b.discount_reason || '').trim() || null : null, discount_by: disc > 0 ? req.user.id : null,
         patient_pays:b.patient_payable?1:0,
+        charge_group: admission ? chargeGroupKey(String(b.request_key)) : null,   // charges raised together on a running stay: money taken with them prints only these
       });
       if (it.order_id) update('orders', num(it.order_id), { billed: 1 });
     }
@@ -534,6 +537,7 @@ billing.post('/bills/:id/items', requirePerm('billing.create'), h((req) => tx(()
     qty, rate, discount, gst_pct: num(it.gst_pct, svc?.gst_pct || 0),
     amount: money(qty * rate - discount), created_by: req.user.id, created_at: nowIso(),
     discount_reason: discount > 0 ? String(it.discount_reason || '').trim() || null : null, discount_by: discount > 0 ? req.user.id : null,
+    charge_group: chargeGroupKey(it.charge_group),   // lines added together in one Add charges window
   });
   recalcBill(bid);
   if (discount > 0) enforceDiscountLimit(req, bid);
@@ -742,9 +746,11 @@ function receiptView(id) {
       WHERE pm.id=?`, id);
   if (!p) fail(404, 'receipt_not_found');
   p.items = p.bill_id ? all('SELECT * FROM bill_items WHERE bill_id=?', p.bill_id) : [];
-  // a receipt prints as the bill it belongs to — every line, every other receipt, advances apart — with this receipt marked
+  // a receipt prints on the sheet of the bill it belongs to, with this receipt marked; what it lists is decided below (paid_for)
   p.bill_view = p.bill_id ? billView(p.bill_id) : null;
   p.kind = p.bill_view?.payments.find((x) => x.id === p.id)?.kind || (p.amount < 0 ? 'refund' : 'payment');
+  // money taken for particular charges lists those charges and nothing else (null = money against the whole bill)
+  p.paid_for = receiptCharges(p, p.bill_view);
   // what else settled the bill: package / free adjustments and payer amounts, and money taken before this receipt
   p.adjustments = p.bill_id ? all("SELECT mode, amount, payer_name, reason FROM bill_settlements WHERE bill_id=? AND status<>'cancelled' AND mode NOT IN ('due','credit')", p.bill_id) : [];
   p.paid_before = p.bill_id ? get('SELECT coalesce(sum(amount),0) v FROM payments WHERE bill_id=? AND cancelled=0 AND id<?', p.bill_id, p.id).v : 0;

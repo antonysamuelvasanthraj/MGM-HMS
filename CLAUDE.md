@@ -28,6 +28,11 @@ anyone (or anything) editing the code.
   receipts, refund vouchers, visit bills, issue slips and insurance statements are all built in `client/src/bill-print.js`:
   every line item listed, advances / payments / refunds apart. Never add another bill layout. A receipt's type comes from
   `tagPayments()` / `tagReceiptRows()` in `server/payments.js` and is shown with `receiptKind()` from `ui.js`.
+- **A receipt lists what it was taken for, a bill lists everything.** Lines saved together carry `bill_items.charge_group`, the
+  money taken for them `payments.charge_group` (billing page on a running stay, "Add charges" on a bill, a medicine issue to an
+  in-patient); `receiptCharges()` in `server/receipt-charges.js` is the one place that reads the link (`paid_for` on
+  `GET /payments/:id/receipt`). An advance or a payment on account of an in-patient bill prints no charge lines. A wrong key never
+  refuses money. `tools/receipt-charges-test.mjs` keeps it.
 - **One sheet for every report.** The table on screen, the print, the Excel file and the CSV of a report are all drawn in
   `client/src/report-sheet.js` from one result of `runReport()` (`server/reports.js`): numbers, dates and bill numbers never wrap,
   zero money is a dash on paper and empty in a file, an empty report has no total line, and every print carries the filters chosen

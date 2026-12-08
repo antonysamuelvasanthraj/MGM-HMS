@@ -17,6 +17,7 @@ import {
 } from './lib.js';
 import { can } from './auth.js';
 import { collectionPolicy } from './collection-policy.js';
+import { chargeGroupOnBill } from './receipt-charges.js';
 import { MONEY_MODES, PAYER_MODES, postPayment, postSettlement, postSettlementReceipt, reverseSource, isClosed } from './accounting.js';
 
 /** Once accounts close today's books, no more money may land in them: reopen the day first. */
@@ -108,7 +109,7 @@ export function tagReceiptRows(rows) {
 }
 
 /** Money received against a bill. Always more than zero: money going back out is refund(), with its reason and its right. */
-export function takePayment(req, { bill_id, amount, mode, reference, remarks, transaction_id, collection_group, allow_advance = false, patient_share_authorized = false, purpose }) {
+export function takePayment(req, { bill_id, amount, mode, reference, remarks, transaction_id, collection_group, allow_advance = false, patient_share_authorized = false, purpose, charge_group = null }) {
   return tx(() => {
     const bill = get('SELECT * FROM bills WHERE id=?', bill_id);
     if (bill?.bill_type === 'PHARM' && ['reception','cashier','registration','frontoffice','front_office'].includes(req.user?.role))
@@ -135,6 +136,7 @@ export function takePayment(req, { bill_id, amount, mode, reference, remarks, tr
     const pid = insert('payments', {
       receipt_no: nextNo('receipt'), bill_id, patient_id: bill.patient_id, encounter_id: bill.encounter_id,
       amount: amt, mode, reference: reference || null, transaction_id: transaction_id || null, collection_group,
+      charge_group: chargeGroupOnBill(bill_id, charge_group),          // the charges this money was taken for, when the desk named them
       counter_id: counterId, session_id: session?.id || null, received_by: req.user?.id || null, remarks,
       // a split collection passes one purpose for all its lines; a single receipt is judged on its own amount
       purpose: purpose === undefined ? stayPurpose(bill, amt) : (['advance', 'settlement'].includes(purpose) ? purpose : null),
@@ -219,7 +221,7 @@ function syncAdmissionCategory(bill, category) {
  * Repeating the same request key returns the first response, so a double
  * click never collects twice.
  */
-export function settleBill(req, { bill_id, lines, category, notes, request_key, allow_advance = false, byApprovedCase = false, claim_id = null, purpose: purposeHint = null }) {
+export function settleBill(req, { bill_id, lines, category, notes, request_key, allow_advance = false, byApprovedCase = false, claim_id = null, purpose: purposeHint = null, charge_group = null }) {
   return tx(() => {
     const key = String(request_key || '');
     if (!/^[a-zA-Z0-9_-]{16,100}$/.test(key)) fail(400, 'request_key_required');
@@ -275,7 +277,7 @@ export function settleBill(req, { bill_id, lines, category, notes, request_key, 
     const purpose = stayPurpose(get('SELECT * FROM bills WHERE id=?', bill.id), moneyTotal, purposeHint);
     for (const p of parts.filter((x) => MONEY.includes(x.mode))) {
       receipts.push(takePayment(req, { bill_id: bill.id, amount: p.amount, mode: p.mode, reference: p.reference,
-        transaction_id: p.transaction_id || p.reference, remarks: p.notes || notes, collection_group: key, purpose,
+        transaction_id: p.transaction_id || p.reference, remarks: p.notes || notes, collection_group: key, purpose, charge_group,
         allow_advance, patient_share_authorized: bill.payer_type === 'self' && nonMoney > 0 && can(req.user, 'payment.authorize') }).payment);
     }
     const after = recalcBill(bill.id);

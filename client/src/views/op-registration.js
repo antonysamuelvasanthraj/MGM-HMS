@@ -615,8 +615,9 @@ export async function openCollect(encounterOrBillId, after, { billId = null } = 
 }
 
 /**
- * Print a receipt (GET /payments/:id/receipt). A receipt is the bill it belongs to, on the same sheet as every bill:
- * every line item, the money just received boxed on top, and every other receipt on the bill — advances apart.
+ * Print a receipt (GET /payments/:id/receipt) on the same sheet as every bill, the money received boxed on top.
+ * It lists what the money was taken for (billDoc in bill-print.js): the charges it paid when it was taken for particular
+ * charges, no charge lines for an advance or a payment on account of an in-patient bill, the lines of the bill otherwise.
  */
 export async function printReceipt(rc) {
   const { receiptDoc, showDoc } = await import('../bill-print.js');

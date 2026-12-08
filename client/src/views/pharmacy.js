@@ -456,7 +456,7 @@ function wireCounter(root, reload) {
           action: { label: 'Print issue slip', run: () => printIssueSlip(slip) },
         });
         // only a login that can open in-patient bills is offered the payment window (a pharmacy-only login cannot see them)
-        if (seesIpBills() && can('payment.collect') && (['self','credit'].includes(r.bill.payer_type || 'self') || r.bill.patient_due > 0)) collectBill(r.bill.id, reload, { current: { title: 'Medicines just issued', lines, total } });   // received now, or left due on the IP bill
+        if (seesIpBills() && can('payment.collect') && (['self','credit'].includes(r.bill.payer_type || 'self') || r.bill.patient_due > 0)) collectBill(r.bill.id, reload, { current: { title: 'Medicines just issued', lines, total, charge_group: r.charge_group } });   // received now, or left due on the IP bill
       } else toast(`${r.bill.bill_no} · ${money(r.bill.total, 2)} dispensed`, 'success', {
         title: 'Sale complete',
         action: { label: 'Print bill', run: () => printBill(r.bill.id) },   // the GST tax invoice is the pharmacy document; no separate receipt

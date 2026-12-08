@@ -6,6 +6,9 @@
  *   letterhead + title → patient strip → EVERY line item → totals (advance, paid and refunded each on its own line)
  *   → every receipt one by one (advances first) → amount in words → signatures
  *
+ * A bill lists every line. A receipt lists what it was taken for and nothing else (see billDoc): the charges it paid,
+ * or no charge lines at all when it is an advance or a payment on account of an in-patient bill.
+ *
  * Change the look here and every desk's print changes with it. Nothing in this file moves money.
  */
 import { esc, money, fmtDate, fmtDateTime, printLetterhead, printDocument, modeLabel } from './ui.js';
@@ -92,6 +95,7 @@ const CSS = `<style>
 .bp .rc{font-size:11px}
 .bp .rc th{border-bottom:1px solid #333;font-weight:700;white-space:nowrap;padding:2px 5px!important}
 .bp .rc td{border-bottom:1px solid #e3e6ea;padding:2px 5px!important}
+.bp .rc td:first-child{white-space:nowrap}
 .bp .rc .mine td{font-weight:700}
 .bp .cap{font-weight:700;margin:2px 0!important}
 .bp .now{border:1.5px solid #111;padding:5px 8px;margin:2px 0 6px;font-size:13px}
@@ -201,13 +205,27 @@ function moneyRows(m) {
   return rows;
 }
 
+/** A receipt taken for particular charges: what they come to, what was received for them, and what of them is left. */
+function paidForRows(f, { running = false } = {}) {
+  const rows = f.discount > 0.005
+    ? [['Charges on this receipt', money(f.charges, 2)], ['Discount', '− ' + money(f.discount, 2)], ['Payable', money(f.payable, 2), 'big']]
+    : [['Charges on this receipt', money(f.charges, 2), 'big']];
+  const other = r2(f.received - f.received_here);                  // the same charges paid in two goes
+  if (other > 0.005) rows.push(['Received on other receipts for these charges', '− ' + money(other, 2)]);
+  rows.push(['Received on this receipt', '− ' + money(f.received_here, 2)]);
+  rows.push(f.left > 0.005 ? [running ? 'Left due on the running bill' : 'Left due on the bill', money(f.left, 2), 'due']
+    : f.above > 0.005 ? ['Received above these charges <small>(kept on the bill)</small>', money(f.above, 2), 'due']
+      : ['Balance of these charges (paid in full)', money(0, 2), 'due']);
+  return rows;
+}
+
 /**
  * Every receipt, one by one: advances first (with their own total), then payments, then refunds.
  * `mine` = ids of the receipt(s) being printed, shown in bold on a receipt print.
  */
-function receiptsBlock(payments, { mine = [], billCol = false } = {}) {
+function receiptsBlock(payments, { mine = [], billCol = false, caption = 'Receipts', none = 'No money received on this bill yet.' } = {}) {
   const live = (payments || []).filter((p) => !p.cancelled);
-  if (!live.length) return '<p class="cap">Receipts</p><p>No money received on this bill yet.</p>';
+  if (!live.length) return `<p class="cap">${esc(caption)}</p><p>${esc(none)}</p>`;
   const order = { advance: 0, payment: 1, refund: 2 };
   const list = [...live].sort((a, b) => (order[a.kind] ?? 1) - (order[b.kind] ?? 1) || String(a.created_at || '').localeCompare(String(b.created_at || '')) || (a.id || 0) - (b.id || 0));
   const adv = list.filter((p) => p.kind === 'advance'), cols = billCol ? 6 : 5;
@@ -215,7 +233,7 @@ function receiptsBlock(payments, { mine = [], billCol = false } = {}) {
     <td>${esc(modeLabel(p.mode))}${p.reference && p.kind !== 'refund' ? ` <small>${esc(p.reference)}</small>` : ''}</td><td class="n">${neg(p.amount)}</td></tr>`;
   const advTotal = adv.length > 1 || (adv.length && adv.length < list.length)
     ? `<tr class="sub"><td colspan="${cols - 1}" class="n">Total advance</td><td class="n">${money(adv.reduce((t, p) => t + Number(p.amount), 0), 2)}</td></tr>` : '';
-  return `<p class="cap">Receipts</p><table class="rc"><thead><tr><th>Receipt no</th>${billCol ? '<th>Bill</th>' : ''}<th>Date &amp; time</th><th>Type</th><th>Mode</th><th class="n">Amount</th></tr></thead><tbody>
+  return `<p class="cap">${esc(caption)}</p><table class="rc"><thead><tr><th>Receipt no</th>${billCol ? '<th>Bill</th>' : ''}<th>Date &amp; time</th><th>Type</th><th>Mode</th><th class="n">Amount</th></tr></thead><tbody>
     ${adv.map(row).join('')}${advTotal}${list.filter((p) => p.kind !== 'advance').map(row).join('')}</tbody></table>`;
 }
 const sumKind = (payments, k) => r2((payments || []).filter((p) => !p.cancelled && p.kind === k).reduce((t, p) => t + Math.abs(Number(p.amount) || 0), 0));
@@ -257,7 +275,12 @@ function stayPairs(a) {
 
 /**
  * One bill — any type, reception or pharmacy. With `receipt` (one of the bill's payments) the same sheet prints as that
- * RECEIPT / ADVANCE RECEIPT / REFUND VOUCHER: every line is still listed, and the money received is boxed on top.
+ * RECEIPT / ADVANCE RECEIPT / REFUND VOUCHER, the money received boxed on top. A receipt lists what it was taken for:
+ *  - money taken for particular charges (`receipt.paid_for`, from GET /payments/:id/receipt) — tests raised and paid on a
+ *    running stay, charges added to a bill, medicines issued to an in-patient: those lines and nothing else
+ *  - any other money on an in-patient bill — an advance, a payment on account, the payment at discharge: no charge lines,
+ *    only this receipt and where the bill stands (the charges are on the in-patient bill itself)
+ *  - the payment of any other bill: the lines of that bill
  */
 export function billDoc(b, { receipt = null, heading = '' } = {}) {
   const pharm = b.bill_type === 'PHARM', ip = b.bill_type === 'IP';
@@ -267,11 +290,14 @@ export function billDoc(b, { receipt = null, heading = '' } = {}) {
   const group = !receipt ? [] : receipt.collection_group ? live.filter((p) => p.collection_group === receipt.collection_group) : [];
   const mine = !receipt ? [] : group.some((p) => p.id === receipt.id) ? group : [receipt];
   const kind = receipt ? (receipt.kind || (Number(receipt.amount) < 0 ? 'refund' : 'payment')) : '';
+  const paidFor = receipt?.paid_for?.item_ids?.length ? receipt.paid_for : null;
+  const scope = !receipt ? 'bill' : paidFor ? 'charges' : ip ? 'account' : 'bill';
+  const listed = scope === 'charges' ? (b.items || []).filter((i) => paidFor.item_ids.includes(i.id)) : scope === 'account' ? [] : b.items;
   const lineDisc = pharm ? 0 : r2((b.items || []).filter((i) => !i.waiver_of).reduce((t, i) => t + Number(i.discount || 0), 0));
   const payer = PAYERS.includes(b.payer_type) ? (b.payer_name || PAYER[b.payer_type]) : '';
   const payerOpen = PAYERS.includes(b.payer_type) ? r2(b.payer_pending) : 0;
   const balance = Number(b.balance) < 0 ? Number(b.balance) : r2(PAYERS.includes(b.payer_type) ? (b.patient_due ?? b.balance) : b.balance);
-  const tot = totals([
+  const tot = scope === 'charges' ? totals(paidForRows(paidFor, { running })) : totals([
     ...chargeRows({ gross: Number(b.gross) || 0, tax: Number(b.tax) || 0, lineDisc, discount: Number(b.discount) || 0, reason: b.discount_reason, total: b.total, totalLabel: running ? 'Charges so far' : 'Bill total', pharm }),
     ...coverRows([b], payer),
     ...moneyRows({ advance: sumKind(live, 'advance'), paid: sumKind(live, 'payment'), refunded: sumKind(live, 'refund'), payerOpen, payerName: payer, balance, running, ip }),
@@ -283,8 +309,15 @@ export function billDoc(b, { receipt = null, heading = '' } = {}) {
   const how = mine.length > 1 ? mine.map((p) => `${esc(modeLabel(p.mode))} ${money(Math.abs(p.amount), 2)} (${esc(p.receipt_no)})`).join(' + ')
     : receipt ? `${esc(modeLabel(receipt.mode))}${receipt.reference && kind !== 'refund' ? ` (${esc(receipt.reference)})` : ''}` : '';
   const now = !receipt ? '' : `<div class="now"><b>${kind === 'refund' ? 'Refunded' : 'Received'} ${money(amount, 2)}</b> — ${how} on ${esc(when(receipt.created_at))}
-      ${kind === 'advance' ? ' — as <b>advance</b> against the in-patient bill' : kind === 'refund' ? ` — against bill ${esc(b.bill_no)}` : ` — towards bill ${esc(b.bill_no)}`}${receipt.cancelled ? ' — <b>CANCELLED RECEIPT</b>' : ''}
+      ${scope === 'charges' ? ` — for the charges listed below (bill ${esc(b.bill_no)})` : kind === 'advance' ? ' — as <b>advance</b> against the in-patient bill' : kind === 'refund' ? ` — against bill ${esc(b.bill_no)}` : ` — towards bill ${esc(b.bill_no)}`}${receipt.cancelled ? ' — <b>CANCELLED RECEIPT</b>' : ''}
       <br>Rupees ${esc(rupeesInWords(amount))}${receipt.remarks ? `<br><small>${esc(receipt.remarks)}</small>` : ''}</div>`;
+  // a receipt that does not list the whole bill says where the rest is
+  const where = scope === 'charges' ? `<p class="fine">This receipt is for the charges listed above. They are part of ${ip ? 'in-patient ' : ''}bill ${esc(b.bill_no)}${running ? '; the running bill of the stay lists every charge' : ''}.</p>`
+    : scope === 'account' ? `<p class="fine">The charges of the stay are listed on ${running ? 'the running in-patient bill' : 'the in-patient bill'} ${esc(b.bill_no)}.</p>` : '';
+  const sameCharges = scope === 'charges' ? live.filter((p) => p.charge_group === paidFor.charge_group || mine.some((m) => m.id === p.id)) : [];
+  const receiptsHtml = scope === 'charges' ? receiptsBlock(sameCharges.length ? sameCharges : mine, { mine: mine.map((p) => p.id), caption: sameCharges.length > mine.length ? 'Receipts for these charges' : 'This receipt', none: 'No money is held against these charges.' })
+    : scope === 'account' ? receiptsBlock(mine, { mine: mine.map((p) => p.id), caption: 'This receipt', none: 'This receipt was cancelled.' })
+      : receiptsBlock(b.payments, { mine: mine.map((p) => p.id) });
   const terms = !pharm ? '' : `<p class="fine"><b>Terms:</b> Medicines are taken back only with this bill and as per the pharmacy's return rules. Bills not paid by the due date attract 24% interest. All disputes are subject to local jurisdiction. Prices include GST where applicable.${b.notes ? ` <b>Remark:</b> ${esc(b.notes)}` : ''}</p>`;
   const html = sheet({
     title, ref: receipt ? receipt.receipt_no : b.bill_no,
@@ -295,14 +328,14 @@ export function billDoc(b, { receipt = null, heading = '' } = {}) {
       ip && b.admission ? ['IP no', b.admission.ip_no] : b.encounter_no ? ['Visit', b.encounter_no] : ['Type', TYPE[b.bill_type] || b.bill_type],
       ...(ip ? stayPairs(b.admission) : []), ...(b.referral_name && !b.referred_by ? [['Referred by', b.referral_name]] : []),
       ...(receipt ? [['Received by', receipt.received_by_name || ''], ['Counter', receipt.counter_name || '']] : [])],
-    now, items: pharm ? medicineItems(b.items) : serviceItems(b.items, { stamp: b.created_at }), receipts: receiptsBlock(b.payments, { mine: mine.map((p) => p.id) }), tot,
-    words: receipt ? '' : inWords(running ? 'Charges so far in words' : 'Bill total in words', b.total), note: terms, by: b.created_by_name || '',
+    now, items: scope === 'account' ? '' : pharm ? medicineItems(listed) : serviceItems(listed, { stamp: b.created_at }), receipts: receiptsHtml, tot,
+    words: receipt ? '' : inWords(running ? 'Charges so far in words' : 'Bill total in words', b.total), note: terms + where, by: scope === 'bill' ? b.created_by_name || '' : '',
     signRight: pharm ? 'Pharmacist / authorised signatory' : receipt ? 'Cashier / authorised signatory' : 'Billing / authorised signatory',
   });
   return { title: `${receipt ? receipt.receipt_no : b.bill_no} — ${b.patient_name || ''}`, html };
 }
 
-/** A receipt from GET /payments/:id/receipt: printed as the bill it belongs to, with this receipt marked. */
+/** A receipt from GET /payments/:id/receipt: printed on the sheet of the bill it belongs to, listing what it was taken for (rc.paid_for). */
 export function receiptDoc(rc) {
   if (rc.bill_view) return billDoc(rc.bill_view, { receipt: rc });
   const refund = Number(rc.amount) < 0, amount = Math.abs(Number(rc.amount) || 0);     // money taken without a bill: the same sheet, nothing to list

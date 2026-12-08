@@ -13,6 +13,7 @@ import { activeAssignment, applyPackage, packageUsage } from '../packages.js';
 import { collectionPolicy } from '../collection-policy.js';
 import { requireAuth, requirePerm, requireAnyPerm, can } from '../auth.js';
 import { takePayment } from '../payments.js';
+import { newChargeGroup } from '../receipt-charges.js';
 import { postPurchase, postCostOfSale, postStockAdjustment, reverseSource } from '../accounting.js';
 
 export const pharmacy = Router();
@@ -458,6 +459,8 @@ export function dispense(req, b = {}) {
       discount: 0, notes: b.notes,
     });
     let cost = 0;
+    // medicines issued to an in-patient go on the running bill: one key for this issue, so money taken for it prints only these lines
+    const chargeGroup = ipBill ? newChargeGroup('issue', bid) : null;
     const location = b.location || (ipBill ? 'IP' : 'OP');
     if (!['OP','IP','ICU','ER','OT','Ward'].includes(location)) fail(400,'dispensing_location_invalid');
     for (const it of items) {
@@ -495,7 +498,7 @@ export function dispense(req, b = {}) {
           description: `${med.name} (B:${batch.batch_no} Exp:${batch.expiry.slice(0, 7)})${prescribed ? ` — substitute for ${prescribed.name}` : ''}`,
           category: med.kind === 'consumable' ? 'consumable' : 'pharmacy', qty: take, rate, gst_pct: med.gst_pct,
           discount: 0, amount: money(take * rate), tax_inclusive: 1, unit_cost: batch.purchase_rate,
-          revenue_head: 'PHARMACY', created_by: req.user.id, created_at: nowIso(),
+          revenue_head: 'PHARMACY', created_by: req.user.id, created_at: nowIso(), charge_group: chargeGroup,
         });
         remaining -= take;
       }
@@ -533,7 +536,7 @@ export function dispense(req, b = {}) {
       action: 'pharmacy.dispense', entity: 'bills', entityId: bid,
       detail: { bill_no: view.bill_no, total: view.total, lines: items.length, after: { notes: note || null, location, admission_id: b.admission_id || null, rx_note: view.rx_note || null } },
     });
-    return { bill: view, payment, issued, issued_total: money(issued.reduce((t, l) => t + l.amount, 0)) };
+    return { bill: view, payment, issued, issued_total: money(issued.reduce((t, l) => t + l.amount, 0)), charge_group: chargeGroup };
   });
 }
 pharmacy.post('/dispense', requirePerm('pharmacy.dispense'), h((req) => {

@@ -14,6 +14,7 @@ import { itemMoney } from './accounting.js';
 import { accrueAdmission, stamp } from './ipd-charges.js';
 import { tagPayments } from './payments.js';
 import { collectionPolicy } from './collection-policy.js';
+import { receiptCharges } from './receipt-charges.js';
 
 const DAY = 86400000;
 const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
@@ -131,6 +132,15 @@ export function stayAccount(admissionId, { scope = '' } = {}) {
         LEFT JOIN orders o ON o.id=i.order_id LEFT JOIN users ou ON ou.id=o.ordered_by LEFT JOIN medicine_batches mb ON mb.id=i.batch_id
        WHERE i.bill_id=? ORDER BY i.id`, b.id);
     const waived = new Set(items.filter((i) => i.waiver_of).map((i) => i.waiver_of));
+    const pays = all(`SELECT p.id, p.receipt_no, p.bill_id, p.pay_date, p.created_at, p.mode, p.reference, p.amount, p.purpose, p.cancelled, p.charge_group, p.collection_group, u.name received_by_name
+        FROM payments p LEFT JOIN users u ON u.id=p.received_by WHERE p.bill_id=? AND p.cancelled=0 ORDER BY p.id`, b.id);
+    // money taken for particular charges (receipt-charges.js): such a line names its receipt, such a receipt what it was for
+    const paidFor = new Map();
+    for (const p of pays) {
+      if (!p.charge_group || paidFor.has(p.charge_group)) continue;
+      const f = receiptCharges(p, { id: b.id, items, payments: pays });
+      if (f) paidFor.set(p.charge_group, { ...f, receipts: pays.filter((x) => x.charge_group === p.charge_group).map((x) => x.receipt_no) });
+    }
     let lineTotal = 0, lineDiscount = 0;
     for (const i of items) {
       const total = itemMoney(i).total;
@@ -146,12 +156,14 @@ export function stayAccount(admissionId, { scope = '' } = {}) {
         discount_reason: i.discount_reason || null, amount: total, waiver: !!i.waiver_of, waived: waived.has(i.id),
         returned_qty: Number(i.returned_qty) || 0, batch_no: i.batch_no || null, order_no: i.order_no || null,
         ot_booking_id: i.ot_booking_id || null, admission_charge_id: i.admission_charge_id || null,
+        paid_on: paidFor.has(i.charge_group) ? { receipts: paidFor.get(i.charge_group).receipts, left: paidFor.get(i.charge_group).left } : null,
       });
     }
-    const pays = all(`SELECT p.id, p.receipt_no, p.bill_id, p.pay_date, p.created_at, p.mode, p.reference, p.amount, p.purpose, p.cancelled, u.name received_by_name
-        FROM payments p LEFT JOIN users u ON u.id=p.received_by WHERE p.bill_id=? AND p.cancelled=0 ORDER BY p.id`, b.id);
     const paidAs = tagPayments(pays, b);
-    for (const p of pays) receipts.push({ ...p, bill_no: b.bill_no });
+    for (const { charge_group: group, collection_group: _c, ...p } of pays) {
+      const f = paidFor.get(group);
+      receipts.push({ ...p, bill_no: b.bill_no, paid_for: f ? items.filter((i) => f.item_ids.includes(i.id) && !i.waiver_of).map((i) => i.description) : null });
+    }
     const policy = collectionPolicy(b);
     const payer = PAYERS.includes(b.payer_type);
     const patientDue = r2(payer ? policy.patient_due : Math.max(0, Number(b.balance) || 0));
