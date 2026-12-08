@@ -252,8 +252,12 @@ try {
   check('confirmed delivery completes rack replacement during billing',()=>assert.equal(completed.replacement.status,'replaced'));
   check('immediate receipt moves replacement batch into ER once',()=>assert.equal(fixtureDb.prepare("SELECT qty FROM medicine_batches WHERE batch_no='REPLACE-C' AND location='ER'").get().qty,4));
   await login('admin');
-  await api('/bills',{patient_id:p.id,encounter_id:a.encounter_id,bill_type:'LAB',items:[{description:'Discharge lab test',category:'lab',qty:1,rate:100}]});
-  await api('/bills',{patient_id:p.id,encounter_id:a.encounter_id,bill_type:'PHARM',items:[{description:'Discharge medicine',category:'pharmacy',qty:1,rate:50}]});
+  // the stay is already discharged here, and a bill raised after a discharge is no longer tied to the finished stay;
+  // the pack is about bills raised during the stay, so the two bills are put on its visit the way such bills are
+  const packLab=await api('/bills',{patient_id:p.id,encounter_id:a.encounter_id,bill_type:'LAB',items:[{description:'Discharge lab test',category:'lab',qty:1,rate:100}]});
+  const packPharm=await api('/bills',{patient_id:p.id,encounter_id:a.encounter_id,bill_type:'PHARM',items:[{description:'Discharge medicine',category:'pharmacy',qty:1,rate:50}]});
+  check('a bill raised after the discharge is not tied to the finished stay',()=>assert.ok(packLab.encounter_id!==a.encounter_id&&packPharm.encounter_id!==a.encounter_id));
+  fixtureDb.prepare('UPDATE bills SET encounter_id=? WHERE id IN (?,?)').run(a.encounter_id,packLab.id,packPharm.id);
   const pack=await api(`/ipd/admissions/${a.id}/print-pack`);
   check('discharge print pack includes lab and pharmacy',()=>assert.ok(pack.bills.some(b=>b.bill_type==='LAB')&&pack.bills.some(b=>b.bill_type==='PHARM')));
   check('discharge print pack includes current diagnosis for clinical role',()=>assert.equal(pack.clinical.diagnosis,'PRIVATE-DIAGNOSIS'));

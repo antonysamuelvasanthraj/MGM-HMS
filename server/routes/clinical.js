@@ -231,6 +231,9 @@ export function placeOrders(req, e, b, opts = {}) {
   const items = Array.isArray(b.items) ? b.items : [b];
   if (!items.length) fail(400, 'items_required');
 
+  // nothing new is ordered on a cancelled visit or on a stay that has ended: that is a new visit, with a bill of its own
+  if (e.stage === 'cancelled') fail(409, 'visit_cancelled');
+  if (e.kind === 'IP' && !get("SELECT 1 FROM admissions WHERE encounter_id=? AND status NOT IN ('discharged','cancelled')", e.id)) fail(409, 'stay_ended');
   const source = orderSourceFor(req.user, opts.source);
   const patientPayer = visitBillingCategory(e.patient_id,e.id);
   const emergency = e.kind === 'EMG' || e.priority === 'emergency';
@@ -318,6 +321,8 @@ clinical.post('/reception/diagnostics', requireAuth, h((req) => {
   return tx(() => {
     let e = b.encounter_id ? get('SELECT * FROM encounters WHERE id=? AND patient_id=?', num(b.encounter_id), patient.id) : null;
     if (b.encounter_id && !e) fail(404, 'encounter_not_found');
+    // asked from the page of a cancelled visit or of a stay that has ended: the tests belong to the present visit instead
+    if (e && (e.stage === 'cancelled' || (e.kind === 'IP' && !get("SELECT 1 FROM admissions WHERE encounter_id=? AND status NOT IN ('discharged','cancelled')", e.id)))) e = null;
     // an admitted or emergency patient's tests go on the running IP / ER bill (never held for money),
     // otherwise on today's open OP visit
     if (!e) e = get(`SELECT e.* FROM admissions a JOIN encounters e ON e.id=a.encounter_id WHERE a.patient_id=? AND a.status<>'discharged' ORDER BY a.id DESC LIMIT 1`, patient.id)

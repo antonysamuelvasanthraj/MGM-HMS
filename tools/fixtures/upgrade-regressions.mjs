@@ -21,10 +21,11 @@ export async function upgradeRegressions({api,request,login,check,dataDir,stream
     const referralReport=await api(`/reports/run/referral_analytics?preset=custom&from=${day}&to=${day}`);
     check('referral analytics counts registration without payment',()=>assert.equal(referralReport.rows.find(r=>r.id===source.id).patients,1));
     check('referral creates no fee attribution',()=>assert.equal(db.prepare('SELECT count(*) n FROM bill_items WHERE visiting_doctor_id=?').get(source.id).n,0));
-    const mixed=await api('/bills',{patient_id:patient.id,bill_type:'IP',items:[{description:'Clinical service',category:'consultation',qty:1,rate:100},{description:'Medicine protected',category:'pharmacy',qty:1,rate:200}]});
-    await assertRejected('IP discount cannot consume medicine value',`/bills/${mixed.id}`,{discount:101,discount_reason:'Test eligibility'},'PATCH');
+    // an in-patient bill belongs to a running stay, so the discount rule is checked on a bill raised on its own
+    const mixed=await api('/bills',{patient_id:patient.id,bill_type:'OP',items:[{description:'Clinical service',category:'consultation',qty:1,rate:100},{description:'Medicine protected',category:'pharmacy',qty:1,rate:200}]});
+    await assertRejected('bill discount cannot consume medicine value',`/bills/${mixed.id}`,{discount:101,discount_reason:'Test eligibility'},'PATCH');
     const discounted=await api(`/bills/${mixed.id}`,{discount:100,discount_reason:'Approved clinical service discount'},'PATCH');
-    check('mixed IP bill preserves full medicine amount',()=>{assert.equal(discounted.total,200);assert.equal(discounted.items.find(i=>i.category==='pharmacy').amount,200);});
+    check('mixed bill preserves full medicine amount',()=>{assert.equal(discounted.total,200);assert.equal(discounted.items.find(i=>i.category==='pharmacy').amount,200);});
     const pharmacyDiscount=db.prepare(`SELECT coalesce(sum(l.debit-l.credit),0) value FROM journal_lines l JOIN journal_vouchers v ON v.id=l.voucher_id JOIN accounts a ON a.id=l.account_id WHERE v.source='bill' AND v.source_id=? AND a.system_key='discount_allowed' AND l.segment='PHARMACY'`).get(mixed.id).value;
     check('mixed bill discount posts only to clinical segment',()=>assert.equal(pharmacyDiscount,0));
     await assertRejected('cannot remove charge backing bill discount',`/bills/${mixed.id}/items/${mixed.items[0].id}?reason=Test`,undefined,'DELETE',409);

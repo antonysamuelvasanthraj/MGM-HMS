@@ -13,7 +13,7 @@ import {
   apiError, busy, api, qs, state, can, setting, navigate, downloadCSV, patientPicker, compactMoney,
   $, $$, esc, bind, toast, modal, drawer, confirmDialog, renderRows, pill, money,
   fmtDate, fmtDateTime, kpi, emptyState, todayISO, printDocument, billStatus, remindBill,
- modeLabel, receiptKind, headCount,
+ modeLabel, receiptKind, headCount, showPendingDues,
 } from './_kit.js';
 import { openCollect, printReceipt } from './op-registration.js';
 import { showBillingContext } from '../billing-context.js';
@@ -849,7 +849,7 @@ export async function newBill(after, opd = false, {patientId=null,encounterId=nu
         if(form.bill_type.value==='IP'){const payer=picked?.payer_type&&!['self','credit'].includes(picked.payer_type);form.collect.disabled=false;form.collect.checked=!payer;root.querySelector('[data-pay]').classList.toggle('hidden',payer);}
         form.encounter_id.disabled=form.bill_type.value==='IP';
         if(activeAdmission&&form.bill_type.value==='OP'&&String(form.encounter_id.value)===String(activeAdmission.encounter_id)){
-          const outpatient=visits.find(visit=>visit.kind==='OP'&&!['closed','cancelled'].includes(visit.stage)) || visits.find(visit=>visit.kind==='OP');
+          const outpatient=presentVisit();
           form.encounter_id.value=outpatient?.id || '';
           form.doctor_id.value=outpatient?.doctor_id || '';
           showBillingContext(root.querySelector('[data-billing-context]'),picked.id,form.encounter_id.value,billingContextOptions);
@@ -865,6 +865,13 @@ export async function newBill(after, opd = false, {patientId=null,encounterId=nu
       };
       packageChoices();
 
+      // The present visit: an out-patient visit of today (or of yesterday, for the night shift) that is still open.
+      // An older visit, a closed visit or a stay that has ended is never chosen by itself — the bill is then saved without a visit.
+      const presentVisit = () => {
+        const d = new Date(); d.setDate(d.getDate() - 1);
+        const days = [todayISO(), `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`];
+        return visits.find(visit => visit.kind === 'OP' && !['closed', 'cancelled'].includes(visit.stage) && days.includes(String(visit.visit_date || '').slice(0, 10))) || null;
+      };
       const selectPatient=async (p) => {
         picked = p;
         setTimeout(() => root.querySelector('[data-service-search]')?.focus(), 80);   // patient chosen: the cursor goes to the service box
@@ -881,16 +888,18 @@ export async function newBill(after, opd = false, {patientId=null,encounterId=nu
         try {
           const rows = await api.get('/encounters?patient_id=' + p.id);
           if (picked.id !== p.id) return;
-          visits = rows.filter(e => (e.kind === 'OP'||e.kind==='IP') && e.stage !== 'cancelled');
-          form.encounter_id.innerHTML = '<option value="">Standalone bill — no visit link</option>' + visits.map(e => `<option value="${e.id}">${esc(e.encounter_no)} · ${fmtDate(e.visit_date)}</option>`).join('');
-          const preferred=visits.find(visit=>String(visit.id)===String(encounterId)) || visits.find(visit=>!['closed','cancelled'].includes(visit.stage)) || visits[0];
+          // visits a bill may be tied to: out-patient visits, and the stay the patient is in now — never a stay that has ended
+          visits = rows.filter(e => e.stage !== 'cancelled' && (e.kind === 'OP' || (e.kind === 'IP' && !!activeAdmission && String(e.id) === String(activeAdmission.encounter_id))));
+          form.encounter_id.innerHTML = '<option value="">Standalone bill — no visit link</option>' + visits.map(e => `<option value="${e.id}">${esc(e.encounter_no)} · ${fmtDate(e.visit_date)}${e.kind === 'IP' ? ' · present stay' : e.stage === 'closed' ? ' · closed' : ''}</option>`).join('');
+          const preferred=visits.find(visit=>String(visit.id)===String(encounterId)) || presentVisit();
           if (preferred) { form.encounter_id.value = preferred.id; form.doctor_id.value = preferred.doctor_id || ''; }
           if(activeAdmission){form.bill_type.value='IP';form.bill_type.onchange();form.doctor_id.value=activeAdmission.consultant_id || '';}
           showBillingContext(root.querySelector('[data-billing-context]'),p.id,form.encounter_id.value,billingContextOptions);
         } catch (err) { apiError(err, 'Could not load patient visits'); }
       };
       const picker=patientPicker(root.querySelector('[data-picker]'),selectPatient,{autofocus:!initialPatient});
-      if(initialPatient){picker.input.value=`${initialPatient.name} — ${initialPatient.uhid}`;selectPatient(initialPatient);}
+      // opened for a known patient (patient record, patient bills, a stay): the pending-bills window comes up as it does when the patient is searched
+      if(initialPatient){picker.input.value=`${initialPatient.name} — ${initialPatient.uhid}`;selectPatient(initialPatient);setTimeout(()=>showPendingDues(initialPatient),140);}
 
       form.encounter_id.onchange = () => { const visit = visits.find(v => String(v.id) === form.encounter_id.value); if (visit) form.doctor_id.value = visit.doctor_id || ''; if(picked)showBillingContext(root.querySelector('[data-billing-context]'),picked.id,form.encounter_id.value,billingContextOptions); };
       const body = root.querySelector('[data-lines]');

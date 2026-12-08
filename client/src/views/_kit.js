@@ -623,6 +623,8 @@ export function apiError(e, fallback = 'Could not complete that') {
     paper_requests_disabled: 'Paper requests are off — the hospital is in Paperless mode',
     department_entry_disabled: 'Department entry of paper requests is switched off in Settings',
     encounter_required: 'This patient has no open visit or admission today — send them to reception to register first',
+    stay_ended: 'This stay has ended. Anything new is a new out-patient bill or a new visit — it cannot go on the finished stay',
+    active_ip_admission_required: 'In-patient charges can be added only while the patient is admitted',
     other_department_test: 'That test belongs to another department',
     referred_by_required: 'Choose or type the doctor who asked for the test',
     mri_not_offered: 'MRI is not offered by this hospital',

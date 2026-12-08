@@ -36,6 +36,9 @@ anyone (or anything) editing the code.
   raise a bill: what is paid there is a payment of the bill, the rest stays due. Only ward logins get the small window (`addChargeForm()`).
   Reception forms of a stay (admission form, estimate, consent, feedback) are built in `client/src/admission-forms.js`; the form types are
   checked in `server/routes/ipd.js`, and an estimate is a paper — it never adds a charge.
+- **A bill raised on its own is tied to the present visit or to no visit** — never to a cancelled visit, never to a stay that has
+  ended (`billVisitLink()` in `server/bill-visit.js`, checked in `POST /bills`; the billing page offers only `presentVisit()`).
+  An in-patient bill belongs to a running stay; nothing is ordered on a finished stay.
 - **Stock enters only through a GRN into Central**, and reaches other locations
   only by `stock_transfers`. Quantities are in dispensing units.
 - **Audit with before/after.** Pass `detail: { before, after, reason }` to `emit()`.

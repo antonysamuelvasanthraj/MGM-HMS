@@ -60,6 +60,7 @@ import { runDailyReminders } from './reminders.js';
 import { dailyBackup } from './backup.js';
 import { adminSettings, serveBrand } from './routes/admin-settings.js';
 import { accrueAll } from './ipd-charges.js';
+import { relinkBillsOnEndedStays } from './bill-visit.js';
 import { ensureChart } from './accounting.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -119,6 +120,14 @@ if (!db.prepare('SELECT 1 FROM settings WHERE key=?').get('payment_status_resync
     audit(null, 'encounter.payment_status_resync', 'encounters', null,
       { after: { visits: changed.slice(0, 200), count: changed.length }, reason: 'Start-up, one time: an open visit shows the payment status of its bill' });
   }
+}
+
+// One time: a bill raised after a discharge that the billing page had tied to the finished stay goes where it belongs
+// (the out-patient visit of that day, a tests-only visit, or no visit). Amounts, receipts and dues are not touched.
+if (!db.prepare('SELECT 1 FROM settings WHERE key=?').get('bill_visit_relink_2026_12')) {
+  const moved = relinkBillsOnEndedStays();
+  db.prepare('INSERT OR IGNORE INTO settings (key,value) VALUES (?,?)').run('bill_visit_relink_2026_12', '1');
+  if (moved.length) console.log(`  ${moved.length} bill(s) raised after a discharge moved off the finished stay: ${moved.map((m) => m.bill_no).join(', ')}`);
 }
 
 { const added = addMissingDemoAccounts(); if (added.length) { console.log(`  demo logins added: ${added.join(', ')}`); audit(null, 'demo.accounts_added', 'users', null, { after: { added }, reason: 'New demo roles while demo mode is on' }); } }

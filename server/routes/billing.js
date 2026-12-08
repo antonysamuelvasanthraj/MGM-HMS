@@ -18,6 +18,7 @@ import { collectionPolicy } from '../collection-policy.js';
 import { approveDiscount, eligibleDiscount, enforceDiscountLimit, checkRateFloor, pharmacyLine } from '../discount-policy.js';
 import { routeBillDiagnostics } from '../bill-diagnostics.js';
 import {visitBillingCategory} from '../payer-context.js';
+import { billVisitLink } from '../bill-visit.js';
 
 /**
  * Once a day is closed its bills and receipts are locked. Only an
@@ -382,6 +383,11 @@ billing.post('/bills', requirePerm('billing.create'), h((req) => {
   const patient = get('SELECT * FROM patients WHERE id=?', num(b.patient_id));
   if (!patient) fail(400, 'patient_required');
   if (b.bill_type !== undefined && b.bill_type !== null && !BILL_TYPES.includes(b.bill_type)) fail(400, 'bill_type_invalid');
+  // a bill raised on its own is never tied to a cancelled visit or to a stay that has ended — it is saved without a visit
+  // instead (server/bill-visit.js); and an in-patient bill belongs to a stay that is still running
+  const visitLink = b.admission_id ? null : billVisitLink(patient.id, num(b.encounter_id, null) || null);
+  if (visitLink) b.encounter_id = visitLink.id;
+  if (b.bill_type === 'IP' && !b.admission_id && !(b.encounter_id && get("SELECT 1 FROM admissions WHERE encounter_id=? AND status NOT IN ('discharged','cancelled')", b.encounter_id))) fail(400, 'active_ip_admission_required');
   // who pays is decided by the visit or stay (and changed only through Change payer); a desk may name it only as self-pay
   if (b.payer_type !== undefined && b.payer_type !== null && b.payer_type !== '') {
     if (!CATEGORIES.includes(b.payer_type)) fail(400, 'category_invalid');
@@ -484,7 +490,8 @@ billing.post('/bills', requirePerm('billing.create'), h((req) => {
     emit(req, {
       topics: [...TOPICS, `patient:${patient.id}`], event: admission?'bill.updated':'bill.created', data: view,
       action: admission?'bill.ip_charges':'bill.create', entity: 'bills', entityId: bid,
-      detail: { bill_no: view.bill_no, total: view.total, ...(admission?{ip_request_key:String(b.request_key),admission_id:admission.id,before:pickBill(existing),after:pickBill(view)}:{}), ...(b.package_id ? {package_id:num(b.package_id)} : {}) },
+      detail: { bill_no: view.bill_no, total: view.total, ...(admission?{ip_request_key:String(b.request_key),admission_id:admission.id,before:pickBill(existing),after:pickBill(view)}:{}), ...(b.package_id ? {package_id:num(b.package_id)} : {}),
+        ...(visitLink?.dropped ? { visit_not_used: { encounter_id: visitLink.asked, why: visitLink.dropped } } : {}) },
     });
     return view;
   });

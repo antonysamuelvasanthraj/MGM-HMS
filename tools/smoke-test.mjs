@@ -106,6 +106,19 @@ await call('/ipd/nursing/mar/'+mar.id,{status:'given'});
 await call(`/ipd/admissions/${admission.id}/discharge`,{discharge_summary:'QA discharge'});
 await call('/ipd/nursing/mar',{admission_id:admission.id,drug:'QA medicine',dose:'late',due_at:localToday+' 18:00:00'},'POST',409);
 assert.equal((await call('/ipd/beds')).beds.find(b=>b.id===bed.id).status,'cleaning');
+// after the discharge nothing new goes on the finished stay: a bill asked for that visit is saved on its own (its tests get an
+// out-patient visit of their own), an in-patient bill needs a running stay, and no order is placed on the ended stay
+{const stayVisit=admission.encounter_id,labSvc=meta.services.find(s=>s.category==='lab'&&s.active!==0&&s.price>0);
+ assert.ok(stayVisit>0&&labSvc,'the stay has a visit and the tariff has a lab test');
+ const sb=await call('/bills',{patient_id:p.id,encounter_id:stayVisit,bill_type:'OP',items:[{description:'QA dressing after discharge',category:'procedure',qty:1,rate:200}],collect:false});
+ assert.equal(sb.encounter_id,null,'a bill raised after the discharge is not tied to the finished stay');
+ const lb=await call('/bills',{patient_id:p.id,encounter_id:stayVisit,bill_type:'LAB',items:[{service_id:labSvc.id,qty:1}],collect:false});
+ assert.ok(lb.encounter_id&&lb.encounter_id!==stayVisit&&(await call('/encounters/'+lb.encounter_id)).kind==='OP','its tests get an out-patient visit of their own');
+ assert.equal((await call('/bills',{patient_id:p.id,bill_type:'IP',items:[{description:'QA',category:'procedure',qty:1,rate:10}]},'POST',400)).error,'active_ip_admission_required');
+ assert.equal((await call('/orders',{encounter_id:stayVisit,items:[{service_id:labSvc.id}]},'POST',409)).error,'stay_ended');
+ assert.ok(!(await call(`/patients/${p.id}/stay-account?admission_id=${admission.id}`)).bills.some(b=>[sb.id,lb.id].includes(b.id)),'the finished stay does not list the later bills');
+ assert.notEqual((await call(`/patients/${p.id}/billing-context`)).care_type,'IP','a stay that has ended is not the present visit');
+ for(const x of [sb,lb])await call(`/bills/${x.id}/cancel`,{reason:'QA: bills raised only for this check'});}
 const mc=await call('/ipd/maternity',{patient_id:p.id,gravida:1,para:0,gestation_wks:38});
 await call(`/ipd/maternity/${mc.id}`,{stage:'active_labour'},'PATCH');
 await call(`/ipd/maternity/${mc.id}/partograph`,{cervix_cm:4,fhr:140});

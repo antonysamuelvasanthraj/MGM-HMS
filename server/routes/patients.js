@@ -57,7 +57,7 @@ patients.get('/stats', requirePerm('patient.view'), h(() => ({
 patients.get('/:id/billing-context', requirePerm('patient.view'), h((req) => {
  const p=patientCard(+req.params.id);if(!p)fail(404,'patient_not_found');
  const a=get("SELECT id,ip_no,encounter_id,financial_category FROM admissions WHERE patient_id=? AND status<>'discharged' ORDER BY id DESC LIMIT 1",p.id);
- const e=req.query.encounter_id?get('SELECT id,kind,encounter_no FROM encounters WHERE id=? AND patient_id=?',+req.query.encounter_id,p.id):a?get('SELECT id,kind,encounter_no FROM encounters WHERE id=?',a.encounter_id):get("SELECT id,kind,encounter_no FROM encounters WHERE patient_id=? AND date(visit_date)=date('now','localtime') AND stage<>'cancelled' ORDER BY id DESC LIMIT 1",p.id);
+ const e=req.query.encounter_id?get('SELECT id,kind,encounter_no FROM encounters WHERE id=? AND patient_id=?',+req.query.encounter_id,p.id):a?get('SELECT id,kind,encounter_no FROM encounters WHERE id=?',a.encounter_id):get("SELECT id,kind,encounter_no FROM encounters WHERE patient_id=? AND kind<>'IP' AND date(visit_date)=date('now','localtime') AND stage<>'cancelled' ORDER BY id DESC LIMIT 1",p.id);   // a stay that ended today is not the present visit
  if(req.query.encounter_id&&!e)fail(404,'visit_not_found');
  const c=req.query.encounter_id?e:a||e||p,claim=e?get("SELECT payer_type,payer_id FROM insurance_claims WHERE patient_id=? AND encounter_id=? AND status<>'rejected' ORDER BY id DESC LIMIT 1",p.id,e.id):null;
  // The admission the shown visit belongs to. Reading only `a` meant that asking for an explicit
