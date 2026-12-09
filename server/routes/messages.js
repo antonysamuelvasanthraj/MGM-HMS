@@ -8,6 +8,8 @@ import { billScope } from './billing.js';
 
 export const messages = Router();
 const canSee = (u) => can(u, 'payment.collect') || can(u, 'finance.view') || can(u, 'admin.view');
+/** A message goes to a patient: only a login that collects, writes the accounts or administers sends one, marks it sent or tries again. */
+const canSend = (u) => can(u, 'payment.collect') || can(u, 'finance.write') || can(u, 'admin.write');
 const need = (ok) => (req, res, next) => (ok(req.user) ? next() : res.status(403).json({ error: 'forbidden' }));
 
 messages.get('/messages', requireAuth, need(canSee), h((req) => {
@@ -23,7 +25,7 @@ messages.get('/messages', requireAuth, need(canSee), h((req) => {
 }));
 
 /** Queue a message for a patient (free text), e.g. a follow-up or instructions. */
-messages.post('/messages', requireAuth, need(canSee), h((req) => {
+messages.post('/messages', requireAuth, need(canSend), h((req) => {
   const b = req.body || {};
   const body = String(b.body || '').trim();
   if (!body) fail(400, 'message_required');
@@ -50,7 +52,7 @@ messages.post('/bills/:id/remind', requireAuth, need((u) => can(u, 'payment.coll
 }));
 
 /** Sent by hand (e.g. through WhatsApp). */
-messages.post('/messages/:id/sent', requireAuth, need(canSee), h((req) => {
+messages.post('/messages/:id/sent', requireAuth, need(canSend), h((req) => {
   const m = get('SELECT * FROM patient_messages WHERE id=?', +req.params.id) || fail(404, 'message_not_found');
   update('patient_messages', m.id, { status: 'sent', sent_at: nowIso(), sent_via: req.body?.via || 'whatsapp', sent_by: req.user.id, error: null });
   emit(req, { topics: ['messages'], event: 'message.sent', data: { id: m.id }, action: 'message.sent', entity: 'patient_messages', entityId: m.id,
@@ -58,7 +60,7 @@ messages.post('/messages/:id/sent', requireAuth, need(canSee), h((req) => {
   return { ok: true };
 }));
 
-messages.post('/messages/:id/retry', requireAuth, need(canSee), h((req) => {
+messages.post('/messages/:id/retry', requireAuth, need(canSend), h((req) => {
   const m = get('SELECT * FROM patient_messages WHERE id=?', +req.params.id) || fail(404, 'message_not_found');
   update('patient_messages', m.id, { status: 'queued', attempts: 0, error: null });
   emit(req, { topics: ['billing'], event: 'message.updated', data: { id: m.id }, action: 'message.retry', entity: 'patient_messages', entityId: m.id,

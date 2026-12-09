@@ -17,7 +17,8 @@ import { range as mrange } from './metrics.js';
 import { EXTRA_REPORTS } from './report-defs.js';
 import { LIST_REPORTS, narrowedText } from './report-lists.js';
 import { attachOpens } from './report-open.js';
-import { customReports, customReport } from './report-builder.js';
+import { customReports, customReport, mayBuild, mayBuildFrom } from './report-builder.js';
+import { tailor, tailorings, shapeColumns, tailorRights, FILTER_WORDS, SPARED } from './report-tailor.js';
 
 const r2 = (v) => Math.round((+v + Number.EPSILON) * 100) / 100;
 const MODE_LABEL = {
@@ -447,7 +448,7 @@ REPORTS.push(...EXTRA_REPORTS);
 REPORTS.push(...LIST_REPORTS);
 
 /** The list behind a figure on a dashboard is open to whoever may open that dashboard (it is the same data, listed). */
-const DASH_LISTS = {
+export const DASH_LISTS = {
   'dash.reception': ['rec_op', 'rec_paid_op', 'rec_free_op', 'rec_followup', 'rec_new_patients', 'rec_returning', 'rec_admissions', 'rec_discharges', 'ip_patient_list',
     'collection_op_ip', 'dues_of_day', 'dues_open'],
   'dash.pharmacy': ['pharmacy_sales', 'pharm_op_sales', 'pharm_ip_consumption', 'pharm_payment_mode', 'pharm_due', 'pharm_insurance', 'pharm_aarogyasri', 'pharm_low_stock', 'pharm_out_of_stock', 'pharm_expiry'],
@@ -458,12 +459,75 @@ for (const [right, ids] of Object.entries(DASH_LISTS)) for (const id of ids) { c
 /** A report names one right, or several when any of them opens it (a list behind a dashboard figure is open to that dashboard). */
 const allowed = (user, r) => (Array.isArray(r.perm) ? r.perm.some((p) => can(user, p)) : can(user, r.perm));
 
-/** A report by its id: one written in code, or one an administrator built on the Report Builder screen (report-builder.js). */
-const findReport = (id) => REPORTS.find((x) => x.id === id) || customReport(id);
+/**
+ * A report by its id: one written in code, as its kept choice makes it (report-tailor.js) — a report switched off is not
+ * there — or one built on the Report Builder screen (report-builder.js).
+ */
+const findReport = (id) => {
+  const base = REPORTS.find((x) => x.id === id);
+  if (!base) return customReport(id);
+  const r = tailor(base);
+  return r._off ? null : r;
+};
+export const mayRead = (user, r) => allowed(user, r);
 
 export function catalog(user) {
-  return [...REPORTS, ...customReports()].filter((r) => !r.hidden && allowed(user, r))
-    .map(({ id, group, title, filters, options, custom }) => ({ id, group, title, filters, ...(options ? { options } : {}), ...(custom ? { custom: true } : {}) }));
+  const builds = mayBuild(user);
+  const fixed = REPORTS.filter((b) => !b.hidden).map((b) => ({ b, r: tailor(b) })).filter(({ r }) => !r._off && allowed(user, r))
+    .map(({ b, r }) => ({ id: r.id, group: r.group, title: r.title, filters: r.filters, ...(r.options ? { options: r.options } : {}), ...(builds && allowed(user, b) ? { may_tailor: true } : {}) }));
+  const built = customReports().filter((r) => allowed(user, r))
+    .map(({ id, group, title, filters, dataset }) => ({ id, group, title, filters, custom: true, ...(builds && mayBuildFrom(user, dataset) ? { may_edit: true } : {}) }));
+  return [...fixed, ...built];
+}
+
+/* ---------------------------------------------- reports of the system, as the Report Builder screen tailors them (report-tailor.js) */
+
+/** The dashboards whose figures open this report as their list: such a report keeps its readers and stays switched on. */
+export const dashRights = (id) => Object.entries(DASH_LISTS).filter(([, ids]) => ids.includes(id)).map(([p]) => p);
+export const fixedReport = (id) => REPORTS.find((x) => x.id === String(id) && !x.hidden) || null;
+/** A login tailors a report written in code when it may build and may itself read that report as it was written. */
+export const mayTailor = (user, base) => !!base && mayBuild(user) && allowed(user, base);
+/** Whether another report in the menu already goes by this name (a report of the system as it is now named, or a built one). */
+export function titleInUse(title, { fixedId = '', customId = 0 } = {}) {
+  const t = String(title || '').trim().toLowerCase();
+  if (!t) return false;
+  if (REPORTS.some((b) => !b.hidden && b.id !== fixedId && tailor(b).title.trim().toLowerCase() === t)) return true;
+  return !!one('SELECT id FROM custom_reports WHERE lower(title)=? AND id<>?', t, +customId || 0);
+}
+const CHANGE_WORDS = { title: 'name', group: 'place in the menu', perm: 'readers', columns: 'columns', filters_off: 'filters' };
+
+/** Every report written in code that this login may read (an administrator: every one), as it stands now. */
+export function systemList(user) {
+  const builds = mayBuild(user), every = can(user, 'admin.view'), kept = tailorings();
+  return REPORTS.filter((b) => !b.hidden && (every || allowed(user, b))).map((b) => {
+    const r = tailor(b), t = kept.get(b.id), s = t?.spec || {};
+    return { id: b.id, title: r.title, group: r.group, written_title: b.title, written_group: b.group, tailored: !!t, active: r._off ? 0 : 1, dash: dashRights(b.id).length > 0,
+      changes: Object.keys(CHANGE_WORDS).filter((k) => s[k] !== undefined).map((k) => CHANGE_WORDS[k]),
+      right_label: s.perm ? (tailorRights(b, dashRights(b.id)).find(([k]) => k === s.perm)?.[1] || s.perm) : 'Readers as written',
+      may_edit: builds && allowed(user, b), may_open: !r._off && allowed(user, r), updated_by_name: t?.updated_by_name || '', updated_at: t?.updated_at || '' };
+  });
+}
+
+/** The columns a report written in code draws, in every one of its types (a summary and a detailed type draw different ones). */
+export function columnsOf(user, b) {
+  const seen = new Map();
+  for (const report_type of b.options?.report_type?.map(([k]) => k) || [null]) {
+    let out = null;
+    try { out = runDefinition(user, b, { preset: 'today', ...(report_type ? { report_type } : {}) }); } catch { out = null; }
+    for (const c of [...(out?.columns || []), ...(out?.blocks || []).flatMap((x) => x.columns || [])]) if (c?.key && !seen.has(c.key)) seen.set(c.key, { key: c.key, label: c.label || c.key });
+  }
+  return [...seen.values()];
+}
+
+/** One report written in code, for the form that tailors it: what it was written with, what may be chosen, what is kept. */
+export function systemDetail(user, id) {
+  const b = fixedReport(id) || fail(404, 'report_not_found');
+  if (!allowed(user, b) && !can(user, 'admin.view')) fail(403, 'forbidden');
+  const t = tailorings().get(b.id), dash = dashRights(b.id).length > 0;
+  return { id: b.id, title: b.title, group: b.group, dash, may_edit: mayTailor(user, b),
+    filters: b.filters.map((f) => ({ key: f, label: FILTER_WORDS[f] || f, spare: SPARED.includes(f) })),
+    columns: columnsOf(user, b), rights: dash ? tailorRights(b, dashRights(b.id)).slice(0, 1) : tailorRights(b, dashRights(b.id)),
+    tailoring: t ? { ...t.spec, active: t.active, updated_by_name: t.updated_by_name, updated_at: t.updated_at } : null };
 }
 
 /** What a line of a report asked its list for: the `x_…` keys of a link, kept apart from the filters a person chooses. */
@@ -480,7 +544,7 @@ function narrowing(query) {
 const REPORT_TYPE_LABEL = { summary: 'Summary', detailed: 'Detailed', toggle: 'Toggle down', doctor: 'Doctor wise' };
 /** The filters a report was run with, in words: printed under the heading and written at the top of the Excel and CSV files. */
 function filtersText(r, q) {
-  const has = (k) => r.filters.includes(k), parts = [];
+  const has = (k) => (r._filters || r.filters).includes(k), parts = [];   // a filter spared from the boxes is still named when a line asked for it
   const name = (sql, id) => one(sql, id) || `#${id}`;
   if (has('segment') && q.segment) parts.push(`Department: ${SEGMENT_LABEL[q.segment] || q.segment}`);
   if (has('category') && q.category) parts.push(`Patient category: ${CATEGORY_LABEL[q.category] || q.category}`);
@@ -543,7 +607,9 @@ export function runDefinition(user, r, query) {
   // a report may give a total of its own (a bill listed on two receipts is counted once); the rest are added up here
   const add = (t) => { const totals = { ...(t.totals || {}) }; for (const k of t.total || []) if (totals[k] === undefined) totals[k] = r2(t.rows.reduce((s, row) => s + (+row[k] || 0), 0)); return totals; };
   for (const b of out.blocks || []) b.totals = add(b);
-  return { id, title: r.title, group: r.group, filters: r.filters, ...(r.hidden ? { hidden: true } : {}), ...q, generated_at: localStamp(), printed_by: user?.name || '', filters_text: filtersText(r, q), ...out, totals: add(out) };
+  const res = { id, title: r.title, group: r.group, filters: r.filters, ...(r.hidden ? { hidden: true } : {}), ...q, generated_at: localStamp(), printed_by: user?.name || '', filters_text: filtersText(r, q), ...out, totals: add(out) };
+  // the columns as tailored on the Report Builder screen: the figures are the same, only which columns show and how they are headed
+  return r._columns ? shapeColumns(res, r._columns) : res;
 }
 
 export { naturalBalance, SEGMENT_LABEL, MODE_LABEL };

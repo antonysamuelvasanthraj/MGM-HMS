@@ -584,7 +584,7 @@ function reception(d, f) {
       ${d.categories.map((x) => `<span class="rounded-full border border-outline-variant px-3 py-1 text-body-md">${esc(x.label)} <b class="tabular-nums">${n0(x.value)}</b></span>`).join('')}</div></div>
     <div data-work-queues>${card({ title: 'Work queues', pad: false, body: `${tabBar('data-rtab', tabs, f.rtab)}${panes[f.rtab]}` })}</div>
     ${grid3(
-      card({ title: 'Collection today', subtitle: c.note, body: `<dl class="grid grid-cols-2 gap-y-1.5 text-body-md">
+      card({ title: 'Collection today', subtitle: esc(c.note || ''), body: `<dl class="grid grid-cols-2 gap-y-1.5 text-body-md">
         <dt class="text-on-surface-variant">Gross billed</dt><dd class="text-right tabular-nums">${m2(c.gross)}</dd>
         <dt class="text-on-surface-variant">Discounts</dt><dd class="text-right tabular-nums">${m2(c.discounts)}</dd>
         <dt class="text-on-surface-variant">Net billed</dt><dd class="text-right tabular-nums">${m2(c.billed)}</dd>
@@ -766,7 +766,7 @@ function owner(d) {
       ['Net collection', m2(col.net), 'font-semibold text-success'], ['Receipts', n0(col.receipts)]])))}
 
     ${section('Receivables and ageing', `As of ${fmtDate(rec.asOf)} · what is still owed, by who owes it`, tbl(
-      [['Type'], ['Items', 'r'], ...B.map((b) => [b.label, 'r']), ['Outstanding', 'r'], ['Recovered in period', 'r']],
+      [['Type'], ['Items', 'r'], ...B.map((b) => [esc(b.label), 'r']), ['Outstanding', 'r'], ['Recovered in period', 'r']],
       [...rec.types.map((x) => `<tr><td>${esc(x.label)}</td><td class="num">${n0(x.count)}</td>${B.map((b) => `<td class="num ${x[b.key] && b.key !== 'd0_7' ? 'text-danger' : ''}">${x[b.key] ? m2(x[b.key]) : '—'}</td>`).join('')}
         <td class="num font-semibold">${m2(x.outstanding)}</td><td class="num text-success">${x.recovered ? m2(x.recovered) : '—'}</td></tr>`),
       `<tr class="font-semibold border-t-2 border-outline"><td>Total</td><td></td>${B.map((b) => `<td class="num">${m2(rec.types.reduce((s, x) => s + (x[b.key] || 0), 0))}</td>`).join('')}<td class="num">${m2(rec.total)}</td>

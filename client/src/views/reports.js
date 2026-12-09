@@ -46,8 +46,9 @@ export async function mount(ctx) {
     return q;
   };
   const groups = [...new Set(cat.reports.map((r) => r.group))];
-  // an administrator adds reports of their own on the Report Builder screen; a built report says so in the catalogue (`custom`)
-  const builds = can('admin.view') && can('admin.write');
+  // reports are added on the Report Builder screen by an administrator or a login given the right to build; a built report says so
+  // in the catalogue (`custom`), and whether this login may change it (`may_edit`: it must be able to read what the report is about)
+  const builds = can('report_builder.write') || can('admin.write');
   const root = mountPage(ctx, page({
     wide: true,
     eyebrow: eyebrow('Reports', 'summarize'),
@@ -74,7 +75,7 @@ export async function mount(ctx) {
   function filters() {
     const r = cat.reports.find((x) => x.id === f.id);
     const has = (k) => r.filters.includes(k);
-    const sel = (key, label, opts) => `<div><label class="field-label">${label}</label><select class="field field-sm !h-9" data-k="${key}">${opts.map(([v, l]) => `<option value="${v}" ${String(f[key]) === String(v) ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></div>`;
+    const sel = (key, label, opts) => `<div><label class="field-label">${label}</label><select class="field field-sm !h-9" data-k="${key}">${opts.map(([v, l]) => `<option value="${esc(v)}" ${String(f[key]) === String(v) ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></div>`;
     root.querySelector('[data-filters]').innerHTML = `
       ${has('range') ? sel('preset', 'Period', PRESETS) : ''}
       ${has('asof') ? `<div><label class="field-label">As of</label><input type="date" class="field field-sm !h-9" data-k="to" value="${esc(f.to || result?.to || '')}"></div>` : ''}
@@ -99,7 +100,8 @@ export async function mount(ctx) {
       ${has('account') ? sel('account_id', 'Account', [['', 'Choose account'], ...cat.accounts.map((a) => [a.id, `${a.code} · ${a.name}`])]) : ''}
       ${Object.keys(extra).length ? '<div class="flex items-center gap-2 self-end"><span class="pill-info">Opened from a line — shows only what was behind it</span><button class="btn-ghost btn-sm" data-all-lines>Show the whole report</button></div>' : ''}
       <div class="flex-1"></div>
-      ${builds && r.custom ? `<a class="btn-ghost btn-sm" href="/report-builder?edit=${esc(r.id.replace(/^custom_/, ''))}" data-edit-built><span class="material-symbols-outlined text-[16px]">edit</span>Edit this report</a>` : ''}
+      ${builds && r.custom && r.may_edit ? `<a class="btn-ghost btn-sm" href="/report-builder?edit=${esc(r.id.replace(/^custom_/, ''))}" data-edit-built><span class="material-symbols-outlined text-[16px]">edit</span>Edit this report</a>` : ''}
+      ${builds && !r.custom && r.may_tailor ? `<a class="btn-ghost btn-sm" href="/report-builder?system=${encodeURIComponent(r.id)}" data-edit-system title="Rename it, choose its columns, filters and readers, or switch it off"><span class="material-symbols-outlined text-[16px]">edit</span>Edit this report</a>` : ''}
       <button class="btn-secondary btn-sm" data-xls><span class="material-symbols-outlined text-[16px]">table_view</span>Excel</button>
       <button class="btn-secondary btn-sm" data-csv>CSV</button>
       <button class="btn-secondary btn-sm" data-pdf><span class="material-symbols-outlined text-[16px]">print</span>Print / PDF</button>`;

@@ -24,6 +24,7 @@ export const DEMO_ACCOUNTS = [
     ['accounts', 'accounts', 'Demo Accountant', 'Accounts Officer', 'ACC'],
     ['quality', 'quality', 'Demo Quality Officer', 'Quality & NABH Coordinator', 'QUAL'],
     ['ms', 'medical_superintendent', 'Dr. Demo Superintendent', 'Medical Superintendent', 'ADMIN'],
+    ['reports', 'reports_officer', 'Demo Reports Officer', 'Reports Officer (MIS)', 'ADMIN'],
   ]],
   ['Front office', [
     ['reception', 'reception', 'Demo Receptionist', 'Front Office Executive', 'RECP'],

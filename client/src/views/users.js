@@ -188,13 +188,13 @@ function paintRoles(root) {
   const labels = labelOf(roles.catalog);
   const isAdmin = state.user?.role === 'admin';
   $('[data-roles]', root).innerHTML = roles.roles.map((r) => `
-    <div class="p-3 rounded-lg border border-outline-variant flex flex-col">
+    <div class="p-3 rounded-lg border border-outline-variant flex flex-col min-w-0">
       <div class="flex items-center justify-between gap-2">
         <span class="font-title-md text-title-md">${esc(r.label)}</span>
         <span class="font-data-mono text-label-sm text-on-surface-variant whitespace-nowrap">${r.users} user(s)</span></div>
       <div class="flex flex-wrap items-center gap-1 mt-1">
         ${r.locked ? '<span class="pill-brand">Full access · fixed</span>' : ''}${r.custom ? '<span class="pill-info">Custom role</span>' : ''}${r.changed ? '<span class="pill-warning">Changed from default</span>' : ''}</div>
-      <div class="flex flex-wrap gap-1 mt-2 flex-1">${r.perms.map((p) => `<span class="pill-neutral" title="${esc(labels[p] || p)}">${esc(labels[p] || p)}</span>`).join('')}</div>
+      <div class="flex flex-wrap gap-1 mt-2 flex-1 min-w-0">${r.perms.map((p) => `<span class="pill-neutral max-w-full" title="${esc(labels[p] || p)}"><span class="truncate">${esc(labels[p] || p)}</span></span>`).join('')}</div>
       ${isAdmin && !r.locked ? `<div class="mt-3"><button class="btn-secondary btn-sm" data-edit-role="${esc(r.role)}"><span class="material-symbols-outlined text-[16px]">edit</span>Edit access</button></div>` : ''}
     </div>`).join('');
 }

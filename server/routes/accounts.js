@@ -403,7 +403,8 @@ accounts.get('/reports/catalog', requireAuth, h((req) => ({
   // the pharmacy sales report: the stores medicines are kept in, and the one company that sells them
   stores: all("SELECT DISTINCT location FROM medicine_batches WHERE coalesce(location,'')<>'' ORDER BY location").map((r) => r.location),
   companies: [pharmacyCompany()],
-  accounts: can(req.user, 'finance.view') ? all('SELECT id, code, name FROM accounts WHERE is_group=0 AND active=1 ORDER BY code') : [],
+  // the account box of a ledger report: for accounts, and for an administrator a built report of the books was given to
+  accounts: can(req.user, 'finance.view') || can(req.user, 'admin.view') ? all('SELECT id, code, name FROM accounts WHERE is_group=0 AND active=1 ORDER BY code') : [],
 })));
 
 accounts.get('/reports/run/:id', requireAuth, h((req) => {

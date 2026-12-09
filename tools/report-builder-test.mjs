@@ -1,7 +1,12 @@
 /**
- * Reports an administrator builds on a screen (server/report-builder.js, server/routes/report-builder.js):
- *  - only an administrator builds; a login that may look at administration may look and open; a desk has no builder
- *  - every data set runs with its usual and with all its columns, and agrees with the report of the same lines
+ * Reports built on a screen (server/report-builder.js, server/routes/report-builder.js):
+ *  - an administrator builds, and a login the administrator gave the right to build (the Reports Officer role, or "Build
+ *    reports" ticked on a role); a login that may look at administration may look and open; a desk has no builder
+ *  - a login builds only from what it may itself read: a laboratory login with the right builds laboratory reports and
+ *    cannot build from, change or remove a report of another desk; only an administrator gives the Reports Officer role
+ *  - every data set — reception, laboratory, pharmacy, accounts — runs with its usual and with all its columns, and agrees
+ *    with the report of the same lines; a lab result that is typed and not released is in no report of values
+ *  - the books are for accounts and administrators only, the laboratory reports for the laboratory
  *  - a built report runs like any other: its own right, its place in the menu, lines that open the bill or the patient
  *  - its conditions and the filters given to its reader narrow it; a filter it does not show is not applied
  *  - a summary adds up to its list, a line of it opens that list (also the line of what was not recorded)
@@ -61,15 +66,18 @@ try {
   const svc = (code) => meta0.services.find((s) => s.code === code);
   const doc = meta0.doctors.find((d) => d.role === 'doctor') || meta0.doctors[0];
   // build.owner looks at administration and reads every report, but changes nothing there; the others are desks
-  for (const [username, name, role, code] of [['build.owner', 'Builder Owner', 'owner', 'ADMIN'], ['build.recp', 'Builder Reception', 'reception', 'RECP'], ['build.lab', 'Builder Lab', 'lab', 'LAB'], ['build.pharm', 'Builder Pharmacy', 'pharmacy', 'PHAR']])
+  // build.mis is the reports officer (builds, reads every report, changes nothing else); build.acc keeps the books; build.hr manages staff
+  for (const [username, name, role, code] of [['build.owner', 'Builder Owner', 'owner', 'ADMIN'], ['build.recp', 'Builder Reception', 'reception', 'RECP'], ['build.lab', 'Builder Lab', 'lab', 'LAB'], ['build.pharm', 'Builder Pharmacy', 'pharmacy', 'PHAR'],
+    ['build.acc', 'Builder Accounts', 'accounts', 'ACC'], ['build.mis', 'Builder Reports Officer', 'reports_officer', 'ADMIN'], ['build.hr', 'Builder HR', 'hr', 'HR']])
     await api(A, '/admin/users', { username, password: 'build-test-1', name, role, department_id: (dept(code) || dept('RECP')).id, designation: 'Test' });
   const O = await login('build.owner', 'build-test-1'), R = await login('build.recp', 'build-test-1'), L = await login('build.lab', 'build-test-1'), P = await login('build.pharm', 'build-test-1');
+  const AC = await login('build.acc', 'build-test-1'), M = await login('build.mis', 'build-test-1'), H = await login('build.hr', 'build-test-1');
   const ts = String(Date.now()).slice(-7);
   const patient = async (n) => api(R, '/patients', { name: `Builder Patient ${n} ${ts}`, gender: n % 2 ? 'Male' : 'Female', age_years: 30 + n, mobile: `9${n}${ts.padStart(8, '4')}`, address: 'Srikalahasti' });
   const p1 = await patient(1), p2 = await patient(2);
   const visit = await api(R, '/encounters', { patient_id: p1.id, doctor_id: doc.id, visit_type: 'new' });
   if (visit.bill && visit.bill.total > 0) await api(R, `/bills/${visit.bill.id}/settle`, { request_key: key(), lines: [{ mode: 'cash', amount: visit.bill.total }], category: 'self' });
-  const dx = await api(R, '/reception/diagnostics', { patient_id: p1.id, encounter_id: visit.encounter.id, doctor_id: doc.id, items: ['IMG-CTB', 'LAB-CBC'].map((c) => ({ service_id: svc(c).id, priority: 'routine' })) });
+  const dx = await api(R, '/reception/diagnostics', { patient_id: p1.id, encounter_id: visit.encounter.id, doctor_id: doc.id, items: ['IMG-CTB', 'LAB-CBC', 'LAB-RBS', 'LAB-LFT'].map((c) => ({ service_id: svc(c).id, priority: 'routine' })) });
   await api(R, `/bills/${dx.bill.id}/settle`, { request_key: key(), lines: [{ mode: 'upi', amount: dx.bill.total, reference: 'UPI' + ts }], category: 'self' });
   const raise = async (code) => { const r = await api(R, '/bills', { patient_id: p1.id, bill_type: 'OP', items: [{ service_id: svc(code).id, qty: 1 }] }); return r.bill || r; };
   const paid = await raise('AMB-TPT');
@@ -88,28 +96,65 @@ try {
   const saleLine = (await api(A, `/bills/${sale.bill?.id || sale.bill_id}`)).items.find((i) => i.category === 'pharmacy' && i.batch_id);
   await api(P, '/pharmacy/sales-returns', { bill_item_id: saleLine.id, qty: 1, reason: 'Report builder test return', refund_mode: 'cash' });
 
+  /* ---- the rest of the day: the laboratory, the stores and the books */
+  // the laboratory: the blood count is collected, typed and released; the blood sugar is typed and not yet released; the liver test waits
+  const labWork = (await api(L, `/lab/worklist?date=${day}`)).rows.filter((o) => o.patient_id === p1.id);
+  const cbc = labWork.find((o) => o.service_id === svc('LAB-CBC').id), rbs = labWork.find((o) => o.service_id === svc('LAB-RBS').id), lft = labWork.find((o) => o.service_id === svc('LAB-LFT').id);
+  assert.ok(cbc && rbs && lft, 'the three tests of the morning are on the lab work list');
+  for (const o of [cbc, rbs]) await api(L, `/lab/orders/${o.id}/collect`, {});
+  await api(L, `/lab/orders/${cbc.id}/results`, { results: [{ name: 'Haemoglobin', value: '9.1', unit: 'g/dL', ref_range: '13 - 17', flag: 'low' }, { name: 'Peripheral smear', value: 'Microcytic hypochromic' }], release_incomplete: true });
+  await api(L, `/lab/orders/${rbs.id}/results`, { results: [{ name: 'Random blood sugar', value: '310', unit: 'mg/dL', ref_range: '70 - 140', flag: 'high' }], part: true });
+  // the stores: goods come in on a GRN, part of the supplier's bill is paid, one pack goes back, stock moves to the OP pharmacy
+  const supplier = (await api(A, '/pharmacy/suppliers'))[0];
+  const grn = await api(A, '/pharmacy/purchases', { supplier_id: supplier.id, invoice_no: 'RB-INV-' + ts, invoice_date: day,
+    items: [{ medicine_id: batch.medicine_id, batch_no: 'RB-' + ts, expiry: `${now.getFullYear() + 2}-12-31`, qty: 2, free_qty: 1, rate: 100, mrp: 150, gst_pct: 12, pack_size: 1, units_per_pack: 10 }] });
+  await api(A, '/pharmacy/supplier-payments', { supplier_id: supplier.id, purchase_id: grn.id, amount: 50, mode: 'bank_transfer', reference: 'NEFT-RB-' + ts });
+  const central = (await api(A, '/pharmacy/stock?location=Central'));
+  const came = (central.rows || central.batches || []).find((b) => b.batch_no === 'RB-' + ts && b.location === 'Central');
+  assert.ok(came, 'the goods of the GRN are in the Central store');
+  await api(A, '/pharmacy/purchase-returns', { batch_id: came.id, qty: 4, reason: 'Report builder test — damaged strip', supplier_id: supplier.id });
+  const moved = await api(A, '/pharmacy/transfers', { source: 'Central', destination: 'OP', lines: [{ medicine_id: batch.medicine_id, qty: 6 }], reason: 'Report builder test' });
+  await api(A, `/pharmacy/transfers/${moved.id}/approve`, {});
+  await api(A, `/pharmacy/transfers/${moved.id}/issue`, {});
+  const issued = await api(A, `/pharmacy/transfers/${moved.id}`);
+  await api(A, `/pharmacy/transfers/${moved.id}/receive`, { issues: issued.lines.flatMap((l) => l.issues.map((i) => ({ id: i.id, qty: i.qty }))) });
+  // the books: an expense paid in cash; a bill of which an insurer takes a part and the hospital gives the rest free
+  const spent = await api(A, '/finance/expenses', { head: 'Report builder test', vendor: 'Builder Vendor', amount: 120, mode: 'cash' });
+  for (const status of ['approved', 'paid']) await api(A, `/finance/expenses/${spent.id}`, { status }, 'PATCH');
+  const claimed = await raise('AMB-TPT');
+  const share = r2(claimed.total / 2);
+  await api(A, `/bills/${claimed.id}/settle`, { request_key: key(), lines: [{ mode: 'insurance', amount: share, payer_name: 'Builder Insurer', reference: 'PRE-' + ts }, { mode: 'free', amount: r2(claimed.total - share), reason: 'Report builder test — free' }] });
+
   const meta = await api(A, '/report-builder/meta');
   const set = (id) => meta.datasets.find((d) => d.id === id);
   const made = [];   // what this test built, by number
   const keep = async (d) => { const r = await build(A, d); assert.equal(r.status, 200, `${d.title} → ${r.status} ${JSON.stringify(r.body)}`); made.push(r.body.id); return r.body; };
 
-  await check('only an administrator builds; administration may look; a desk has no builder', async () => {
-    assert.deepEqual(meta.datasets.map((d) => d.id), ['visits', 'patients', 'admissions', 'bills', 'charges', 'receipts', 'pharmacy_lines', 'stock'], 'the eight data sets');
+  const DESK_SETS = { Reception: ['visits', 'patients', 'admissions', 'bills', 'charges', 'receipts'], Laboratory: ['lab_tests', 'lab_values'],
+    Pharmacy: ['pharmacy_lines', 'stock', 'purchase_lines', 'grns', 'stock_moves', 'transfer_lines', 'supplier_returns', 'medicines'],
+    Accounts: ['journal', 'expenses', 'all_bills', 'all_receipts', 'settlements', 'supplier_payments', 'refunds'] };
+  const OWN_RIGHT = { Reception: 'reports.reception', Laboratory: 'reports.lab', Pharmacy: 'reports.pharmacy', Accounts: 'finance.view' };
+  await check('an administrator builds; administration may look; a desk has no builder', async () => {
+    assert.deepEqual(meta.datasets.map((d) => d.id), Object.values(DESK_SETS).flat(), 'the data sets, desk by desk');
     assert.equal(meta.can_edit, true);
     assert.ok(!/\bSELECT\b|\bFROM \w+ /.test(JSON.stringify(meta)), 'no SQL leaves the server');
     for (const d of meta.datasets) {
+      assert.ok(DESK_SETS[d.desk]?.includes(d.id), `${d.id}: it says which desk it belongs to (${d.desk})`);
       assert.ok(d.fields.length >= 10 && d.defaults.every((k) => d.fields.some((f) => f.key === k)), `${d.id}: its usual columns are among its fields`);
-      assert.ok(d.rights.length === 4 && ['reports.reception', 'reports.pharmacy'].includes(d.rights[0][0]), `${d.id}: its own right first, then the narrower circles`);
+      assert.equal(d.rights[0][0], OWN_RIGHT[d.desk], `${d.id}: its own right first`);
+      // the books are for accounts and administrators only; the other desks may also be given to management
+      assert.deepEqual(d.rights.map((x) => x[0]).slice(1), d.desk === 'Accounts' ? ['admin.view'] : ['reports.view', 'finance.view', 'admin.view'], `${d.id}: then the narrower circles`);
+      assert.ok(d.rights.every((x) => x[1] && !x[1].includes('.')), `${d.id}: every circle is named in words`);
     }
     // the owner looks (administration, view only) and may not build
     const om = await api(O, '/report-builder/meta'); assert.equal(om.can_edit, false, 'the owner is told it may only look');
     assert.equal((await request(O, '/report-builder/reports')).status, 200);
     const draft = { title: 'Refused draft', dataset: 'bills', spec: { columns: ['bill_no'] } };
-    for (const [who, tk] of [['owner', O], ['reception', R], ['laboratory', L], ['pharmacy', P]]) {
+    for (const [who, tk] of [['owner', O], ['reception', R], ['laboratory', L], ['pharmacy', P], ['accounts', AC], ['HR', H]]) {
       assert.equal((await preview(tk, draft)).status, 403, `${who}: no preview`);
       assert.equal((await build(tk, draft)).status, 403, `${who}: cannot build`);
     }
-    for (const [who, tk] of [['reception', R], ['laboratory', L], ['pharmacy', P]]) {
+    for (const [who, tk] of [['reception', R], ['laboratory', L], ['pharmacy', P], ['accounts', AC], ['HR', H]]) {
       assert.equal((await request(tk, '/report-builder/meta')).status, 403, `${who}: the builder is closed`);
       assert.equal((await request(tk, '/report-builder/reports')).status, 403, `${who}: the list of built reports is closed`);
     }
@@ -120,15 +165,25 @@ try {
   await check('every data set runs, with its usual columns and with all of them', async () => {
     for (const d of meta.datasets) {
       const usual = await preview(A, { dataset: d.id, spec: { columns: d.defaults } });
-      const every = await preview(A, { dataset: d.id, spec: { columns: d.fields.map((f) => f.key) } });
       assert.equal(usual.status, 200, `${d.id} → ${usual.status} ${JSON.stringify(usual.body).slice(0, 200)}`);
-      assert.equal(every.status, 200, `${d.id}, every column → ${every.status} ${JSON.stringify(every.body).slice(0, 200)}`);
+      // a report takes up to 30 columns: a data set with more is read in two halves
+      const keys = d.fields.map((f) => f.key), rows = [];
+      assert.ok(keys.length <= 2 * meta.limits.columns, `${d.id}: its columns fit in two reports`);
+      for (let at = 0; at < keys.length; at += meta.limits.columns) {
+        const part = await preview(A, { dataset: d.id, spec: { columns: keys.slice(at, at + meta.limits.columns) } });
+        assert.equal(part.status, 200, `${d.id}, every column → ${part.status} ${JSON.stringify(part.body).slice(0, 200)}`);
+        assert.equal(part.body.columns.length, keys.slice(at, at + meta.limits.columns).length);
+        part.body.rows.forEach((row, i) => { rows[i] = { ...(rows[i] || {}), ...row }; });
+      }
+      const every = { body: { rows } };
       assert.ok(every.body.rows.length > 0, `${d.id}: the day at the test hospital left lines in it`);
-      assert.equal(every.body.columns.length, d.fields.length);
+      assert.equal(every.body.rows.length, usual.body.rows.length, `${d.id}: the same lines whichever columns are shown`);
       for (const row of every.body.rows) for (const f of d.fields) {
         assert.notEqual(row[f.key], undefined, `${d.id}.${f.key} is on every line`);
         if (['money', 'number'].includes(f.type)) assert.ok(typeof row[f.key] === 'number' || row[f.key] === '' || row[f.key] === null, `${d.id}.${f.key} is a number (${JSON.stringify(row[f.key])})`);
       }
+      // every list a condition can tick from is offered as plain words, each once
+      for (const f of d.fields.filter((x) => Array.isArray(x.values))) assert.equal(new Set(f.values).size, f.values.length, `${d.id}.${f.key}: no value twice — ${f.values.join(', ')}`);
       assert.equal(usual.body.filters.includes('range'), !!d.period, `${d.id}: a period only where it has one`);
       assert.equal(!!usual.body.no_period, !d.period, `${d.id}: says when it has no period`);
       assert.ok(usual.body.subtitle.startsWith(d.label), `${d.id}: the paper says what it is about — ${usual.body.subtitle}`);
@@ -299,6 +354,312 @@ try {
     assert.equal(behind.rows.length, stock1.rows[0].n); same(behind.totals.qty, stock1.rows[0].qty, 'the batches behind a store add up'); agreed++;
   });
 
+  await check('the laboratory: a test is followed from order to release; a result not released is in no report of values', async () => {
+    const pv = async (dataset, spec, query = today) => api(A, '/report-builder/preview', { definition: { dataset, spec }, query });
+    const tests = await pv('lab_tests', { columns: ['order_no', 'uhid', 'test', 'stage', 'requested_by', 'collected_at', 'released_at', 'released_by', 'hours', 'waiting', 'in_time', 'abnormal', 'critical', 'bill_no', 'amount', 'bill_status', 'done_at'] });
+    const onList = (await api(L, `/lab/worklist?date=${day}`)).rows;
+    assert.equal(tests.rows.length, onList.length, 'lab tests and the lab work list of the day'); agreed++;
+    const line = (o) => tests.rows.find((r) => r.order_no === o.order_no);
+    const a = line(cbc), b = line(rbs), c = line(lft);
+    assert.ok(a && b && c, 'the three tests of the morning are on it');
+    assert.ok(a.stage === 'Released' && a.collected_at && a.released_at && a.released_by === 'Builder Lab' && a.hours >= 0 && !a.waiting, `a released test says when and by whom — ${JSON.stringify(a)}`);
+    assert.ok(a.abnormal === 1 && a.critical === 0, 'and how many of its values are out of range');
+    assert.ok(b.stage === 'Results typed (not released)' && b.collected_at && b.released_at === '' && b.released_by === '' && !b.hours && b.waiting >= 0, `typed and not released: nothing is released — ${JSON.stringify(b)}`);
+    assert.equal(b.abnormal, 0, 'a value typed and not released is not counted as a result');
+    assert.ok(c.stage === 'Ordered' && c.collected_at === '' && c.released_at === '', 'a test that waits says so');
+    assert.ok(tests.rows.every((r) => r.done_at === 'In-house' && r.requested_by && r.bill_no === dx.bill.bill_no && r.bill_status === 'Paid' && r.amount > 0), 'each with who asked for it, its bill and that it is paid');
+    const billed = (await api(A, `/bills/${dx.bill.id}`)).items.filter((i) => [cbc.id, rbs.id, lft.id].includes(i.order_id));
+    assert.equal(billed.length, 3); same(tests.totals.amount, billed.reduce((s, i) => s + i.amount, 0), 'lab tests and their lines on the bill'); agreed++;
+    assert.ok(tests.rows.every((r) => r._open?.patient > 0), 'a line opens the patient');
+    // the values of released reports only
+    const values = await pv('lab_values', { columns: ['order_no', 'test', 'measured', 'value', 'figure', 'unit', 'ref_range', 'flag', 'typed_by', 'released_by'] });
+    assert.ok(values.rows.length === 2 && values.rows.every((r) => r.order_no === cbc.order_no), `only the values of the released report — ${values.rows.map((r) => r.measured).join(', ')}`);
+    const hb = values.rows.find((r) => r.measured === 'Haemoglobin'), smear = values.rows.find((r) => r.measured === 'Peripheral smear');
+    assert.ok(hb && hb.value === '9.1' && hb.figure === 9.1 && hb.unit === 'g/dL' && hb.flag === 'Low' && hb.typed_by === 'Builder Lab' && hb.released_by === 'Builder Lab', `a value with its number, unit and flag — ${JSON.stringify(hb)}`);
+    assert.ok(smear && !smear.figure && smear.figure !== 0 && smear.flag === 'Not flagged', 'words are not a number');
+    assert.ok(!values.rows.some((r) => r.measured === 'Random blood sugar'), 'the blood sugar that is typed and not released is not among them');
+    // a summary by stage, a condition on a stage, the boxes of the reader
+    const by = await pv('lab_tests', { group: ['stage'], measures: ['amount'] });
+    assert.deepEqual(by.rows.map((r) => `${r.stage} ${r.n}`).sort(), ['Ordered 1', 'Released 1', 'Results typed (not released) 1']);
+    same(by.totals.amount, tests.totals.amount, 'the stages add up to the tests'); agreed++;
+    assert.deepEqual((await pv('lab_tests', { columns: ['order_no'], where: [{ field: 'stage', op: 'is', values: ['Results typed (not released)'] }] })).rows.map((r) => r.order_no), [rbs.order_no]);
+    const box = async (filters, query) => (await pv('lab_tests', { columns: ['order_no'], filters }, { ...today, ...query })).rows.length;
+    assert.equal(await box(['patient'], { patient: p1.uhid }), 3); assert.equal(await box(['patient'], { patient: p2.uhid }), 0, 'the patient box');
+    assert.equal(await box(['doctor'], { doctor_id: doc.id }), 3); assert.equal(await box(['doctor'], { doctor_id: 999999 }), 0, 'the doctor box');
+    assert.equal(await box(['encounter_type'], { encounter_type: 'OP' }), 3); assert.equal(await box(['encounter_type'], { encounter_type: 'IP' }), 0, 'OP or IP');
+    assert.equal(await box([], { patient: p2.uhid, doctor_id: 999999 }), 3, 'a box the report does not show is not applied');
+  });
+
+  await check('the stores and the books agree with their own reports', async () => {
+    const tot = async (dataset, columns, query = today) => api(A, '/report-builder/preview', { definition: { dataset, spec: { columns } }, query });
+    const fixed = async (id, query = today) => (await run(A, id, query)).body;
+    const add = (rows, k) => rows.reduce((s, r) => s + (+r[k] || 0), 0);
+    // what came in
+    const pl = await tot('purchase_lines', ['grn_no', 'supplier', 'invoice_no', 'item', 'batch_no', 'qty', 'free_qty', 'units', 'taxable', 'tax', 'net', 'received_by', 'verified']);
+    const pr = await fixed('pharm_purchase');
+    assert.equal(pl.rows.length, pr.rows.length, 'GRN lines and the purchase register');
+    same(pl.totals.taxable, pr.totals.taxable_value, 'their taxable value'); same(pl.totals.tax, pr.totals.cgst_amount + pr.totals.sgst_amount + pr.totals.igst_amount, 'their GST'); same(pl.totals.net, pr.totals.net_value, 'their net value'); agreed += 3;
+    const got = pl.rows.find((r) => r.grn_no === grn.grn_no);
+    assert.ok(got && got.qty === 2 && got.free_qty === 1 && got.units === 30 && got.supplier === supplier.name && got.batch_no === 'RB-' + ts, `the goods of the day: packs bought, packs free, units received — ${JSON.stringify(got)}`);
+    assert.ok(pl.rows.every((r) => r._open), 'a line opens its GRN');
+    const g = await tot('grns', ['grn_no', 'supplier', 'items', 'taxable', 'tax', 'total', 'paid', 'due', 'paid_state', 'verified']);
+    const gr = await fixed('pharm_grn');
+    assert.equal(g.rows.length, gr.rows.length, 'GRNs and the GRN register');
+    for (const k of ['taxable', 'total', 'paid', 'due']) { same(g.totals[k], gr.totals[k], `GRNs and the GRN register, ${k}`); agreed++; }
+    same(g.totals.tax, gr.totals.cgst + gr.totals.sgst + gr.totals.igst, 'their GST'); same(g.totals.total, pl.totals.net, 'the GRNs add up to their lines'); agreed += 2;
+    const bill = g.rows.find((r) => r.grn_no === grn.grn_no);
+    assert.ok(bill && bill.items === 1 && bill.paid === 50 && bill.paid_state === 'In part' && bill.due > 0, `a GRN paid in part says so — ${JSON.stringify(bill)}`);
+    const sp = await tot('supplier_payments', ['payment_no', 'supplier', 'grn_no', 'amount', 'mode', 'reference', 'entered_by']);
+    assert.ok(sp.rows.length === 1 && sp.rows[0].mode === 'Bank transfer' && sp.rows[0].grn_no === grn.grn_no && sp.rows[0].reference === 'NEFT-RB-' + ts, `the payment to the supplier, its mode in words — ${JSON.stringify(sp.rows[0])}`);
+    same(sp.totals.amount, g.totals.paid, 'payments to suppliers and what the GRNs say was paid'); agreed++;
+    const ret = await tot('supplier_returns', ['return_no', 'supplier', 'grn_no', 'item', 'batch_no', 'qty', 'value', 'tax', 'total', 'reason']);
+    const rr = await fixed('pharm_purchase_return');
+    assert.equal(ret.rows.length, rr.rows.length, 'returns to suppliers and the purchase returns report');
+    same(ret.totals.qty, rr.totals.qty, 'their quantity'); same(ret.totals.value, rr.totals.value, 'their value'); same(ret.totals.tax, rr.totals.gst, 'their GST'); same(ret.totals.total, ret.totals.value + ret.totals.tax, 'value with GST'); agreed += 4;
+    assert.ok(ret.rows.length === 1 && ret.rows[0].grn_no === grn.grn_no && ret.rows[0].qty === 4 && ret.rows[0].batch_no === 'RB-' + ts, 'the pack sent back, with the GRN it came on');
+    // what moved
+    const tr = await tot('transfer_lines', ['transfer_no', 'source', 'destination', 'status', 'item', 'qty_requested', 'qty_approved', 'qty_issued', 'qty_received', 'not_received', 'requested_by']);
+    const tf = await fixed('pharm_transfers');
+    assert.equal(new Set(tr.rows.map((r) => r.transfer_no)).size, tf.rows.length, 'transfer lines and the transfer report');
+    same(tr.totals.qty_issued, add(tf.rows, 'issued'), 'issued'); same(tr.totals.qty_received, add(tf.rows, 'received'), 'received'); agreed += 2;
+    assert.ok(tr.rows.some((r) => r.transfer_no === moved.transfer_no && r.source === 'Central' && r.destination === 'OP' && r.status === 'Received' && r.qty_requested === 6 && r.qty_issued === 6 && r.qty_received === 6 && r.not_received === 0),
+      `the transfer of the day, its status in words — ${JSON.stringify(tr.rows[0])}`);
+    // every movement since the stock was opened adds up to the stock now, in quantity and at cost — read three ways
+    const st = await tot('stock', ['item', 'batch_no', 'store', 'qty', 'cost_value'], {});
+    const md = await tot('medicines', ['code', 'item', 'qty', 'batches', 'reorder_level', 'to_reorder', 'cost_value', 'last_received'], {});
+    const mv = await tot('stock_moves', ['at', 'item', 'batch_no', 'store', 'kind', 'direction', 'qty', 'qty_in', 'qty_out', 'balance_after', 'value', 'against']);
+    same(md.totals.qty, st.totals.qty, 'medicines and the batches in stock'); same(md.totals.cost_value, st.totals.cost_value, 'their value at cost'); agreed += 2;
+    same(mv.totals.qty, st.totals.qty, 'the movements add up to the stock now'); same(mv.totals.value, st.totals.cost_value, 'and to its value at cost'); same(mv.totals.qty_in - mv.totals.qty_out, mv.totals.qty, 'in less out'); agreed += 3;
+    for (const k of ['Purchase', 'Sale', 'Return', 'Purchase return', 'Transfer out', 'Transfer in']) assert.ok(mv.rows.some((r) => r.kind === k && r.direction === (r.qty < 0 ? 'Out' : 'In')), `a movement of the kind ${k} — ${[...new Set(mv.rows.map((r) => r.kind))].join(', ')}`);
+    assert.ok(md.rows.some((r) => r.last_received === day) && md.rows.every((r) => ['Yes', 'No'].includes(r.to_reorder)), 'a medicine says when it last came in and whether it is to be reordered');
+    assert.equal(md.no_period, true); assert.ok(!md.filters.includes('range'), 'the medicine list has no period');
+    const inOP = await api(A, '/report-builder/preview', { definition: { dataset: 'stock_moves', spec: { columns: ['store', 'item', 'qty'], filters: ['store', 'medicine'] } }, query: { ...today, store: 'OP' } });
+    assert.ok(inOP.rows.length && inOP.rows.length < mv.rows.length && inOP.rows.every((r) => r.store === 'OP'), 'the store box narrows the movements');
+    const named = await api(A, '/report-builder/preview', { definition: { dataset: 'stock_moves', spec: { columns: ['item', 'qty'], filters: ['medicine'] } }, query: { ...today, medicine: got.item.slice(0, 6) } });
+    assert.ok(named.rows.length && named.rows.every((r) => r.item.toLowerCase().includes(got.item.slice(0, 6).toLowerCase()) ) && named.filters_text.includes('Medicine: '), 'and the medicine box, named on the print');
+    // the books
+    const j = await tot('journal', ['voucher_date', 'voucher_no', 'voucher_type', 'source', 'account', 'account_type', 'debit', 'credit', 'net', 'narration']);
+    const book = await fixed('day_book');
+    assert.equal(j.rows.length, book.rows.length, 'ledger postings and the day book');
+    same(j.totals.debit, book.totals.debit, 'their debit'); same(j.totals.credit, book.totals.credit, 'their credit'); same(j.totals.debit, j.totals.credit, 'debit equals credit'); same(j.totals.net, 0, 'debit less credit'); agreed += 4;
+    assert.ok(j.rows.every((r) => r._open?.voucher > 0), 'a posting opens its voucher');
+    assert.ok(j.rows.every((r) => /^[A-Z]/.test(r.account_type) && (r.source === '' || /^[A-Z][^_]*$/.test(r.source))), 'the type of an account and what a voucher came from, in words');
+    const ex = await tot('expenses', ['spent_on', 'voucher_no', 'head', 'vendor', 'amount', 'mode', 'status', 'entered_by', 'approved_by']);
+    const fe = await fixed('fin_expense');
+    assert.equal(ex.rows.length, fe.rows.length, 'expense vouchers and the expense report'); same(ex.totals.amount, add(fe.rows, 'amount'), 'their amount'); agreed += 2;
+    assert.ok(ex.rows.some((r) => r.head === 'Report builder test' && r.vendor === 'Builder Vendor' && r.amount === 120 && r.mode === 'Cash' && r.status === 'Paid'), `the expense of the day, in words — ${JSON.stringify(ex.rows[0])}`);
+    const ab = await tot('all_bills', ['bill_no', 'desk', 'bill_type', 'total', 'paid', 'balance']), rb = await tot('bills', ['bill_no', 'bill_type', 'total']);
+    const ofDesk = (rows, d) => rows.filter((r) => r.desk === d);
+    assert.deepEqual([...new Set(ab.rows.map((r) => r.desk))].sort(), ['Pharmacy', 'Reception'], 'the bills of every desk name the desk');
+    assert.equal(ofDesk(ab.rows, 'Reception').length, rb.rows.length, 'its reception bills are the bills of the reception data set'); same(add(ofDesk(ab.rows, 'Reception'), 'total'), rb.totals.total, 'and add up to them'); agreed += 2;
+    assert.ok(ofDesk(ab.rows, 'Pharmacy').length >= 1 && ofDesk(ab.rows, 'Pharmacy').every((r) => r.bill_type === 'PHARM') && ofDesk(ab.rows, 'Reception').every((r) => r.bill_type !== 'PHARM'), 'a pharmacy bill is at the pharmacy desk and nowhere else');
+    const ar = await tot('all_receipts', ['receipt_no', 'desk', 'bill_type', 'kind', 'mode', 'amount']), rc = await tot('receipts', ['receipt_no', 'amount']);
+    const fc = await fixed('fin_collection');
+    assert.equal(ar.rows.length, fc.rows.length, 'receipts of every desk and the collection report'); same(ar.totals.amount, fc.totals.amount, 'their amount'); agreed += 2;
+    assert.equal(ofDesk(ar.rows, 'Reception').length, rc.rows.length); same(add(ofDesk(ar.rows, 'Reception'), 'amount'), rc.totals.amount, 'its reception receipts are the receipts of the reception data set'); agreed++;
+    assert.ok(ofDesk(ar.rows, 'Pharmacy').length >= 1 && ofDesk(ar.rows, 'Pharmacy').every((r) => r.bill_type === 'PHARM'), 'the pharmacy receipts are with them');
+    const rf = await tot('refunds', ['refund_no', 'bill_no', 'desk', 'amount', 'paid_by', 'refund_mode', 'reason', 'approved_by']);
+    const fr = await fixed('fin_refunds');
+    assert.equal(rf.rows.length, fr.rows.length, 'refunds and the refund report'); same(rf.totals.amount, fr.totals.amount, 'their amount'); agreed += 2;
+    assert.ok(rf.rows.length >= 1 && rf.rows.every((r) => r.desk === 'Pharmacy' && r.refund_mode === 'Cash' && r.paid_by === 'Cash' && r.amount > 0 && r._open), `the refund for the returned medicine, its modes in words — ${JSON.stringify(rf.rows[0])}`);
+    const sl = await tot('settlements', ['entry_no', 'bill_no', 'uhid', 'kind', 'payer_name', 'reference', 'amount', 'received', 'open', 'status']);
+    const owed = await fixed('list_payer_open');
+    assert.equal(sl.rows.length, 2, 'the part of a bill an insurer takes and the part given free');
+    same(sl.totals.open, owed.totals.outstanding, 'what payers still owe and the list of claims not yet received'); agreed++;
+    const ins = sl.rows.find((r) => r.kind === 'Insurance'), free = sl.rows.find((r) => r.kind === 'Free');
+    assert.ok(ins && free && ins.bill_no === claimed.bill_no && ins.payer_name === 'Builder Insurer' && ins.reference === 'PRE-' + ts && ins.status === 'Open' && free.status === 'Settled' && free.open === 0, `payer and free, in words — ${JSON.stringify(sl.rows)}`);
+    same(ins.open, share, 'the insurer still owes its part'); same(ins.amount + free.amount, claimed.total, 'the two parts are the bill'); agreed += 2;
+    assert.ok(sl.rows.every((r) => r._open?.bill > 0), 'a line opens its bill');
+  });
+
+  let labBuilt;
+  await check('laboratory reports are for the laboratory, the books for accounts and administrators', async () => {
+    labBuilt = await keep({ title: 'Lab tests by stage (built)', group_name: 'Laboratory', dataset: 'lab_tests', spec: { group: ['stage'], measures: ['amount'], filters: ['patient'] } });
+    assert.equal(labBuilt.perm, 'reports.lab', 'a laboratory report is for the laboratory unless its builder narrows it');
+    const out = await run(L, labBuilt.report_id);
+    assert.equal(out.status, 200, `the laboratory runs it → ${out.status}`);
+    for (const [who, tk] of [['reception', R], ['pharmacy', P], ['HR', H]]) assert.equal((await run(tk, labBuilt.report_id)).status, 403, `${who}: may not open it`);
+    assert.equal((await run(O, labBuilt.report_id)).status, 200, 'the owner reads it');
+    const inMenu = (await api(L, '/reports/catalog')).reports.find((r) => r.id === labBuilt.report_id);
+    assert.ok(inMenu && inMenu.group === 'Laboratory' && inMenu.custom === true && !inMenu.may_edit, 'it is in the Laboratory group of the lab menu; the laboratory reads it and cannot change it');
+    assert.equal((await api(A, '/reports/catalog')).reports.find((r) => r.id === labBuilt.report_id).may_edit, true, 'the administrator can');
+    for (const row of out.body.rows) {
+      const l = row._open?.list; assert.ok(l && l.id === labBuilt.report_id, `${row.stage}: the line names its list`);
+      const list = (await run(L, l.id, l.query)).body;
+      assert.equal(list.rows.length, row.n, `${row.stage}: as many tests as the figure says`); same(list.totals.amount, row.amount, `${row.stage}: the list adds up to the figure`); agreed++;
+    }
+    const refused = async (what, d) => assert.equal((await build(A, { spec: { columns: [set(d.dataset).defaults[0]] }, ...d, title: `Refused — ${what}` })).body.error, 'report_right_invalid', what);
+    await refused('lab tests cannot be given to the reception desks', { dataset: 'lab_tests', perm: 'reports.reception' });
+    await refused('lab values cannot be given to the pharmacy', { dataset: 'lab_values', perm: 'reports.pharmacy' });
+    await refused('reception bills cannot be given to the laboratory', { dataset: 'bills', perm: 'reports.lab' });
+    await refused('the ledger is not for the management circle', { dataset: 'journal', perm: 'reports.view' });
+    await refused('nor for a desk', { dataset: 'journal', perm: 'reports.pharmacy' });
+    await refused('the bills of every desk are not for the reception desks', { dataset: 'all_bills', perm: 'reports.reception' });
+    await refused('nor payments to suppliers for the pharmacy', { dataset: 'supplier_payments', perm: 'reports.pharmacy' });
+    // a report of the books
+    const led = await keep({ title: 'Postings by account (built)', group_name: 'Finance', dataset: 'journal', spec: { group: ['account'], measures: ['debit', 'credit'], filters: ['account'] } });
+    assert.equal(led.perm, 'finance.view', 'a report of the books is for accounts unless its builder keeps it for administrators');
+    const books = await run(AC, led.report_id);
+    assert.equal(books.status, 200, `accounts runs it → ${books.status}`);
+    for (const [who, tk] of [['reception', R], ['laboratory', L], ['pharmacy', P], ['HR', H]]) assert.equal((await run(tk, led.report_id)).status, 403, `${who}: may not open the books`);
+    same(books.body.totals.debit, books.body.totals.credit, 'the books balance in a built report'); agreed++;
+    assert.deepEqual(books.body.filters, ['range', 'account'], 'its reader gets the period and the account');
+    const behind = (await run(AC, books.body.rows[0]._open.list.id, books.body.rows[0]._open.list.query)).body;
+    assert.equal(behind.rows.length, books.body.rows[0].n); assert.ok(behind.rows.every((r) => r._open?.voucher > 0), 'a posting behind a line opens its voucher');
+    const acct = (await api(AC, '/reports/catalog')).accounts.find((x) => x.name === books.body.rows[0].account);
+    const one = (await run(AC, led.report_id, { ...today, account_id: acct.id })).body;
+    assert.ok(one.rows.length === 1 && one.rows[0].account === acct.name && /Account: /.test(one.filters_text), 'the account box narrows it, and the print says so');
+    same(one.rows[0].debit, books.body.rows[0].debit, 'to the same figure'); agreed++;
+    const kept = await keep({ title: 'Expenses for administrators (built)', dataset: 'expenses', perm: 'admin.view', spec: { columns: ['voucher_no', 'head', 'amount'] } });
+    assert.equal((await run(AC, kept.report_id)).status, 403, 'kept for administrators: accounts may not open it');
+    assert.equal((await run(O, kept.report_id)).status, 200, 'a login that looks at administration reads it');
+  });
+
+  await check('the right to build can be given: the reports officer builds for every desk, a desk only for itself', async () => {
+    const draft = { title: 'Refused draft', dataset: 'bills', spec: { columns: ['bill_no'] } };
+    // the ready-made role
+    const mm = await api(M, '/report-builder/meta');
+    assert.equal(mm.can_edit, true, 'the reports officer builds');
+    assert.deepEqual(mm.datasets.map((d) => d.id), meta.datasets.map((d) => d.id), 'and is offered every desk');
+    const mine = await build(M, { title: 'GRN lines by supplier (built)', group_name: 'Pharmacy', dataset: 'purchase_lines', spec: { group: ['supplier'], measures: ['taxable', 'tax', 'net'] } });
+    assert.equal(mine.status, 200, `the reports officer keeps a report → ${mine.status} ${JSON.stringify(mine.body)}`); made.push(mine.body.id);
+    assert.equal((await run(M, mine.body.report_id)).status, 200, 'and reads what it built');
+    assert.equal((await run(P, mine.body.report_id)).status, 200, 'the pharmacy reads it'); assert.equal((await run(R, mine.body.report_id)).status, 403, 'the reception desk does not');
+    assert.ok((await api(M, '/report-builder/reports')).reports.every((r) => r.may_edit === true), 'it may change every built report, as it may read every desk');
+    assert.equal((await request(M, `/report-builder/reports/${labBuilt.id}/active`, { active: false })).status, 200); assert.equal((await api(M, `/report-builder/reports/${labBuilt.id}/active`, { active: true })).active, 1);
+    const trail = await api(A, `/audit?entity=custom_reports&entity_id=${mine.body.id}&limit=20`);
+    assert.ok((trail.rows || trail).some((r) => r.action === 'report_builder.create' && r.user_name === 'Builder Reports Officer'), 'the audit trail says who built it');
+    // building is all the role adds: no login, no role and no setting is its to change
+    assert.equal((await request(M, '/admin/users', { username: 'build.x1', password: 'build-test-1', name: 'Not Made', role: 'reception' })).status, 403, 'a reports officer creates no login');
+    assert.equal((await request(M, '/admin/roles/lab', { perms: ['dash.work', 'report_builder.write'] }, 'PUT')).status, 403, 'and changes no role');
+    assert.equal((await request(M, '/admin/operating-mode', { mode: 'paper', reason: 'No', confirm: true })).status, 403, 'nor the way the hospital works');
+    // only an administrator gives the role: it is in no team of a manager
+    const staff = await api(A, '/admin/users');
+    const labUser = staff.find((u) => u.username === 'build.lab');
+    assert.equal((await request(H, '/admin/users', { username: 'build.x2', password: 'build-test-1', name: 'Team Member', role: 'lab', department_id: dept('LAB').id })).status, 200, 'HR creates a login of its team');
+    const no1 = await request(H, '/admin/users', { username: 'build.x3', password: 'build-test-1', name: 'Not Allowed', role: 'reports_officer' });
+    assert.equal(no1.status, 403, 'HR cannot create a reports officer'); assert.equal(no1.body.error, 'staff_outside_department');
+    assert.equal((await request(H, `/admin/users/${labUser.id}`, { role: 'reports_officer' }, 'PATCH')).status, 403, 'nor make one of a login it manages');
+    assert.ok((await api(A, '/admin/roles')).roles.some((r) => r.role === 'reports_officer' && /Reports Officer/.test(r.label) && r.perms.includes('report_builder.write') && !r.custom), 'the role is on the list of the administrator');
+    assert.ok((await api(A, '/admin/roles')).catalog.some(([, list]) => list.some(([k, l]) => k === 'report_builder.write' && /Build reports/.test(l))) , 'and the right is a tick box of the role editor');
+    // a desk given the right: "Build reports" ticked on the laboratory role
+    const roles = (await api(A, '/admin/roles')).roles;
+    const perms = (role) => roles.find((r) => r.role === role).perms;
+    assert.ok(perms('lab').includes('reports.lab') && perms('lab_admin').includes('reports.lab') && perms('medical_superintendent').includes('reports.lab'), 'the laboratory roles read laboratory reports');
+    await api(A, '/admin/roles/lab', { perms: [...perms('lab'), 'report_builder.write'], reason: 'Report builder test' }, 'PUT');
+    const lm = await api(L, '/report-builder/meta');
+    assert.equal(lm.can_edit, true); assert.deepEqual(lm.datasets.map((d) => d.id), DESK_SETS.Laboratory, 'the laboratory is offered the laboratory data sets and no other');
+    const lb = await build(L, { title: 'Tests waiting for release (built)', group_name: 'Laboratory', dataset: 'lab_tests', spec: { columns: ['ordered_at', 'order_no', 'patient', 'test', 'stage', 'waiting'], where: [{ field: 'stage', op: 'is_not', values: ['Released'] }] } });
+    assert.equal(lb.status, 200, `the laboratory keeps a report → ${lb.status} ${JSON.stringify(lb.body)}`); made.push(lb.body.id);
+    assert.equal(lb.body.perm, 'reports.lab');
+    assert.equal((await run(L, lb.body.report_id)).body.rows.length, 2, 'its report: the two tests not yet released');
+    assert.equal((await api(L, '/reports/catalog')).reports.find((r) => r.id === lb.body.report_id).may_edit, true, 'the report centre offers it "Edit this report"');
+    for (const [what, ds] of [['reception bills', 'bills'], ['pharmacy sales', 'pharmacy_lines'], ['medicine stock', 'stock'], ['the ledger', 'journal'], ['the bills of every desk', 'all_bills']]) {
+      const d = { title: `The laboratory builds ${what}`, dataset: ds, spec: { columns: [set(ds).defaults[0]] } };
+      for (const r of [await preview(L, d), await build(L, d)]) { assert.equal(r.status, 403, `the laboratory cannot build from ${what}`); assert.equal(r.body.error, 'report_dataset_forbidden'); }
+    }
+    // the reports of other desks are not in its list, and not its to change, switch off or remove
+    const seen = (await api(L, '/report-builder/reports')).reports;
+    assert.ok(seen.length === 2 && seen.every((r) => r.desk === 'Laboratory' && r.may_edit === true), `its list holds the laboratory reports only — ${seen.map((r) => r.title).join(', ')}`);
+    const takeOver = await request(L, `/report-builder/reports/${dues.id}`, { title: 'Taken over by the laboratory', dataset: 'lab_tests', spec: { columns: ['order_no'] } }, 'PUT');
+    assert.equal(takeOver.status, 403, 'a reception report cannot be turned into its own'); assert.equal(takeOver.body.error, 'report_dataset_forbidden');
+    assert.equal((await request(L, `/report-builder/reports/${dues.id}/active`, { active: false })).status, 403, 'nor switched off');
+    assert.equal((await request(L, `/report-builder/reports/${dues.id}`, undefined, 'DELETE')).status, 403, 'nor removed');
+    assert.equal((await request(L, `/report-builder/reports/${lb.body.id}`, { title: 'Bills by the laboratory', dataset: 'bills', spec: { columns: ['bill_no'] } }, 'PUT')).body.error, 'report_dataset_forbidden', 'and its own report cannot be turned into a report of another desk');
+    const still = await run(R, dues.report_id);
+    assert.equal(still.status, 200, 'the reception report is as it was'); assert.equal(still.body.title, 'Bills not paid in full');
+    // its own report it changes; kept for administrators it no longer opens it, and still holds it
+    assert.equal((await preview(L, { dataset: 'lab_tests', perm: 'admin.view', spec: { columns: ['order_no'] } })).status, 200, 'a preview is read by the right of its builder, whoever the report is meant for');
+    const narrowed = await request(L, `/report-builder/reports/${lb.body.id}`, { title: 'Tests waiting for release (built)', group_name: 'Laboratory', dataset: 'lab_tests', perm: 'admin.view', spec: { columns: ['order_no', 'stage'] } }, 'PUT');
+    assert.equal(narrowed.status, 200); assert.equal(narrowed.body.perm, 'admin.view');
+    assert.equal((await run(L, lb.body.report_id)).status, 403, 'kept for administrators: the laboratory no longer opens it');
+    const held = (await api(L, '/report-builder/reports')).reports.find((r) => r.id === lb.body.id);
+    assert.ok(held && held.may_edit === true && held.may_open === false, 'and still holds it in the builder');
+    assert.equal((await request(L, '/report-builder/reports', { title: 'Lab values for reception', dataset: 'lab_values', perm: 'reports.reception', spec: { columns: ['order_no'] } })).body.error, 'report_right_invalid', 'a builder gives a report to no wider circle than an administrator could');
+    // the right to build alone shows nothing: a login that reads no report has nothing to build from
+    await api(A, '/admin/roles/hr', { perms: [...perms('hr'), 'report_builder.write'], reason: 'Report builder test' }, 'PUT');
+    const hm = await api(H, '/report-builder/meta');
+    assert.ok(hm.can_edit === true && hm.datasets.length === 0, 'HR with the right to build is offered nothing');
+    assert.equal((await build(H, draft)).body.error, 'report_dataset_forbidden'); assert.equal((await preview(H, draft)).body.error, 'report_dataset_forbidden');
+    assert.equal((await api(H, '/report-builder/reports')).reports.length, 0, 'and sees no built report');
+    // the right taken back: the builder closes again
+    for (const role of ['lab', 'hr']) await api(A, `/admin/roles/${role}/reset`, {});
+    for (const [who, tk] of [['laboratory', L], ['HR', H]]) { assert.equal((await request(tk, '/report-builder/meta')).status, 403, `${who}: the builder is closed again`); assert.equal((await build(tk, draft)).status, 403); }
+    assert.equal((await run(L, labBuilt.report_id)).status, 200, 'the laboratory still reads its reports');
+  });
+
+  await check('a report of the system is changed without code, and restored as written', async () => {
+    const id = 'collections_mode', path = `/report-builder/system/${id}`;
+    const listed = (await api(A, '/report-builder/system')).reports;
+    assert.ok(listed.length > 40 && listed.every((r) => r.tailored === false && r.active === 1), 'every report of the system is offered, none changed yet');
+    assert.ok(!listed.some((r) => /^list_|^custom_/.test(r.id)), 'neither a hidden list nor a built report is among them');
+    const d = await api(A, path);
+    assert.deepEqual(d.columns.map((c) => c.key), ['label', 'receipts', 'received', 'refunded', 'net'], 'its columns, read from the report itself');
+    assert.ok(d.may_edit && !d.dash && d.rights[0][0] === '' && d.rights.some(([k]) => k === 'admin.view'), 'who may open it: as written, or a narrower circle');
+    const was = (await run(A, id)).body;
+    const changed = await api(A, path, { title: 'Receipts by mode (changed)', group_name: 'Finance', perm: 'admin.view', reason: 'Report builder test',
+      columns: [{ key: 'net', label: 'Net taken' }, { key: 'label' }, { key: 'receipts', hide: true }], filters_off: ['segment', 'doctor'] }, 'PUT');
+    assert.ok(changed.tailoring && changed.tailoring.title === 'Receipts by mode (changed)' && changed.tailoring.perm === 'admin.view');
+    const now = (await run(A, id)).body;
+    assert.equal(now.title, 'Receipts by mode (changed)'); assert.equal(now.group, 'Finance');
+    assert.deepEqual(now.columns.map((c) => `${c.key}:${c.label}`), ['net:Net taken', 'label:Mode', 'received:Received', 'refunded:Refunded'], 'its columns in the order and under the headings chosen, one left out');
+    assert.equal(now.rows.length, was.rows.length); same(now.totals.net, was.totals.net, 'a changed report adds up to what it did'); agreed++;
+    assert.deepEqual(now.filters, ['range', 'category', 'mode'], 'its reader is spared two filters');
+    const inMenu = (await api(A, '/reports/catalog')).reports.find((r) => r.id === id);
+    assert.ok(inMenu && inMenu.title === 'Receipts by mode (changed)' && inMenu.group === 'Finance' && inMenu.may_tailor === true, 'the report centre shows it as changed, with "Edit this report"');
+    assert.equal((await run(AC, id)).status, 403, 'kept for administrators: accounts may no longer open it');
+    assert.ok(!(await api(AC, '/reports/catalog')).reports.some((r) => r.id === id), 'nor see it in its menu');
+    assert.equal((await run(O, id)).status, 200, 'a login that looks at administration still reads it');
+    const sys = (await api(A, '/report-builder/system')).reports.find((r) => r.id === id);
+    assert.ok(sys.tailored && sys.title !== sys.written_title && sys.changes.join() === 'name,place in the menu,readers,columns,filters' && sys.right_label === 'Administrators only' && sys.updated_by_name, `the list says what was changed — ${JSON.stringify(sys)}`);
+    // what is not offered is refused
+    const no = async (body, code, what) => { const r = await request(A, path, body, 'PUT'); assert.equal(r.status, 400, what); assert.equal(r.body.error, code, what); };
+    await no({ columns: [{ key: 'sql' }] }, 'report_field_unknown', 'a column the report does not draw');
+    await no({ columns: [{ key: 'net' }, { key: 'net' }] }, 'report_field_twice', 'a column twice');
+    await no({ columns: ['label', 'receipts', 'received', 'refunded', 'net'].map((key) => ({ key, hide: true })) }, 'report_columns_required', 'every column left out');
+    await no({ columns: [{ key: 'net', label: 'x'.repeat(41) }] }, 'report_heading_invalid', 'a heading too long');
+    await no({ filters_off: ['range'] }, 'report_filter_invalid', 'the period cannot be taken away');
+    await no({ filters_off: ['store'] }, 'report_filter_invalid', 'nor a filter the report does not have');
+    await no({ perm: 'reports.reception' }, 'report_right_invalid', 'a report is not given to a wider or other circle');
+    await no({ title: 'ab' }, 'report_title_invalid', 'a name too short');
+    const twin = await request(A, path, { title: 'Revenue by department' }, 'PUT');
+    assert.equal(twin.status, 409, 'the name of another report of the system'); assert.equal(twin.body.error, 'report_title_taken');
+    assert.equal((await request(A, path, { title: dues.title }, 'PUT')).body.error, 'report_title_taken', 'or of a built report');
+    assert.equal((await build(A, { title: 'Receipts by mode (changed)', dataset: 'bills', spec: { columns: ['bill_no'] } })).body.error, 'report_title_taken', 'a built report cannot take the new name of a report of the system');
+    assert.equal((await request(A, '/report-builder/system/list_payer_open', { title: 'A hidden list' }, 'PUT')).status, 404, 'a list behind a figure is not a report to change');
+    // switched off: out of every menu, and cannot be opened; on again
+    assert.equal((await api(A, `${path}/active`, { active: false })).tailoring.active, 0);
+    assert.ok(!(await api(A, '/reports/catalog')).reports.some((r) => r.id === id), 'switched off: out of the menu');
+    assert.equal((await run(A, id)).status, 404, 'and it cannot be opened');
+    assert.equal((await api(A, `${path}/active`, { active: true })).tailoring.active, 1);
+    assert.equal((await run(A, id)).status, 200, 'switched on again');
+    // a report whose list a dashboard figure opens keeps its readers and stays on; its name may change
+    const dash = await request(A, '/report-builder/system/rec_op/active', { active: false });
+    assert.equal(dash.status, 400); assert.equal(dash.body.error, 'report_needed_by_dashboard', 'a dashboard list cannot be switched off');
+    assert.equal((await request(A, '/report-builder/system/rec_op', { perm: 'admin.view' }, 'PUT')).body.error, 'report_needed_by_dashboard', 'nor given to fewer readers');
+    await api(A, '/report-builder/system/rec_op', { title: 'OP visits (changed)' }, 'PUT');
+    assert.equal((await run(R, 'rec_op')).body.title, 'OP visits (changed)', 'its new name reaches the desk');
+    await api(A, '/report-builder/system/rec_op', undefined, 'DELETE');
+    // who may change one: a login that builds and reads it
+    for (const [who, tk] of [['the laboratory', L], ['the pharmacy', P], ['accounts', AC], ['HR', H]]) assert.equal((await request(tk, path, { title: 'Not theirs' }, 'PUT')).status, 403, `${who}: may not change a report of the system`);
+    assert.equal((await request(O, path, { title: 'Not theirs' }, 'PUT')).status, 403, 'the owner looks and does not change');
+    const mis = await api(M, '/report-builder/system/pharm_purchase', { title: 'Purchase register (changed)', columns: [], reason: 'Report builder test' }, 'PUT');
+    assert.equal(mis.tailoring.title, 'Purchase register (changed)', 'the reports officer changes a pharmacy report');
+    assert.equal((await run(P, 'pharm_purchase')).body.title, 'Purchase register (changed)', 'and the pharmacy reads it so');
+    await api(M, '/report-builder/system/pharm_purchase', undefined, 'DELETE');
+    // the audit trail keeps every change with before and after
+    const trail = await api(A, '/audit?entity=report_tailoring&limit=50');
+    const acts = trail.rows.filter((r) => r.entity_id === id && r.before !== undefined).map((r) => r.action);
+    for (const a of ['report_builder.tailor', 'report_builder.tailor_switch_off', 'report_builder.tailor_switch_on']) assert.ok(acts.includes(a), `the audit trail holds ${a} — ${acts.join(', ')}`);
+    // restored: as it was written
+    await api(A, path, undefined, 'DELETE');
+    const back = (await run(A, id)).body;
+    assert.equal(back.title, was.title); assert.deepEqual(back.columns.map((c) => c.key), was.columns.map((c) => c.key)); assert.deepEqual(back.filters, was.filters, 'restored as written');
+    assert.equal((await run(AC, id)).status, 200, 'and accounts reads it again');
+    assert.ok((await api(A, '/report-builder/system')).reports.every((r) => !r.tailored), 'nothing is left changed');
+    assert.ok((await api(A, '/audit?entity=report_tailoring&limit=50')).rows.filter((r) => r.entity_id === id).map((r) => r.action).includes('report_builder.tailor_restore'), 'the restore is in the audit trail');
+  });
+
   await check('what is not offered is refused; what is typed is only text', async () => {
     const no = async (what, definition, code) => { const r = await preview(A, definition); assert.equal(r.status, 400, `${what} → ${r.status}`); assert.equal(r.body.error, code, what); };
     await no('an unknown data set', { dataset: 'bills; DROP TABLE bills', spec: { columns: ['bill_no'] } }, 'report_dataset_unknown');
@@ -372,4 +733,4 @@ try {
   try { fs.rmSync(dataDir, { recursive: true, force: true }); } catch { /* temp folder still locked */ }
 }
 if (failures.length) { console.log(failures.join('\n')); console.log(`FAIL report builder: ${checks - failures.length} of ${checks} checks`); process.exit(1); }
-console.log(`PASS report builder: who may build, every data set, built lists and summaries, ${agreed} figures equal the report or the list behind them, refusals, audit — ${checks} checks`);
+console.log(`PASS report builder: who may build (administrator, reports officer, a desk for itself), every data set of reception, laboratory, pharmacy and accounts, built lists and summaries, ${agreed} figures equal the report or the list behind them, refusals, audit — ${checks} checks`);

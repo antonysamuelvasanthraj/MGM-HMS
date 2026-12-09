@@ -360,7 +360,7 @@ async function dayClose(pane, f) {
           <p class="text-body-sm text-on-surface-variant mt-1">Revenue earned (books): <b>${m2(H.revenue)}</b></p></div>
         <div><h3 class="panel-title mb-1">Collection (money in)</h3>${rows([['Cash', m2(H.collections.cash)], ['UPI', m2(H.collections.upi)], ['Card', m2(H.collections.card)], ['Bank / cheque', m2(H.collections.bank)],
           ['Other', m2(H.collections.other)], ['Received', m2(H.collections.received)], ['Refunded', `− ${m2(H.collections.refunded)}`], ['Net collection', m2(H.collections.net), 'font-semibold']])}</div>
-        <div><h3 class="panel-title mb-1">Receivables and advances</h3>${rows([...H.receivables.types.map((t) => [t.label, m2(t.outstanding)]), ['Total receivable', m2(H.receivables.total), 'font-semibold'],
+        <div><h3 class="panel-title mb-1">Receivables and advances</h3>${rows([...H.receivables.types.map((t) => [esc(t.label), m2(t.outstanding)]), ['Total receivable', m2(H.receivables.total), 'font-semibold'],
           ['Advances held (liability)', m2(H.advances.closing)]])}</div>
         <div><h3 class="panel-title mb-1">Cash in hand</h3>${rows([['Opening cash', m2(H.cash.opening)], ['+ Cash collections', m2(H.cash.collections)], ['− Cash refunds', m2(H.cash.refunds)],
           ['− Cash expenses', m2(H.cash.expenses)], ['− Deposited to bank', m2(H.cash.deposits)], ['+ Withdrawn from bank', m2(H.cash.withdrawals)], ['± Other', m2(H.cash.other)],

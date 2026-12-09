@@ -4,7 +4,9 @@
  * without one, press WhatsApp to open the chat with the text filled in, send
  * it, then mark it sent.
  */
-import { page, eyebrow, liveChip, card, live, mountPage, api, qs, esc, bind, toast, modal, fmtDateTime, pill, apiError, busy, patientPicker, kpi } from './_kit.js';
+import { page, eyebrow, liveChip, card, live, mountPage, api, qs, esc, bind, toast, modal, fmtDateTime, pill, apiError, busy, patientPicker, kpi, can } from './_kit.js';
+/** A login that only looks (the owner, a reports officer) sees the messages; one that collects, writes the accounts or administers sends them. */
+const sends = () => can('payment.collect') || can('finance.write') || can('admin.write');
 
 let f = { status: '' };
 export const waLink = (number, text) => `https://wa.me/${encodeURIComponent(number || '')}?text=${encodeURIComponent(text || '')}`;
@@ -13,7 +15,7 @@ export async function mount(ctx) {
   const root = mountPage(ctx, page({
     wide: true, eyebrow: `${eyebrow('Communication', 'sms')} ${liveChip()}`, title: 'Patient Messages',
     subtitle: 'Report-ready notices and due reminders to patients.',
-    actions: '<button class="btn-primary" data-new><span class="material-symbols-outlined text-[18px]">add</span> New message</button>',
+    actions: !sends() ? '' : '<button class="btn-primary" data-new><span class="material-symbols-outlined text-[18px]">add</span> New message</button>',
     body: '<div data-kpis class="grid grid-cols-2 md:grid-cols-4 gap-3"></div><div data-list></div>',
   }));
   let d;
@@ -35,8 +37,8 @@ export async function mount(ctx) {
           <td class="font-data-mono text-body-sm">${esc(m.mobile || '—')}</td><td class="text-body-md max-w-[420px]">${esc(m.body)}</td>
           <td>${pill(m.status === 'queued' ? 'pending' : m.status === 'sent' ? 'verified' : 'rejected', m.status === 'queued' ? 'Waiting' : m.status === 'sent' ? `Sent${m.sent_via ? ` · ${m.sent_via}` : ''}` : 'Failed')}
             ${m.error ? `<div class="text-label-sm text-danger max-w-[200px] truncate" title="${esc(m.error)}">${esc(m.error)}</div>` : ''}</td>
-          <td class="text-right whitespace-nowrap">${m.status !== 'sent' && m.wa_number ? `<a class="btn-secondary btn-xs" target="_blank" rel="noopener" href="${waLink(m.wa_number, m.body)}" data-wa="${m.id}">WhatsApp</a>
-            <button class="btn-ghost btn-xs" data-sent="${m.id}">Mark sent</button>` : ''}${m.status === 'failed' && d.gateway ? `<button class="btn-ghost btn-xs" data-retry="${m.id}">Retry</button>` : ''}</td></tr>`).join('')
+          <td class="text-right whitespace-nowrap">${sends() && m.status !== 'sent' && m.wa_number ? `<a class="btn-secondary btn-xs" target="_blank" rel="noopener" href="${waLink(m.wa_number, m.body)}" data-wa="${m.id}">WhatsApp</a>
+            <button class="btn-ghost btn-xs" data-sent="${m.id}">Mark sent</button>` : ''}${sends() && m.status === 'failed' && d.gateway ? `<button class="btn-ghost btn-xs" data-retry="${m.id}">Retry</button>` : ''}</td></tr>`).join('')
           || '<tr><td colspan="6" class="text-center py-10 text-on-surface-variant">No messages.</td></tr>'}</tbody></table></div>` });
   }
   bind(root, 'click', '[data-f]', (e, b) => { f.status = b.dataset.f; load(); });

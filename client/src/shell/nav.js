@@ -56,6 +56,7 @@ export const NAV = [
     { route: '/outsourcing',   label: 'Outsourcing',   icon: 'local_shipping', perm: ['lab.view', 'imaging.view'] },
     { route: '/critical-results', label: 'Critical Results', icon: 'crisis_alert', perm: ['lab.view', 'consult.write'] },
     { route: '/lab-store',     label: 'Lab Store',     icon: 'inventory_2', perm: 'lab.view' },
+    { route: '/reports?group=Laboratory', label: 'Lab Reports', icon: 'summarize', perm: 'reports.lab', hideIf: 'reports.view' },
     { route: '/imaging',       label: 'Imaging',       icon: 'radiology', perm: 'imaging.view', badge: 'imaging' },
     { route: '/usg-reporting', label: 'USG Reporting', icon: 'pregnant_woman', perm: 'imaging.report' },
   ]},
@@ -103,7 +104,7 @@ export const NAV = [
   { section: 'Administration', items: [
     { route: '/users',      label: 'Users & Roles',      icon: 'manage_accounts', perm: ['admin.view', 'staff.manage'] },
     { route: '/settings',   label: 'Hospital Settings',  icon: 'settings', perm: 'admin.view' },
-    { route: '/report-builder', label: 'Report Builder', icon: 'dashboard_customize', perm: 'admin.view' },
+    { route: '/report-builder', label: 'Report Builder', icon: 'dashboard_customize', perm: ['admin.view', 'report_builder.write'] },
     { route: '/tariff',     label: 'Fees & Tariffs',     icon: 'price_change', perm: 'admin.view' },
     { route: '/wards',      label: 'Wards & Beds',       icon: 'bed', perm: 'admin.view' },
     { route: '/reports?group=Staff%20%26%20HR', label: 'Attendance Reports', icon: 'summarize', perm: 'reports.attendance', hideIf: 'reports.view' },

@@ -333,6 +333,20 @@ export function migrateUpgrade(db) {
     active INTEGER NOT NULL DEFAULT 1, created_by INTEGER REFERENCES users(id), created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
     updated_by INTEGER REFERENCES users(id), updated_at TEXT)`);
 
+  /* ---------------------------------------------- reports of the system tailored on the Report Builder screen (report-tailor.js) */
+  db.exec(`CREATE TABLE IF NOT EXISTS report_tailoring (
+    report_id TEXT PRIMARY KEY, spec TEXT NOT NULL DEFAULT '{}', active INTEGER NOT NULL DEFAULT 1,
+    updated_by INTEGER REFERENCES users(id), updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')))`);
+
+  /* ---------------------------------------------- laboratory reports for the lab roles an administrator has customised (once; nothing is taken away) */
+  if (!flag(db, 'reports_lab_right_2026_12')) {
+    for (const row of db.prepare("SELECT role, perms FROM role_permissions WHERE role IN ('lab','lab_admin','medical_superintendent')").all()) {
+      let perms = null; try { perms = JSON.parse(row.perms || '[]'); } catch { perms = null; }   // a row that cannot be read is left as it is
+      if (Array.isArray(perms) && !perms.includes('reports.lab') && !perms.includes('reports.*') && !perms.includes('*')) db.prepare('UPDATE role_permissions SET perms=? WHERE role=?').run(JSON.stringify([...perms, 'reports.lab']), row.role);
+    }
+    setFlag(db, 'reports_lab_right_2026_12');
+  }
+
   /* ---------------------------------------------- demo tariffs: zero-priced lab tests and procedures get a demo amount (doctor fees stay unset) */
   if (!flag(db, 'demo_tariffs_2026_11')) {
     db.prepare("UPDATE services SET price=150, updated_at=datetime('now','localtime') WHERE active=1 AND category='lab' AND (price IS NULL OR price=0)").run();

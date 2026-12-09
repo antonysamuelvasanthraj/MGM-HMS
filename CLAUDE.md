@@ -56,13 +56,23 @@ anyone (or anything) editing the code.
   referred by, billed by, category) — the category-wise and doctor-wise reports read it there in every type, and a summary line
   opens the same report in its detailed type.
 - **A report built on the Report Builder screen never carries SQL.** It is a choice from `DATASETS` in `server/report-builder.js`
-  (visits, patients, stays, bills, charge lines, receipts, pharmacy sale lines, stock): columns, conditions, a grouping with sums, the
+  (reception: visits, patients, stays, bills, charge lines, receipts; laboratory: lab tests, result values of released reports; pharmacy:
+  sale lines, stock, GRN lines, GRNs, stock movements, transfers, returns to suppliers, medicines; accounts: ledger postings, expenses,
+  bills and receipts of every desk, payer / free / due amounts, supplier payments, refunds): columns, conditions, a grouping with sums, the
   reader's filters, order and length — all checked by `cleanDefinition()` and applied to the lines in JavaScript. It is kept in
   `custom_reports`, runs through `runReport()` as `custom_<id>` (same sheet, print, files, lines that open by right), and a summary line
   opens the same report as a list (`x_flat`, `x_ga`, `x_gb`). A field that holds a code (stage, status, payer, payment mode) is a `C()` field: it is
-  shown in words everywhere (`words()`), and a condition kept with the code means the same. A data set belongs to a desk: a reception data set never reads a pharmacy
-  bill, and its report may only be given to its own right or a narrower circle (`RIGHTS`). To offer more, add a data set there — never a
-  free query. Building needs `admin.write`; every change is audited. `tools/report-builder-test.mjs` keeps it.
+  shown in words everywhere (`words()`), and a condition kept with the code means the same. A data set belongs to a desk (`desk`): a reception data set never reads a pharmacy
+  bill, and its report may only be given to its own right (`reports.reception`, `reports.lab`, `reports.pharmacy`, `finance.view`) or a narrower
+  circle (`RIGHTS`, `rightsOf()`); the books are for accounts and administrators only. To offer more, add a data set there — never a free query.
+  Building needs `report_builder.write` (the ready role is `reports_officer`, given by an administrator only; `admin.write` builds too), and a
+  login builds, changes and removes only reports of data sets it may itself read (`mayBuildFrom()`) — the right to build shows nobody
+  anything new. Every change is audited. `tools/report-builder-test.mjs` keeps it.
+- **A report written in code is tailored, never rewritten, from the screen:** `server/report-tailor.js` keeps in `report_tailoring` a
+  name, a menu place, a narrower circle (`tailorRights()`), the columns shown (order, headings — `shapeColumns()` after the run) and the
+  filters a reader is spared, or switches it off; `findReport()` / `catalog()` in `server/reports.js` read it through `tailor()`. The
+  reading, the figures and the totals never change, and the print still names a filter a line asked for. A hidden list is never
+  tailored; a report in `DASH_LISTS` keeps its readers and stays on. Same right as building (`mayTailor()`); Restore deletes the choice.
 - **The running bill of a stay is read in one place:** `stayAccount()` in `server/stay-account.js` (every bed and room, theatre
   cases, daily and added charges, each bill line by day, receipts), drawn in the patient record by `client/src/stay-account.js`.
   It is a screen, not a paper. A bed left before its first bed-day began is never billed (`NOT_BEGUN` in `server/ipd-charges.js`);
