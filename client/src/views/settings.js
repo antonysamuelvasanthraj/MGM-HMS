@@ -63,6 +63,9 @@ function view(s, schema, tab) {
     op: `${card({ title: 'Hospital operating mode', subtitle: 'Paper, paperless or both — one choice for the whole hospital. Only the Hospital Admin can change it.', body: '<div data-opmode class="text-body-md text-on-surface-variant">Loading…</div>' })}
       ${card({ title: 'Doctor clinic hours', subtitle: 'Recurring sessions shown on the appointment board', actions: can('admin.write') ? '<button type="button" class="btn-secondary" data-new-clinic disabled aria-busy="true">Add clinic session</button>' : '', body: '<div data-clinics class="overflow-auto">Loading clinic sessions…</div>' })}`,
     messages: card({ title: 'Integrations status', subtitle: 'Live check of every connection the HMS uses.', actions: '<button type="button" class="btn-ghost btn-sm" data-int-refresh><span class="material-symbols-outlined text-[16px]">refresh</span> Check again</button>', body: '<div data-integrations class="text-body-md text-on-surface-variant">Checking…</div>' }),
+    reports: card({ title: 'Reports of your own', subtitle: 'Built on a screen, without code — they appear in the report centre.',
+      actions: can('admin.write') ? '<a class="btn-primary btn-sm" href="/report-builder?new=1"><span class="material-symbols-outlined text-[16px]">add</span>Build a report</a>' : '',
+      body: '<div data-built-reports class="text-body-md text-on-surface-variant">Loading…</div>' }),
     security: card({ title: 'Demo logins', subtitle: 'One demo account for every department — for demonstrations and staff training', body: '<div data-demo class="text-body-md text-on-surface-variant">Loading…</div>' }),
     system: `${card({ title: 'Backups', subtitle: 'A full copy (database, uploads, counselling audio) is made automatically once a day', body: '<div data-backups class="text-body-md text-on-surface-variant">Loading…</div>' })}
       ${card({ title: 'Document numbering', subtitle: 'Prefix, digits and reset period of every number series. {P} becomes the date (daily series) or the financial year (yearly series). A number already issued is never issued again.', pad: false, body: '<div data-sequences class="overflow-auto text-body-md text-on-surface-variant p-4">Loading…</div>' })}`,
@@ -157,6 +160,18 @@ async function paintSequences(root) {
         };
       } });
   }));
+}
+
+/** The Reports tab: what has been built on the Report Builder screen, and the way there. */
+async function paintBuiltReports(root) {
+  const host = root.querySelector('[data-built-reports]');
+  if (!host) return;
+  try {
+    const { reports } = await api.get('/report-builder/reports');
+    host.innerHTML = `<p>A built report is a list or a summary of visits, patients, in-patient stays, bills, charge lines, receipts, pharmacy sales or medicine stock, with the columns, conditions and totals you choose. It appears in the report centre with print, Excel and CSV like every other report, and only for the logins you choose.</p>
+      ${reports.length ? `<ul class="mt-3 space-y-1.5">${reports.map((r) => `<li class="flex flex-wrap items-center gap-2"><span class="font-medium text-on-surface">${esc(r.title)}</span><span>${esc(r.dataset_label)} · in the menu under ${esc(r.group_name)}</span>${r.active ? '<span class="pill-success pill-dot">In the report centre</span>' : '<span class="pill-neutral pill-dot">Switched off</span>'}</li>`).join('')}</ul>` : '<p class="mt-3">No report has been built yet.</p>'}
+      <div class="mt-4"><a class="btn-secondary" href="/report-builder">Open the Report Builder</a></div>`;
+  } catch { host.textContent = 'The built reports could not be loaded.'; }
 }
 
 async function paintBackups(root) {
@@ -270,6 +285,7 @@ function wire(root, reload, schema) {
   paintBranding(root);
   paintIntegrations(root);
   paintSequences(root);
+  paintBuiltReports(root);
   root.querySelector('[data-int-refresh]')?.addEventListener('click', () => paintIntegrations(root));
   root.querySelector('[data-save]')?.addEventListener('click', async (ev) => {
     const actionButton = ev.currentTarget;

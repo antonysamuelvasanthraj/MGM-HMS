@@ -103,6 +103,7 @@ export const NAV = [
   { section: 'Administration', items: [
     { route: '/users',      label: 'Users & Roles',      icon: 'manage_accounts', perm: ['admin.view', 'staff.manage'] },
     { route: '/settings',   label: 'Hospital Settings',  icon: 'settings', perm: 'admin.view' },
+    { route: '/report-builder', label: 'Report Builder', icon: 'dashboard_customize', perm: 'admin.view' },
     { route: '/tariff',     label: 'Fees & Tariffs',     icon: 'price_change', perm: 'admin.view' },
     { route: '/wards',      label: 'Wards & Beds',       icon: 'bed', perm: 'admin.view' },
     { route: '/reports?group=Staff%20%26%20HR', label: 'Attendance Reports', icon: 'summarize', perm: 'reports.attendance', hideIf: 'reports.view' },

@@ -190,7 +190,7 @@ const CODE_KEYS = { bill_no: 'bill', receipt_no: 'receipt', uhid: 'patient', ip_
  * Returns the result (rows get `_open`; `opens` is set when at least one line opens something).
  */
 export function attachOpens(def, q, out, user, allowedReport) {
-  const rights = openRights(user), drill = DRILL[def.id];
+  const rights = openRights(user), drill = DRILL[def.id] || def.drill || null;   // a built report says itself what a line of its summary opens
   const tables = [out, ...(out.blocks || [])].filter((t) => Array.isArray(t.rows) && t.rows.length);
   // statements name accounts by their name or code: find the account once
   if (['profit_loss', 'balance_sheet'].includes(def.id) && rights.voucher && Array.isArray(out.rows)) {

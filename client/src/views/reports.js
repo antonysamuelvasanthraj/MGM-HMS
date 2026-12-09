@@ -5,7 +5,7 @@
  * figures, then a chart, then a searchable, sortable, paged detail table.
  */
 import {
-  page, eyebrow, card, live, mountPage, api, qs, esc, apiError,
+  page, eyebrow, card, live, mountPage, api, qs, esc, apiError, can,
 } from './_kit.js';
 import { chart } from '../charts.js';
 import { tableHtml, blocksHtml, kpisHtml, periodText, exportCSV, exportExcel, printReport, rowsInView, openHeads, countText, foldButtons, foldClick, opensHint } from '../report-sheet.js';
@@ -46,18 +46,21 @@ export async function mount(ctx) {
     return q;
   };
   const groups = [...new Set(cat.reports.map((r) => r.group))];
+  // an administrator adds reports of their own on the Report Builder screen; a built report says so in the catalogue (`custom`)
+  const builds = can('admin.view') && can('admin.write');
   const root = mountPage(ctx, page({
     wide: true,
     eyebrow: eyebrow('Reports', 'summarize'),
     title: 'Report centre',
     subtitle: 'Reports for every department — view, print or export.',
     body: `<div class="grid grid-cols-1 lg:grid-cols-[250px_1fr] gap-4 items-start">
-      <nav class="card p-2 lg:sticky lg:top-4 print:hidden lg:max-h-[calc(100vh-2rem)] overflow-auto" aria-label="Reports">
+      <nav class="card p-2 lg:sticky lg:top-[116px] print:hidden lg:max-h-[calc(100vh-132px)] overflow-auto" aria-label="Reports">
         <input type="search" class="field field-sm !h-9 mb-1" placeholder="Find a report…" data-find aria-label="Find a report">
         ${groups.map((g) => `<details data-group="${esc(g)}" ${cat.reports.find((r) => r.id === f.id)?.group === g ? 'open' : ''}>
         <summary class="cursor-pointer px-2 pt-2 pb-1 font-label-sm text-label-sm uppercase tracking-widest text-on-surface-variant">${esc(g)}
           <span class="normal-case tracking-normal">(${cat.reports.filter((r) => r.group === g).length})</span></summary>
         ${cat.reports.filter((r) => r.group === g).map((r) => `<button data-report="${r.id}" data-title="${esc(r.title.toLowerCase())}" class="w-full text-left px-2.5 py-1.5 rounded text-body-md">${esc(r.title)}</button>`).join('')}</details>`).join('')}
+        ${builds ? '<a class="btn-ghost btn-sm w-full mt-2 border-t border-outline-variant rounded-none pt-2" href="/report-builder?new=1" data-build><span class="material-symbols-outlined text-[16px]">add</span>Build a report</a>' : ''}
       </nav>
       <div class="space-y-4 min-w-0">
         <div class="card p-3 flex flex-wrap items-end gap-2 print:hidden" data-filters></div>
@@ -96,6 +99,7 @@ export async function mount(ctx) {
       ${has('account') ? sel('account_id', 'Account', [['', 'Choose account'], ...cat.accounts.map((a) => [a.id, `${a.code} · ${a.name}`])]) : ''}
       ${Object.keys(extra).length ? '<div class="flex items-center gap-2 self-end"><span class="pill-info">Opened from a line — shows only what was behind it</span><button class="btn-ghost btn-sm" data-all-lines>Show the whole report</button></div>' : ''}
       <div class="flex-1"></div>
+      ${builds && r.custom ? `<a class="btn-ghost btn-sm" href="/report-builder?edit=${esc(r.id.replace(/^custom_/, ''))}" data-edit-built><span class="material-symbols-outlined text-[16px]">edit</span>Edit this report</a>` : ''}
       <button class="btn-secondary btn-sm" data-xls><span class="material-symbols-outlined text-[16px]">table_view</span>Excel</button>
       <button class="btn-secondary btn-sm" data-csv>CSV</button>
       <button class="btn-secondary btn-sm" data-pdf><span class="material-symbols-outlined text-[16px]">print</span>Print / PDF</button>`;

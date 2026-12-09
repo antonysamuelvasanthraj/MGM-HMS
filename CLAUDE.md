@@ -55,6 +55,13 @@ anyone (or anything) editing the code.
 - **A charge line is read in one place for the reviews:** `chargeLines()` in `server/report-mgm.js` (whose bill, OP or IP, doctor,
   referred by, billed by, category) — the category-wise and doctor-wise reports read it there in every type, and a summary line
   opens the same report in its detailed type.
+- **A report built on the Report Builder screen never carries SQL.** It is a choice from `DATASETS` in `server/report-builder.js`
+  (visits, patients, stays, bills, charge lines, receipts, pharmacy sale lines, stock): columns, conditions, a grouping with sums, the
+  reader's filters, order and length — all checked by `cleanDefinition()` and applied to the lines in JavaScript. It is kept in
+  `custom_reports`, runs through `runReport()` as `custom_<id>` (same sheet, print, files, lines that open by right), and a summary line
+  opens the same report as a list (`x_flat`, `x_ga`, `x_gb`). A data set belongs to a desk: a reception data set never reads a pharmacy
+  bill, and its report may only be given to its own right or a narrower circle (`RIGHTS`). To offer more, add a data set there — never a
+  free query. Building needs `admin.write`; every change is audited. `tools/report-builder-test.mjs` keeps it.
 - **The running bill of a stay is read in one place:** `stayAccount()` in `server/stay-account.js` (every bed and room, theatre
   cases, daily and added charges, each bill line by day, receipts), drawn in the patient record by `client/src/stay-account.js`.
   It is a screen, not a paper. A bed left before its first bed-day began is never billed (`NOT_BEGUN` in `server/ipd-charges.js`);

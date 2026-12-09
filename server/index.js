@@ -59,6 +59,7 @@ import { sendQueued } from './messages.js';
 import { runDailyReminders } from './reminders.js';
 import { dailyBackup } from './backup.js';
 import { adminSettings, serveBrand } from './routes/admin-settings.js';
+import { reportBuilder } from './routes/report-builder.js';
 import { accrueAll } from './ipd-charges.js';
 import { relinkBillsOnEndedStays } from './bill-visit.js';
 import { linkEarlierChargeGroups } from './receipt-charges.js';
@@ -256,6 +257,7 @@ app.use('/api', portal);
 app.use('/api', reportShare);
 app.use('/api', counselling);
 app.use('/api', adminSettings);
+app.use('/api', reportBuilder);
 resumeTranscriptions();
 
 app.use('/api', (req, res) => res.status(404).json({ error: 'unknown_endpoint', path: req.originalUrl }));

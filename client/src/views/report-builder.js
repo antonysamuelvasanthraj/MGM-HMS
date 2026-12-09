@@ -1,0 +1,321 @@
+/**
+ * Report Builder (Administration). An administrator puts a new report together on this screen, without code: what it is
+ * about, its columns, the conditions it always applies, a grouping with totals, the filters its reader gets, its order and
+ * length. Every choice is offered by the server (GET /report-builder/meta) and checked by it again; nothing typed here is
+ * ever run. The preview is the report itself, drawn by the one report sheet. A built report then lives in the report centre
+ * like every other — same table, print, Excel and CSV, lines that open what they name.
+ *
+ * Looking needs admin.view; building, changing, switching off and removing need admin.write.
+ */
+import { page, eyebrow, card, live, mountPage, api, can, esc, bind, toast, busy, apiError, confirmDialog, emptyState, navigate, fmtDateTime, debounce } from './_kit.js';
+import { tableHtml, kpisHtml, periodText } from '../report-sheet.js';
+
+const PRESETS = [['today', 'Today'], ['7d', 'Last 7 days'], ['month', 'This month'], ['last_month', 'Last month'], ['year', 'This financial year']];
+const PREVIEW_LINES = 25;
+const NO_VALUE = ['empty', 'not_empty'];
+/** Why a report cannot be drawn or kept, in words. */
+const WHY = {
+  report_dataset_unknown: 'Choose what the report is about', report_field_unknown: 'A column of this report is no longer offered — take it out and choose again',
+  report_columns_required: 'Choose at least one column', report_group_invalid: 'That column cannot be used to group by', report_measure_invalid: 'Only amounts and numbers can be added up',
+  report_condition_invalid: 'A condition does not fit its column — choose it again', report_condition_value_required: 'A condition has no value yet — give it one or take the condition out',
+  report_filter_invalid: 'A filter chosen for the reader is not offered for this report', report_right_invalid: 'Choose who may open the report', report_sort_invalid: 'Choose the order again — its column is no longer in the report',
+  report_limit_invalid: 'The number of lines must be between 1 and 5000', report_title_invalid: 'Give the report a name of 3 to 80 letters', report_title_taken: 'Another built report already has this name',
+  report_too_many_choices: 'Too many choices — a report takes up to 30 columns, 2 groups, 10 totals and 10 conditions', report_not_found: 'This report is no longer there',
+  forbidden: 'Your login is not among those who may open this report, so its preview cannot be shown — choose another circle under “Who may open it”',
+};
+const why = (err) => { const p = err?.payload || {}; return `${WHY[p.error] || 'The report could not be drawn'}${p.field && WHY[p.error] ? ` (${p.field})` : ''}`; };
+
+export async function mount(ctx) {
+  const [meta, first] = await Promise.all([api.get('/report-builder/meta'), api.get('/report-builder/reports')]);
+  const edit = can('admin.write') && meta.can_edit;
+  const sets = new Map(meta.datasets.map((d) => [d.id, d]));
+  const root = mountPage(ctx, page({
+    wide: true, eyebrow: eyebrow('Administration', 'dashboard_customize'), title: 'Report Builder',
+    subtitle: 'Add a report of your own, without code. Choose what it is about, its columns, conditions and totals — it then appears in the report centre with print, Excel and CSV like every other report.',
+    actions: edit ? '<button class="btn-primary" data-new><span class="material-symbols-outlined text-[18px]">add</span>Build a report</button>' : '',
+    body: '<div data-body></div>',
+  }));
+  let list = first.reports, ed = null, opened = '', disposed = false, generation = 0;
+  const pv = { preset: 'month', result: null, why: '', busy: false };
+  const body = root.querySelector('[data-body]');
+
+  /* ------------------------------------------------------------- the reports already built */
+
+  const stateOf = (r) => (r.active ? '<span class="pill-success pill-dot">In the report centre</span>' : '<span class="pill-neutral pill-dot">Switched off</span>');
+  function listHtml() {
+    if (!list.length) {
+      return card({ body: emptyState('dashboard_customize', 'No report has been built yet',
+        'A built report is a list or a summary of visits, patients, in-patient stays, bills, charge lines, receipts, pharmacy sales or medicine stock — with the columns, conditions and totals you choose.',
+        edit ? '<button class="btn-primary mt-4" data-new>Build the first report</button>' : '') });
+    }
+    const act = (r) => `${r.may_open ? `<button class="btn-secondary btn-xs" data-act="open" data-id="${r.id}">Open</button>` : ''}${edit ? `<button class="btn-ghost btn-xs" data-act="edit" data-id="${r.id}">Edit</button>
+      <button class="btn-ghost btn-xs" data-act="copy" data-id="${r.id}" title="Build a new report starting from this one">Copy</button>
+      <button class="btn-ghost btn-xs" data-act="toggle" data-id="${r.id}">${r.active ? 'Switch off' : 'Switch on'}</button><button class="btn-ghost btn-xs text-danger" data-act="remove" data-id="${r.id}">Remove</button>` : ''}`;
+    return card({ title: 'Built reports', subtitle: `${list.filter((r) => r.active).length} in the report centre${list.some((r) => !r.active) ? ` · ${list.filter((r) => !r.active).length} switched off` : ''}`, pad: false,
+      body: `<div class="overflow-auto"><table class="tbl"><thead><tr><th style="min-width:300px">Report</th><th>About</th><th>In the menu under</th><th>Who may open it</th><th>Last changed</th><th>State</th><th></th></tr></thead><tbody>
+        ${list.map((r) => `<tr><td><div class="font-medium">${esc(r.title)}</div><div class="text-body-sm text-on-surface-variant">${esc(r.shape)}${r.only ? ` · only where ${esc(r.only)}` : ''}</div></td>
+          <td>${esc(r.dataset_label)}</td><td>${esc(r.group_name)}</td><td>${esc(r.right_label)}</td>
+          <td class="whitespace-nowrap">${esc(r.updated_by_name || r.created_by_name || '')}<div class="text-body-sm text-on-surface-variant">${esc(fmtDateTime(r.updated_at || r.created_at))}</div></td>
+          <td>${stateOf(r)}</td><td class="text-right whitespace-nowrap">${act(r)}</td></tr>`).join('')}</tbody></table></div>` });
+  }
+
+  /* ------------------------------------------------------------- the report being built */
+
+  const ds = () => sets.get(ed.dataset);
+  const field = (k) => ds().fields.find((f) => f.key === k);
+  const summary = () => ed.shape === 'summary';
+  /** A new report about a data set: its usual columns, nothing else chosen. */
+  const blank = (dataset) => { const d = sets.get(dataset) || meta.datasets[0]; return { id: 0, title: '', group_name: 'Custom reports', dataset: d.id, perm: d.rights[0][0], shape: 'list', columns: [...d.defaults], group: ['', ''], measures: [], where: [], filters: [], sort_field: '', sort_dir: 'asc', limit: '' }; };
+  /** A kept report as the form holds it; what its data set no longer offers is left out. */
+  function fromKept(r) {
+    const d = sets.get(r.dataset); if (!d) return null;
+    const has = (k) => d.fields.some((f) => f.key === k), s = r.spec || {};
+    return { id: r.id, title: r.title, group_name: r.group_name, dataset: d.id, perm: d.rights.some(([k]) => k === r.perm) ? r.perm : d.rights[0][0], shape: (s.group || []).length ? 'summary' : 'list',
+      columns: (s.columns || []).filter(has), group: [0, 1].map((i) => ((s.group || [])[i] && has(s.group[i]) ? s.group[i] : '')), measures: (s.measures || []).filter(has),
+      where: (s.where || []).filter((c) => has(c.field)).map((c) => ({ field: c.field, op: c.op, value: c.value !== undefined ? String(c.value) : (c.values || []).join(', '), values: [...(c.values || [])] })),
+      filters: (s.filters || []).filter((k) => d.filters.some(([f]) => f === k)), sort_field: s.sort?.field || '', sort_dir: s.sort?.dir === 'desc' ? 'desc' : 'asc', limit: s.limit ? String(s.limit) : '' };
+  }
+  const choices = (c) => { const f = field(c.field); return f && Array.isArray(f.values) && f.values.length && ['is', 'is_not'].includes(c.op) ? f.values : null; };
+  const complete = (c) => !!c.field && !!c.op && (NO_VALUE.includes(c.op) || (choices(c) ? c.values.length > 0 : String(c.value).trim() !== ''));
+  function sendCondition(c) {
+    const f = field(c.field);
+    if (NO_VALUE.includes(c.op)) return { field: c.field, op: c.op };
+    if (f.type !== 'text') return { field: c.field, op: c.op, value: String(c.value).trim() };
+    if (c.op === 'contains') return { field: c.field, op: c.op, value: String(c.value).trim() };
+    return { field: c.field, op: c.op, values: choices(c) ? c.values : String(c.value).split(',').map((v) => v.trim()).filter(Boolean) };
+  }
+  /** What may be sorted by: the columns of a list; the groups, the count and the totals of a summary. */
+  const sortable = () => (summary() ? [...ed.group.filter(Boolean).map((k) => [k, field(k).label]), ['n', `${ds().unit} (how many)`], ...ed.measures.map((k) => [k, field(k).label])] : ed.columns.map((k) => [k, field(k).label]));
+  /** The definition as the server takes it. For the preview a condition still without a value is left out; on saving it is sent, and refused. */
+  function definition(forPreview) {
+    const group = summary() ? [...new Set(ed.group.filter(Boolean))] : [];
+    const sort = sortable().some(([k]) => k === ed.sort_field) ? { field: ed.sort_field, dir: ed.sort_dir } : null;
+    return { title: ed.title.trim(), group_name: ed.group_name.trim(), dataset: ed.dataset, perm: ed.perm,
+      spec: { columns: ed.columns, group, measures: group.length ? ed.measures : [], where: ed.where.filter((c) => (forPreview ? complete(c) : c.field)).map(sendCondition), filters: ed.filters, sort,
+        limit: String(ed.limit).trim() === '' ? null : Number(ed.limit) } };
+  }
+
+  const opt = (v, l, on) => `<option value="${esc(v)}" ${String(on) === String(v) ? 'selected' : ''}>${esc(l)}</option>`;
+  const step = (n, title, hint, inner) => `<section class="card p-4 space-y-3"><div><h2 class="panel-title"><span class="text-on-surface-variant">${n}.</span> ${esc(title)}</h2>${hint ? `<p class="text-body-sm text-on-surface-variant mt-0.5">${hint}</p>` : ''}</div>${inner}</section>`;
+  const tick = (attr, label, on, more = '') => `<label class="inline-flex items-center gap-2 text-body-md mr-4 mb-1.5"><input type="checkbox" ${attr} ${on ? 'checked' : ''} ${more}>${esc(label)}</label>`;
+
+  function conditionHtml(c, i) {
+    const f = field(c.field), list = choices(c);
+    const value = !f || NO_VALUE.includes(c.op) ? ''
+      : list ? `<div class="md:col-span-3 max-h-36 overflow-auto rounded border border-outline-variant p-2" role="group" aria-label="Values">${list.map((v) => tick(`data-wv="${esc(v)}" data-i="${i}" data-fk="wv${i}-${esc(v)}"`, v, c.values.includes(v))).join('')}</div>`
+        : `<input class="field field-sm md:col-span-3" ${f.type === 'text' ? '' : 'type="number" step="any"'} data-w="value" data-i="${i}" data-fk="wval${i}" value="${esc(c.value)}" aria-label="Value"
+            placeholder="${f.type !== 'text' ? 'A number' : c.op === 'contains' ? 'Some letters of it' : 'The value — several with a comma between'}">`;
+    return `<div class="grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_110px_120px_32px] gap-2 items-start" data-cond="${i}">
+      <select class="field field-sm" data-w="field" data-i="${i}" data-fk="wf${i}" aria-label="Column of the condition"><option value="">Choose a column…</option>${ds().fields.map((x) => opt(x.key, x.label, c.field)).join('')}</select>
+      <select class="field field-sm md:col-span-2" data-w="op" data-i="${i}" data-fk="wo${i}" aria-label="Condition" ${f ? '' : 'disabled'}>${(f?.ops || []).map(([o, l]) => opt(o, l, c.op)).join('')}</select>
+      <button type="button" class="btn-ghost btn-xs" data-w-del="${i}" title="Take this condition out" aria-label="Take this condition out"><span class="material-symbols-outlined text-[16px]">close</span></button>
+      ${value}</div>`;
+  }
+
+  function formHtml() {
+    const d = ds(), sum = summary(), groupable = d.fields.filter((f) => f.group), addable = d.fields.filter((f) => f.sum), rest = d.fields.filter((f) => !ed.columns.includes(f.key));
+    const sorts = sortable();
+    return `${step(1, 'What is the report about?', '', `<select class="field" data-f="dataset" data-fk="dataset" aria-label="What the report is about">${meta.datasets.map((x) => opt(x.id, x.label, ed.dataset)).join('')}</select>
+        <p class="text-body-md">${esc(d.hint)}</p><p class="text-body-sm text-on-surface-variant">${d.period ? `Its reader chooses the period; it is read ${esc(d.period)}.` : 'It has no period — it shows what is there at the moment it is opened.'}</p>`)}
+      ${step(2, 'Name and place', '', `<div><label class="field-label" for="rb-title">Name of the report</label><input class="field" id="rb-title" data-f="title" data-fk="title" maxlength="80" value="${esc(ed.title)}" placeholder="e.g. Lab bills not paid in full"></div>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-3"><div><label class="field-label" for="rb-group">In the menu under</label><input class="field" id="rb-group" data-f="group_name" data-fk="group_name" maxlength="40" list="rb-groups" value="${esc(ed.group_name)}">
+          <datalist id="rb-groups">${[...new Set(['Custom reports', ...meta.groups])].map((g) => `<option value="${esc(g)}"></option>`).join('')}</datalist></div>
+          <div><label class="field-label" for="rb-perm">Who may open it</label><select class="field" id="rb-perm" data-f="perm" data-fk="perm">${d.rights.map(([k, l]) => opt(k, l, ed.perm)).join('')}</select></div></div>`)}
+      ${step(3, 'A list or a summary', '', `<div class="space-y-1.5" role="radiogroup" aria-label="Shape of the report">
+          <label class="flex items-start gap-2 text-body-md"><input type="radio" name="rb-shape" class="mt-1" data-f="shape" data-fk="shape-list" value="list" ${sum ? '' : 'checked'}><span><b>A list</b> — one line for every record (${esc(d.unit.toLowerCase())})</span></label>
+          <label class="flex items-start gap-2 text-body-md"><input type="radio" name="rb-shape" class="mt-1" data-f="shape" data-fk="shape-summary" value="summary" ${sum ? 'checked' : ''}><span><b>A summary</b> — one line for each group, with how many and the totals. A line opens the list behind it.</span></label></div>
+        ${sum ? `<div class="grid grid-cols-1 md:grid-cols-2 gap-3"><div><label class="field-label" for="rb-g0">One line for each</label><select class="field" id="rb-g0" data-f="group0" data-fk="group0"><option value="">Choose…</option>${groupable.map((f) => opt(f.key, f.label, ed.group[0])).join('')}</select></div>
+          <div><label class="field-label" for="rb-g1">and within it, each</label><select class="field" id="rb-g1" data-f="group1" data-fk="group1" ${ed.group[0] ? '' : 'disabled'}><option value="">— nothing more —</option>${groupable.filter((f) => f.key !== ed.group[0]).map((f) => opt(f.key, f.label, ed.group[1])).join('')}</select></div></div>
+          <div><span class="field-label">Add up</span>${addable.length ? addable.map((f) => tick(`data-measure="${f.key}" data-fk="m-${f.key}"`, f.label, ed.measures.includes(f.key))).join('') : '<p class="text-body-sm text-on-surface-variant">Nothing here can be added up — the summary counts the lines.</p>'}</div>` : ''}`)}
+      ${step(4, sum ? 'Columns of the list behind a line' : 'Columns', sum ? 'A line of the summary opens the records behind it, with these columns.' : 'In the order they are printed. Amounts and numbers get a total at the foot.', `
+        <ol class="space-y-1" data-cols>${ed.columns.map((k, i) => `<li class="flex items-center gap-1 rounded border border-outline-variant px-2 py-0.5"><span class="text-body-sm text-on-surface-variant w-5 text-right">${i + 1}</span><span class="flex-1 text-body-md">${esc(field(k).label)}</span>
+          <button type="button" class="btn-ghost btn-xs" data-col-up="${k}" data-fk="up-${k}" ${i ? '' : 'disabled'} title="Move up" aria-label="Move ${esc(field(k).label)} up"><span class="material-symbols-outlined text-[16px]">arrow_upward</span></button>
+          <button type="button" class="btn-ghost btn-xs" data-col-down="${k}" data-fk="down-${k}" ${i < ed.columns.length - 1 ? '' : 'disabled'} title="Move down" aria-label="Move ${esc(field(k).label)} down"><span class="material-symbols-outlined text-[16px]">arrow_downward</span></button>
+          <button type="button" class="btn-ghost btn-xs" data-col-del="${k}" title="Take out" aria-label="Take ${esc(field(k).label)} out"><span class="material-symbols-outlined text-[16px]">close</span></button></li>`).join('')
+          || '<li class="text-body-sm text-on-surface-variant">No column chosen yet.</li>'}</ol>
+        <div class="flex flex-wrap items-center gap-2"><select class="field field-sm flex-1 min-w-[150px]" data-col-add data-fk="col-add" aria-label="Add a column" ${rest.length ? '' : 'disabled'}><option value="">${rest.length ? 'Add a column…' : 'Every column is in'}</option>${rest.map((f) => opt(f.key, f.label, '')).join('')}</select>
+          <button type="button" class="btn-ghost btn-xs" data-cols-set="usual" title="Back to the columns this kind of report usually has">Usual columns</button><button type="button" class="btn-ghost btn-xs" data-cols-set="all" title="Put every column in">All columns</button></div>`)}
+      ${step(5, 'Only where…', 'Conditions the report always applies, whatever its reader chooses. Leave empty to take every record.', `
+        <div class="space-y-3">${ed.where.map(conditionHtml).join('')}</div>
+        <button type="button" class="btn-secondary btn-xs" data-w-add data-fk="w-add" ${ed.where.length >= meta.limits.conditions ? 'disabled' : ''}><span class="material-symbols-outlined text-[16px]">add</span>Add a condition</button>`)}
+      ${step(6, 'What its reader may choose', 'The boxes shown above the report in the report centre.', `<div>${d.period ? tick('disabled', 'Period (always)', true) : ''}${d.filters.map(([k, l]) => tick(`data-filter="${k}" data-fk="f-${k}"`, l, ed.filters.includes(k))).join('')
+        || (d.period ? '' : '<p class="text-body-sm text-on-surface-variant">This report has nothing to choose.</p>')}</div>`)}
+      ${step(7, 'Order and length', '', `<div class="grid grid-cols-1 md:grid-cols-3 gap-3"><div><label class="field-label" for="rb-sort">In the order of</label><select class="field" id="rb-sort" data-f="sort_field" data-fk="sort_field"><option value="">${sum ? 'The groups, A to Z' : 'As recorded'}</option>${sorts.map(([k, l]) => opt(k, l, ed.sort_field)).join('')}</select></div>
+        <div><label class="field-label" for="rb-dir">Direction</label><select class="field" id="rb-dir" data-f="sort_dir" data-fk="sort_dir" ${sorts.some(([k]) => k === ed.sort_field) ? '' : 'disabled'}>${opt('asc', 'Smallest first / A to Z', ed.sort_dir)}${opt('desc', 'Largest first / Z to A', ed.sort_dir)}</select></div>
+        <div><label class="field-label" for="rb-limit">Only the first</label><input class="field" id="rb-limit" type="number" min="1" max="${meta.limits.lines}" step="1" data-f="limit" data-fk="limit" value="${esc(ed.limit)}" placeholder="all lines"></div></div>`)}
+      <div class="flex flex-wrap items-center gap-2 sticky bottom-0 bg-surface py-3"><button type="button" class="btn-primary" data-save><span class="material-symbols-outlined text-[18px]">save</span>${ed.id ? 'Save the changes' : 'Save the report'}</button>
+        <button type="button" class="btn-secondary" data-cancel>Cancel</button></div>`;
+  }
+
+  function previewHtml() {
+    const tools = `<div class="flex flex-wrap items-center gap-2 px-4 h-12 border-b border-outline-variant"><h2 class="panel-title">Preview</h2><div class="flex-1"></div>${ds().period
+      ? `<label class="text-body-sm text-on-surface-variant" for="rb-pv">for</label><select class="field field-sm !w-auto" id="rb-pv" data-pv>${PRESETS.map(([v, l]) => opt(v, l, pv.preset)).join('')}</select>` : ''}</div>`;
+    if (pv.why) return `${tools}<p class="p-4 text-body-md"><span class="pill-warning pill-dot">Not ready</span> ${esc(pv.why)}</p>`;
+    const r = pv.result;
+    if (!r) return `${tools}<p class="p-4 text-body-md text-on-surface-variant">Preparing the preview…</p>`;
+    const rows = r.rows.slice(0, PREVIEW_LINES).map(({ _open, ...row }) => row);   // a preview opens nothing: the report is not kept yet
+    return `${tools}<div class="p-4 space-y-3${pv.busy ? ' opacity-60' : ''}">${kpisHtml(r, 'grid grid-cols-2 md:grid-cols-4 gap-3')}
+      <p class="text-body-sm text-on-surface-variant">${esc(r.subtitle || '')}</p>
+      <p class="text-body-sm text-on-surface-variant">${r.no_period ? '' : `${esc(periodText(r))} · `}${r.rows.length > rows.length ? `the first ${rows.length} of ${r.rows.length} lines; the total is of all ${r.rows.length}` : `${r.rows.length} ${r.rows.length === 1 ? 'line' : 'lines'}`}</p></div>
+      <div data-ol-off${pv.busy ? ' class="opacity-60"' : ''}>${tableHtml(r, rows, {}, { sortable: false, maxHeight: '50vh', empty: r.no_period ? 'Nothing matches' : 'Nothing matches in this period — try a longer one' })}</div>`;
+  }
+
+  /** The form is drawn again after a choice; the box that was in use keeps the cursor. */
+  function drawForm() {
+    const host = body.querySelector('[data-form]'); if (!host) return;
+    const at = document.activeElement?.dataset?.fk, top = host.scrollTop;
+    host.innerHTML = formHtml();
+    host.scrollTop = top;
+    if (at) host.querySelector(`[data-fk="${CSS.escape(at)}"]`)?.focus({ preventScroll: true });
+  }
+  function drawPreview() { const host = body.querySelector('[data-preview]'); if (host) host.innerHTML = previewHtml(); }
+
+  async function runPreview() {
+    if (!ed) return;
+    const version = ++generation, d = definition(true);
+    const wait = summary() && !d.spec.group.length ? 'Choose what the summary has one line for.' : !summary() && !d.spec.columns.length ? 'Choose at least one column.' : '';
+    if (wait) { Object.assign(pv, { why: wait, result: null, busy: false }); drawPreview(); return; }
+    pv.busy = true; if (pv.result) drawPreview();
+    try {
+      const out = await api.post('/report-builder/preview', { definition: d, query: { preset: pv.preset } });
+      if (disposed || version !== generation) return;
+      Object.assign(pv, { result: out, why: '', busy: false });
+    } catch (err) {
+      if (disposed || version !== generation) return;
+      Object.assign(pv, { result: null, why: why(err), busy: false });
+    }
+    drawPreview();
+  }
+  const later = debounce(runPreview, 350);
+  /** A choice was made: draw the form again (unless only words were typed) and bring the preview up to date. */
+  const changed = (redraw = true) => { if (redraw) drawForm(); later(); };
+
+  function draw() {
+    root.querySelector('[data-new]')?.classList.toggle('hidden', !!ed);
+    if (!ed) { body.innerHTML = listHtml(); return; }
+    body.innerHTML = `<div class="grid grid-cols-1 xl:grid-cols-[430px_minmax(0,1fr)] gap-4 items-start">
+      <div class="space-y-3 min-w-0" data-form></div>
+      <section class="card xl:sticky xl:top-[116px] min-w-0 overflow-hidden" data-preview aria-live="polite"></section></div>`;
+    drawForm(); drawPreview();
+  }
+  const address = (q = '') => history.replaceState({}, '', `/report-builder${q}`);
+  function open(next, q) {
+    ed = next; opened = JSON.stringify(definition(false));
+    Object.assign(pv, { result: null, why: '', busy: false });
+    address(q); draw(); runPreview();
+    if (!ed.id) body.querySelector('[data-f="title"]')?.focus({ preventScroll: true });
+  }
+  async function close(ask = true) {
+    if (ask && ed && JSON.stringify(definition(false)) !== opened
+      && !(await confirmDialog({ title: 'Leave without saving?', message: 'The report as you have set it here is not saved yet.', confirmLabel: 'Leave', tone: 'danger' }))) return;
+    later.cancel(); generation++; ed = null; address(); draw();
+  }
+  const reload = async () => { list = (await api.get('/report-builder/reports')).reports; };
+  const kept = (id) => list.find((r) => r.id === +id);
+
+  /* ------------------------------------------------------------- what is pressed, chosen and typed */
+
+  bind(root, 'click', '[data-new]', () => open(blank(meta.datasets[0].id), '?new=1'));
+  bind(root, 'click', '[data-act]', async (e, b) => {
+    const r = kept(b.dataset.id); if (!r) return;
+    const act = b.dataset.act;
+    if (act === 'open') { navigate(`/reports?report=${r.report_id}`); return; }
+    if (!edit) return;
+    if (act === 'edit' || act === 'copy') {
+      const f = fromKept(r);
+      if (!f) { toast('What this report is about is no longer offered — it cannot be changed, only removed', 'warning'); return; }
+      if (act === 'copy') Object.assign(f, { id: 0, title: `Copy of ${r.title}`.slice(0, 80) });
+      open(f, act === 'edit' ? `?edit=${r.id}` : '?new=1');
+      return;
+    }
+    try {
+      if (act === 'toggle') {
+        await api.post(`/report-builder/reports/${r.id}/active`, { active: !r.active });
+        toast(r.active ? `“${r.title}” is switched off — it is out of every menu, and can be switched on again` : `“${r.title}” is back in the report centre`, 'success');
+      }
+      if (act === 'remove') {
+        if (!(await confirmDialog({ title: `Remove “${r.title}”?`, message: 'Only this report goes — no record of the hospital is touched. To put it away for a while, switch it off instead.', confirmLabel: 'Remove', tone: 'danger' }))) return;
+        await api.del(`/report-builder/reports/${r.id}`);
+        toast(`“${r.title}” is removed`, 'success');
+      }
+      await reload(); draw();
+    } catch (err) { apiError(err, 'That could not be done'); }
+  });
+
+  // words and numbers typed: kept as they are typed, the form is not drawn again (the cursor stays where it is)
+  root.addEventListener('input', (e) => {
+    if (!ed) return;
+    const t = e.target;
+    if (t.matches('input[data-f="title"], input[data-f="group_name"]')) { ed[t.dataset.f] = t.value; return; }
+    if (t.matches('input[data-f="limit"]')) { ed.limit = t.value; changed(false); return; }
+    if (t.matches('input[data-w="value"]')) { const c = ed.where[+t.dataset.i]; if (c) { c.value = t.value; changed(false); } }
+  });
+  // a choice made in a list, a tick or a round button
+  root.addEventListener('change', (e) => {
+    const t = e.target;
+    if (t.matches('[data-pv]')) { pv.preset = t.value; runPreview(); return; }
+    if (!ed || t.matches('input[type=text], input[type=number], input:not([type])')) return;
+    const f = t.dataset.f, d = ds();
+    if (f === 'dataset') {
+      // another subject: its usual columns, and nothing that belonged to the one before
+      const keep = { id: ed.id, title: ed.title, group_name: ed.group_name };
+      ed = { ...blank(t.value), ...keep };
+      Object.assign(pv, { result: null, why: '' });
+      drawPreview(); changed(); return;
+    }
+    if (f === 'perm') { ed.perm = t.value; changed(false); return; }
+    if (f === 'shape') { ed.shape = t.value; if (t.value === 'summary' && !ed.group[0]) ed.group = [d.fields.find((x) => x.group)?.key || '', '']; ed.sort_field = ''; changed(); return; }
+    if (f === 'group0') { ed.group[0] = t.value; if (!t.value || ed.group[1] === t.value) ed.group[1] = ''; changed(); return; }
+    if (f === 'group1') { ed.group[1] = t.value; changed(); return; }
+    if (f === 'sort_field' || f === 'sort_dir') { ed[f] = t.value; changed(); return; }
+    if (t.dataset.measure) { ed.measures = d.fields.filter((x) => x.sum && (x.key === t.dataset.measure ? t.checked : ed.measures.includes(x.key))).map((x) => x.key); changed(); return; }
+    if (t.dataset.filter) { ed.filters = d.filters.map(([k]) => k).filter((k) => (k === t.dataset.filter ? t.checked : ed.filters.includes(k))); changed(false); return; }
+    if (t.matches('[data-col-add]') && t.value) { ed.columns.push(t.value); changed(); return; }
+    const c = ed.where[+t.dataset.i];
+    if (c && t.dataset.w === 'field') { const x = field(t.value); Object.assign(c, { field: t.value, op: x ? x.ops[0][0] : '', value: '', values: [] }); changed(); return; }
+    if (c && t.dataset.w === 'op') { c.op = t.value; changed(); return; }
+    if (c && t.dataset.wv !== undefined) { c.values = t.checked ? [...new Set([...c.values, t.dataset.wv])] : c.values.filter((v) => v !== t.dataset.wv); changed(false); }
+  });
+  bind(root, 'click', '[data-col-up], [data-col-down], [data-col-del], [data-cols-set], [data-w-add], [data-w-del]', (e, b) => {
+    if (!ed) return;
+    const d = b.dataset, move = (k, by) => { const i = ed.columns.indexOf(k), j = i + by; if (i < 0 || j < 0 || j >= ed.columns.length) return; [ed.columns[i], ed.columns[j]] = [ed.columns[j], ed.columns[i]]; };
+    if (d.colUp) move(d.colUp, -1);
+    if (d.colDown) move(d.colDown, 1);
+    if (d.colDel) ed.columns = ed.columns.filter((k) => k !== d.colDel);
+    if (d.colsSet) ed.columns = d.colsSet === 'all' ? ds().fields.map((f) => f.key).slice(0, meta.limits.columns) : [...ds().defaults];
+    if (d.wAdd !== undefined) ed.where.push({ field: '', op: '', value: '', values: [] });
+    if (d.wDel !== undefined) ed.where.splice(+d.wDel, 1);
+    changed();
+  });
+  bind(root, 'click', '[data-cancel]', () => close());
+  bind(root, 'click', '[data-save]', async (e, b) => {
+    if (!ed || !edit) return;
+    const d = definition(false);
+    if (d.title.length < 3) { toast('Give the report a name first', 'warning'); body.querySelector('[data-f="title"]')?.focus(); return; }
+    if (summary() && !d.spec.group.length) { toast('Choose what the summary has one line for', 'warning'); return; }
+    busy(b, true);
+    try {
+      const saved = ed.id ? await api.put(`/report-builder/reports/${ed.id}`, d) : await api.post('/report-builder/reports', d);
+      await reload();
+      const mine = kept(saved.id);
+      toast(`“${saved.title}” is saved — it is in the report centre under ${saved.group_name}`, 'success', mine?.may_open ? { timeout: 9000, action: { label: 'Open it', run: () => navigate(`/reports?report=${saved.report_id}`) } } : {});
+      close(false);
+    } catch (err) { busy(b, false); toast(why(err), 'warning', { title: 'The report is not saved' }); }
+  });
+
+  // an address may ask for a report to change, or for a new one (the report centre links here)
+  const want = ctx.query.edit ? fromKept(kept(ctx.query.edit) || {}) : null;
+  if (edit && want) open(want, `?edit=${want.id}`);
+  else if (edit && ctx.query.new) open(blank(ctx.query.dataset), '?new=1');
+  else { address(); draw(); }
+  // another administrator builds, changes or removes a report: the list follows at once. A report being built is never drawn again under the hand.
+  const stop = live({ topics: ['admin'], events: ['report_builder.changed'], load: async (context) => {
+    if (context?.first) return;                                  // the screen was just drawn from what was read
+    const next = (await api.get('/report-builder/reports')).reports;
+    if (disposed) return;
+    const differs = JSON.stringify(next) !== JSON.stringify(list);
+    list = next;
+    if (differs && !ed) draw();
+  } });
+  return () => { disposed = true; generation++; later.cancel(); stop(); };
+}

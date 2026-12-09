@@ -13,6 +13,7 @@ export const SETTING_GROUPS = [
   ['lab', 'Laboratory & reports'],
   ['pharmacy', 'Pharmacy & stock'],
   ['messages', 'Messages & integrations'],
+  ['reports', 'Reports'],
   ['security', 'Security & sign-in'],
   ['system', 'System, backups & numbering'],
 ];

@@ -566,7 +566,7 @@ function saleMode(l) {
   if (+l.balance > 0.005) parts.push('Due');
   return [...new Set(parts)].join(', ');
 }
-function pharmacySaleLines(q) {
+export function pharmacySaleLines(q) {
   const w = [], a = [q.from, q.to];
   if (q.store) { w.push('mb.location=?'); a.push(q.store); }
   if (q.patient) { w.push('(p.name LIKE ? OR p.uhid LIKE ?)'); a.push(`%${q.patient}%`, `%${q.patient}%`); }

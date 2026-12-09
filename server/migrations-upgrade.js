@@ -327,6 +327,12 @@ export function migrateUpgrade(db) {
     superseded_by INTEGER REFERENCES users(id), superseded_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
     UNIQUE(order_id, version_no))`);
 
+  /* ---------------------------------------------- reports an administrator builds on the Report Builder screen (report-builder.js) */
+  db.exec(`CREATE TABLE IF NOT EXISTS custom_reports (
+    id INTEGER PRIMARY KEY, title TEXT NOT NULL, group_name TEXT NOT NULL DEFAULT 'Custom reports', dataset TEXT NOT NULL, spec TEXT NOT NULL, perm TEXT NOT NULL,
+    active INTEGER NOT NULL DEFAULT 1, created_by INTEGER REFERENCES users(id), created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+    updated_by INTEGER REFERENCES users(id), updated_at TEXT)`);
+
   /* ---------------------------------------------- demo tariffs: zero-priced lab tests and procedures get a demo amount (doctor fees stay unset) */
   if (!flag(db, 'demo_tariffs_2026_11')) {
     db.prepare("UPDATE services SET price=150, updated_at=datetime('now','localtime') WHERE active=1 AND category='lab' AND (price IS NULL OR price=0)").run();

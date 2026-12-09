@@ -70,7 +70,8 @@ for (const f of serverFiles.filter((x) => x.includes(`${path.sep}routes${path.se
   const s = read(f);
   const all = [...s.matchAll(/\b[a-zA-Z]+\.(post|patch|put|delete)\(\s*'([^']+)'/g)];
   all.forEach((m, i) => {
-    if (/auth\/(login|logout)|\/read$|\/use$|staff-work\/chat|sync\/flush/.test(m[2])) return;   // reads, counters and chat are not audited
+    // reads (also the two asked by POST: what a code on a line opens, a built report before it is kept), counters and chat are not audited
+    if (/auth\/(login|logout)|\/read$|\/use$|staff-work\/chat|sync\/flush|^\/open\/resolve$|^\/report-builder\/preview$/.test(m[2])) return;
     const body = s.slice(m.index, i + 1 < all.length ? all[i + 1].index : s.length);
     if (!AUDITED.test(body)) unaudited.push(`${m[1].toUpperCase()} ${m[2]}  (${rel(f)})`);
   });

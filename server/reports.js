@@ -17,6 +17,7 @@ import { range as mrange } from './metrics.js';
 import { EXTRA_REPORTS } from './report-defs.js';
 import { LIST_REPORTS, narrowedText } from './report-lists.js';
 import { attachOpens } from './report-open.js';
+import { customReports, customReport } from './report-builder.js';
 
 const r2 = (v) => Math.round((+v + Number.EPSILON) * 100) / 100;
 const MODE_LABEL = {
@@ -457,8 +458,12 @@ for (const [right, ids] of Object.entries(DASH_LISTS)) for (const id of ids) { c
 /** A report names one right, or several when any of them opens it (a list behind a dashboard figure is open to that dashboard). */
 const allowed = (user, r) => (Array.isArray(r.perm) ? r.perm.some((p) => can(user, p)) : can(user, r.perm));
 
+/** A report by its id: one written in code, or one an administrator built on the Report Builder screen (report-builder.js). */
+const findReport = (id) => REPORTS.find((x) => x.id === id) || customReport(id);
+
 export function catalog(user) {
-  return REPORTS.filter((r) => !r.hidden && allowed(user, r)).map(({ id, group, title, filters, options }) => ({ id, group, title, filters, ...(options ? { options } : {}) }));
+  return [...REPORTS, ...customReports()].filter((r) => !r.hidden && allowed(user, r))
+    .map(({ id, group, title, filters, options, custom }) => ({ id, group, title, filters, ...(options ? { options } : {}), ...(custom ? { custom: true } : {}) }));
 }
 
 /** What a line of a report asked its list for: the `x_…` keys of a link, kept apart from the filters a person chooses. */
@@ -498,8 +503,14 @@ function filtersText(r, q) {
 }
 
 export function runReport(user, id, query) {
-  const r = REPORTS.find((x) => x.id === id);
+  const r = findReport(id);
   if (!r) return { error: 'report_not_found', status: 404 };
+  return runDefinition(user, r, query);
+}
+
+/** Run one report for a login: a report of the catalogue, or a draft of the Report Builder that is not kept yet. */
+export function runDefinition(user, r, query) {
+  const id = r.id;
   if (!allowed(user, r)) return { error: 'forbidden', status: 403 };
   const range = presetRange(query.preset, query.from, query.to);
   const q = {
@@ -527,7 +538,7 @@ export function runReport(user, id, query) {
   q.x = narrowing(query);
   const out = r.run(q, user);
   // every line says what it opens: the record it names, or the list that adds up to it
-  attachOpens(r, q, out, user, (id) => { const t = REPORTS.find((y) => y.id === id); return !!t && allowed(user, t); });
+  attachOpens(r, q, out, user, (id) => { const t = findReport(id); return !!t && allowed(user, t); });
   if (q.from <= '2000-01-01' && out.no_period === undefined) out.no_period = true;   // a list of everything up to a day has no "from"
   // a report may give a total of its own (a bill listed on two receipts is counted once); the rest are added up here
   const add = (t) => { const totals = { ...(t.totals || {}) }; for (const k of t.total || []) if (totals[k] === undefined) totals[k] = r2(t.rows.reduce((s, row) => s + (+row[k] || 0), 0)); return totals; };

@@ -202,7 +202,8 @@ function save(filename, content, type) {
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 }
-const fileName = (r, ext) => `${r.id}_${r.from}_${r.to}.${ext}`;
+/** A report may name its own files (`file`: a built report is named after its title); one without a period carries the day it was read. */
+const fileName = (r, ext) => `${r.file || r.id}_${r.no_period ? r.to : `${r.from}_${r.to}`}.${ext}`;
 
 export function exportCSV(full, view) {
   const r = forPaper(full, view);
