@@ -110,8 +110,9 @@ export async function mount(ctx) {
     const groups = [...new Set(system.map((r) => r.group))].sort();
     const changed = system.filter((r) => r.tailored).length;
     return `<div class="mt-4">${card({ title: 'Reports of the system', pad: false,
-      subtitle: `${system.length} reports come with the application${changed ? ` · ${changed} changed here` : ''}. ${tailors ? 'Rename one, move it to another menu, choose who opens it, which columns it shows and under what heading, and which filters its reader gets — or switch it off. Its figures never change. Restore puts it back as written.' : 'They can be changed by a login that builds reports.'}`,
-      body: `<div class="flex flex-wrap items-end gap-3 p-3 border-b border-outline-variant">
+      subtitle: `${system.length} reports come with the application${changed ? ` · ${changed} changed here` : ''}`,
+      body: `<p class="text-body-md text-on-surface-variant px-3 pt-3">${tailors ? 'Rename one, move it to another menu, choose who opens it, which columns it shows and under what heading, and which filters its reader gets — or switch it off. Its figures never change. <b>Restore</b> puts it back as written.' : 'They can be changed by a login that builds reports.'}</p>
+        <div class="flex flex-wrap items-end gap-3 p-3 border-b border-outline-variant">
           <div class="min-w-[220px] flex-1"><label class="field-label" for="rb-sys-q">Find</label><input class="field field-sm" id="rb-sys-q" data-sys-q value="${esc(sys.q)}" placeholder="Name of a report"></div>
           <div><label class="field-label" for="rb-sys-g">In the menu under</label><select class="field field-sm" id="rb-sys-g" data-sys-g><option value="">Every group</option>${groups.map((g) => `<option ${g === sys.group ? 'selected' : ''}>${esc(g)}</option>`).join('')}</select></div>
           <label class="inline-flex items-center gap-2 text-body-md pb-1.5"><input type="checkbox" data-sys-changed ${sys.changed ? 'checked' : ''}>Only those changed</label></div>
