@@ -89,7 +89,7 @@ patients.get('/:id/stay-account', requirePerm('patient.view'), h((req) => {
   if (!wanted) return { admission: null };
   // an admission of another patient is not found here, whoever asks
   if (!get('SELECT id FROM admissions WHERE id=? AND patient_id=?', wanted, id)) fail(404, 'admission_not_found');
-  return stayAccount(wanted, { scope });
+  return { ...stayAccount(wanted, { scope }), patient: get('SELECT id, name, uhid FROM patients WHERE id=?', id) };
 }));
 
 patients.get('/:id', requirePerm('patient.view'), h((req) => {

@@ -8,13 +8,18 @@ import {
   page, eyebrow, card, live, mountPage, api, qs, esc, apiError,
 } from './_kit.js';
 import { chart } from '../charts.js';
-import { tableHtml, blocksHtml, kpisHtml, periodText, exportCSV, exportExcel, printReport, rowsInView, openHeads, countText, foldButtons, foldClick } from '../report-sheet.js';
+import { tableHtml, blocksHtml, kpisHtml, periodText, exportCSV, exportExcel, printReport, rowsInView, openHeads, countText, foldButtons, foldClick, opensHint } from '../report-sheet.js';
 
 const PAGE = 50;
 const PRESETS = [['today', 'Today'], ['yesterday', 'Yesterday'], ['7d', 'Last 7 days'], ['30d', 'Last 30 days'], ['week', 'This week'], ['month', 'This month'], ['last_month', 'Last month'], ['year', 'This FY'], ['custom', 'Custom']];
 const SEGS = [['', 'All departments'], ['OP', 'Outpatient'], ['IP', 'Inpatient'], ['ER', 'Emergency'], ['LAB', 'Laboratory'], ['IMAGING', 'Imaging'], ['PHARMACY', 'Pharmacy'], ['PROCEDURE', 'Procedures'], ['OT', 'OT'], ['ICU', 'ICU'], ['ROOM', 'Room charges'], ['NURSING', 'Nursing'], ['PACKAGE', 'Packages'], ['OTHER', 'Other']];
 const CATS = [['', 'All categories'], ['self', 'Normal / cash'], ['insurance', 'Insurance'], ['aarogyasri', 'Aarogyasri'], ['credit', 'Credit'], ['trust', 'Trust'], ['corporate', 'Corporate'], ['free', 'Free'], ['due', 'Due']];
 const MODES = [['', 'All modes'], ['cash', 'Cash'], ['upi', 'UPI'], ['debit_card', 'Debit card'], ['credit_card', 'Credit card'], ['bank_transfer', 'Bank transfer'], ['cheque', 'Cheque']];
+/** The boxes of the filter bar and what each one sends. A report is sent only the filters it shows. */
+const FILTER_KEYS = { range: ['preset', 'from', 'to'], asof: ['to'], segment: ['segment'], category: ['category'], mode: ['mode'], doctor: ['doctor_id'], cashier: ['user_id'], biller: ['user_id'], referral: ['referral_id'],
+  patient: ['patient'], medicine: ['medicine'], manufacturer: ['manufacturer'], encounter_type: ['encounter_type'], report_type: ['report_type'], store: ['store'], company: ['company'], svc_category: ['svc_category'],
+  dueexcess: ['dueexcess'], account: ['account_id'] };
+const shownKeys = (r) => new Set((r?.filters || []).flatMap((k) => FILTER_KEYS[k] || []));
 
 export async function mount(ctx) {
   const cat = await api.get('/reports/catalog');
@@ -26,7 +31,20 @@ export async function mount(ctx) {
   const f = { id: cat.reports.some((r) => r.id === ctx.query.report) ? ctx.query.report : (inGroup || cat.reports[0]).id, preset: 'month', from: '', to: '', segment: '', category: '', mode: '', doctor_id: '', user_id: '', referral_id: '', svc_category: '', report_type: 'summary', dueexcess: '', account_id: '', encounter_type: '', visit_kind: '', store: '', company: '' };
   // a link may open a report with its period and filters already set (a dashboard figure, a button on another screen)
   for (const k of Object.keys(f)) if (k !== 'id' && ctx.query[k] !== undefined && ctx.query[k] !== '') f[k] = String(ctx.query[k]);
+  for (const k of ['patient', 'medicine', 'manufacturer']) if (ctx.query[k]) f[k] = String(ctx.query[k]);
   if (f.preset === 'custom' && !f.from) f.from = f.to;
+  // what the link asked for beyond the filters this report shows (a line of another report, a figure on a dashboard): kept until another report is picked
+  const openedKeys = shownKeys(cat.reports.find((r) => r.id === f.id));
+  let extra = ctx.query.report === f.id ? Object.fromEntries(Object.entries(ctx.query).filter(([k, v]) => !['report', 'group'].includes(k) && !openedKeys.has(k) && v !== '' && String(v).length <= 160)) : {};
+  /** What is sent for the report now chosen. */
+  const sent = () => {
+    const r = cat.reports.find((x) => x.id === f.id), keys = shownKeys(r);
+    const preset = r.filters.includes('asof') ? 'custom' : f.preset;
+    const q = { ...extra };
+    for (const k of keys) if (!['preset', 'from', 'to'].includes(k)) q[k] = f[k];
+    if (keys.has('preset') || keys.has('to')) Object.assign(q, { preset, from: preset === 'custom' ? (f.from || f.to) : undefined, to: preset === 'custom' ? f.to : undefined });
+    return q;
+  };
   const groups = [...new Set(cat.reports.map((r) => r.group))];
   const root = mountPage(ctx, page({
     wide: true,
@@ -76,6 +94,7 @@ export async function mount(ctx) {
       ${has('svc_category') ? sel('svc_category', 'Category master', [['', 'All categories'], ...(cat.service_categories || []).map((c) => [c, c])]) : ''}
       ${has('dueexcess') ? sel('dueexcess', 'Due / Excess', [['', 'Due and excess'], ['due', 'Due'], ['excess', 'Excess']]) : ''}
       ${has('account') ? sel('account_id', 'Account', [['', 'Choose account'], ...cat.accounts.map((a) => [a.id, `${a.code} · ${a.name}`])]) : ''}
+      ${Object.keys(extra).length ? '<div class="flex items-center gap-2 self-end"><span class="pill-info">Opened from a line — shows only what was behind it</span><button class="btn-ghost btn-sm" data-all-lines>Show the whole report</button></div>' : ''}
       <div class="flex-1"></div>
       <button class="btn-secondary btn-sm" data-xls><span class="material-symbols-outlined text-[16px]">table_view</span>Excel</button>
       <button class="btn-secondary btn-sm" data-csv>CSV</button>
@@ -93,11 +112,7 @@ export async function mount(ctx) {
     const out = root.querySelector('[data-out]');
     if (!context.live) out.innerHTML = '<div class="card p-10 text-center text-on-surface-variant">Running report…</div>';
     try {
-      const r = cat.reports.find((x) => x.id === f.id);
-      const preset = r.filters.includes('asof') ? 'custom' : f.preset;
-      const nextResult = await api.get(`/reports/run/${f.id}${qs({ preset, from: preset === 'custom' ? (f.from || f.to) : undefined, to: preset === 'custom' ? f.to : undefined,
-        segment: f.segment, category: f.category, mode: f.mode, doctor_id: f.doctor_id, user_id: f.user_id, referral_id: f.referral_id, svc_category: f.svc_category, report_type: f.report_type, dueexcess: f.dueexcess, account_id: f.account_id,
-        patient:f.patient, medicine:f.medicine, manufacturer:f.manufacturer, encounter_type:f.encounter_type, visit_kind: f.visit_kind, store: f.store, company: f.company })}`);
+      const nextResult = await api.get(`/reports/run/${f.id}${qs(sent())}`);
       if (disposed || version !== generation) return;
       result = nextResult;
     } catch (err) { if (disposed || version !== generation) return; apiError(err, 'Report failed'); if (!context.live) out.innerHTML = ''; return; }
@@ -109,7 +124,8 @@ export async function mount(ctx) {
     const top = result.chart?.top, key = result.chart?.series?.[0]?.key;
     const data = top ? [...result.rows].sort((a, b) => (+b[key] || 0) - (+a[key] || 0)).slice(0, top) : result.rows;
     disposeChart = result.chart && result.rows.length ? chart(out.querySelector('[data-chart]'), { ...result.chart, data, height: 230 }) : () => {};
-    history.replaceState({}, '', `/reports?report=${f.id}`);
+    // the address keeps the report as it is read, so coming back from a patient or a bill opened from a line returns to it
+    history.replaceState({}, '', `/reports${qs({ report: f.id, ...sent() })}`);
   }
 
   /** Search, sort, folding and paging work on the rows already fetched; totals stay those of the whole report. */
@@ -147,10 +163,11 @@ export async function mount(ctx) {
     const pg = e.target.closest('[data-pg]');
     if (pg) { view.page += +pg.dataset.pg; drawTable(); return; }
     const b = e.target.closest('[data-report]');
-    if (b) { f.id = b.dataset.report; run(); return; }
+    if (b) { if (b.dataset.report !== f.id) extra = {}; f.id = b.dataset.report; run(); return; }
+    if (e.target.closest('[data-all-lines]')) { extra = {}; run(); return; }
     const format=e.target.closest('[data-csv]')?'csv':e.target.closest('[data-xls]')?'excel':e.target.closest('[data-pdf]')?'pdf':null;
     if(format && result){
-      try{await api.post(`/reports/export/${result.id}`,{format,query:{...f,preset:'custom',from:result.from,to:result.to}});
+      try{await api.post(`/reports/export/${result.id}`,{format,query:{...sent(),preset:'custom',from:result.from,to:result.to}});
         if(format==='csv')exportCSV(result,view);
         if(format==='excel')exportExcel(result,view);
         if(format==='pdf')printReport(result,view);
@@ -179,7 +196,7 @@ function render(r) {
   const tools = `<div class="flex flex-wrap items-center gap-2 px-4 py-2 border-b border-outline-variant print:hidden">
       <input type="search" class="field field-sm !h-8 max-w-xs" placeholder="Search in this report…" data-search aria-label="Search rows">
       <span class="text-body-sm text-on-surface-variant" data-count></span>${foldButtons(r)}
-      ${r.collapsible ? `<span class="text-body-sm text-on-surface-variant">Press a line in bold to open it. Print, Excel and CSV carry what is open.</span>` : ''}<div class="flex-1"></div><div class="flex items-center gap-2" data-pager></div></div>`;
+      ${r.collapsible ? `<span class="text-body-sm text-on-surface-variant">Press a line in bold to open it. Print, Excel and CSV carry what is open.</span>` : opensHint(r)}<div class="flex-1"></div><div class="flex items-center gap-2" data-pager></div></div>`;
   return `<div class="space-y-4">${kpis}
     ${r.chart && r.rows.length ? card({ title: r.title, subtitle: period, body: '<div data-chart class="min-h-[230px]"></div>' }) : ''}
     ${card({ title: r.chart || kpis ? `${r.title} — detail` : r.title, subtitle: [period, r.filters_text && esc(r.filters_text)].filter(Boolean).join(' · '), pad: false,

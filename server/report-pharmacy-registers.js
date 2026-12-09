@@ -190,7 +190,7 @@ export const PHARMACY_REGISTERS = [
     run: (q) => {
       const clauses = ['date(pu.received_at) BETWEEN ? AND ?'], args = [q.from, q.to];
       medFilter(q, clauses, args);
-      const rows = all(`SELECT pu.grn_no, pu.invoice_no, date(pu.received_at) d, s.name supplier, coalesce(pi.brand, m.name) item, pi.package_type, pi.purchase_unit,
+      const rows = all(`SELECT pu.grn_no, pu.invoice_no, date(pu.received_at) d, s.name supplier, pi.medicine_id _medicine_id, coalesce(pi.brand, m.name) item, pi.package_type, pi.purchase_unit,
           coalesce(nullif(pi.units_per_pack,0), nullif(m.units_per_pack,0), 1) upp, coalesce(pi.hsn, m.hsn) hsn, coalesce(pi.manufacturer, m.manufacturer) manufacturer,
           pi.batch_no, pi.expiry, pi.qty, coalesce(pi.free_qty,0) free_qty, pi.rate, coalesce(pi.discount_pct,0) discount_pct, pi.mrp, pi.gst_pct,
           pi.taxable_value, pi.amount, pi.net_value, pi.cgst_amount, pi.sgst_amount, pi.igst_amount, b.purchase_rate

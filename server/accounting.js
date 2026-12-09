@@ -764,14 +764,15 @@ export function accountLedger(accountRef, from, to, { partyType, partyId } = {})
  * Direct-method cash flow: every movement in cash, bank and clearing accounts,
  * classified by what the other side of the voucher was.
  */
-export function cashFlow(from, to) {
+export function cashFlow(from, to, trace = null) {   // trace: { label: [voucher ids] }, for the list behind a line of the statement
   const cashIds = all("SELECT id FROM accounts WHERE subtype IN ('cash','bank','clearing')").map((r) => r.id);
   const idList = cashIds.join(',') || '0';
   const vouchers = all(
     `SELECT DISTINCT v.id FROM journal_vouchers v JOIN journal_lines l ON l.voucher_id=v.id
       WHERE l.account_id IN (${idList}) AND v.voucher_date BETWEEN ? AND ?`, from, to);
   const buckets = {};
-  const put = (group, label, amt) => {
+  const put = (group, label, amt, voucherId) => {
+    if (trace) (trace[label] ??= []).push(voucherId);
     buckets[group] ??= {};
     buckets[group][label] = round2((buckets[group][label] || 0) + amt);
   };
@@ -792,7 +793,7 @@ export function cashFlow(from, to) {
     else if (o.type === 'equity') { group = 'Financing'; label = cashNet > 0 ? 'Capital introduced' : 'Drawings'; }
     else if (o.subtype === 'advance') label = 'Advances';
     else if (o.type === 'income') label = 'Other income received';
-    put(group, label, cashNet);
+    put(group, label, cashNet, id);
   }
   const opening = round2(one(
     `SELECT coalesce(sum(l.debit-l.credit),0) FROM journal_lines l JOIN journal_vouchers v ON v.id=l.voucher_id

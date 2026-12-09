@@ -329,6 +329,17 @@ export function labelFields(root) {
 
 /* ---------------------------------------------------------------- modals */
 
+/* the close of every window now open, the one on top last; a window that is not stacked takes the place of the others */
+const openWindows = [];
+let closeDrawer = null;
+/** Close every window and the side panel: used before going to another screen from inside one (client/src/open-line.js). */
+export function closeLayers() {
+  while (openWindows.length) { const n = openWindows.length; try { openWindows[n - 1](); } catch (e) { console.error('[close]', e); } if (openWindows.length === n) openWindows.pop(); }
+  const root = $('#modal-root');
+  if (root && !root.classList.contains('hidden')) { root.replaceChildren(); root.classList.add('hidden'); root.dataset.modalToken = ''; }
+  try { closeDrawer?.(); } catch (e) { console.error('[close]', e); }
+}
+
 export function modal({ title, subtitle, body, footer, size = 'md', onMount, onClose, dismissable = true, stack = false, inlineHost = null }) {
   if (inlineHost) {
     inlineHost.innerHTML = `<section class="card" data-inline-workflow><header class="p-4 border-b border-outline-variant"><h2 class="panel-title">${esc(title || '')}</h2>${subtitle ? `<p class="text-body-sm mt-1">${subtitle}</p>` : ''}</header><div class="p-4" data-modal-body>${body || ''}</div><footer class="p-4 flex flex-wrap justify-end gap-2 border-t border-outline-variant">${footer || ''}</footer></section>`;
@@ -339,6 +350,7 @@ export function modal({ title, subtitle, body, footer, size = 'md', onMount, onC
     return close;
   }
   const root = $('#modal-root');
+  if (!stack) openWindows.length = 0;
   const previous = stack ? [...root.childNodes] : [];
   // a window opened on top of another window, or while the cursor was in a box on the page, gives the cursor back when it closes
   const returnTo = previous.length || document.activeElement?.matches?.('input,select,textarea') ? document.activeElement : null;
@@ -363,9 +375,10 @@ export function modal({ title, subtitle, body, footer, size = 'md', onMount, onC
       </div>
     </div>`;
   root.classList.remove('hidden');
-  const close = () => { if(root.dataset.modalToken !== token)return; root.replaceChildren(...previous); root.classList.toggle('hidden', !previous.length); root.dataset.modalToken = previousToken || ''; document.removeEventListener('keydown', onKey); if (returnTo && returnTo !== document.body && returnTo.isConnected) returnTo.focus?.({ preventScroll: true }); onClose?.(); };
+  const close = () => { if(root.dataset.modalToken !== token)return; { const i = openWindows.indexOf(close); if (i >= 0) openWindows.splice(i, 1); } root.replaceChildren(...previous); root.classList.toggle('hidden', !previous.length); root.dataset.modalToken = previousToken || ''; document.removeEventListener('keydown', onKey); if (returnTo && returnTo !== document.body && returnTo.isConnected) returnTo.focus?.({ preventScroll: true }); onClose?.(); };
   const onKey = (e) => { if (e.key === 'Escape' && dismissable && root.dataset.modalToken === token) close(); };
   document.addEventListener('keydown', onKey);
+  openWindows.push(close);
   if (dismissable) $$('[data-close]', root).forEach((b) => (b.onclick = close));
   const first = root.querySelector('input:not([type=hidden]),select,textarea');
   if (first) setTimeout(() => first.focus(), 30);
@@ -419,7 +432,8 @@ export function drawer({ title, subtitle, body, footer, width = 'max-w-xl', onMo
       ${footer ? `<div class="shrink-0 flex flex-wrap items-center justify-end gap-2 px-5 py-3.5 border-t border-outline-variant bg-surface-container-low">${footer}</div>` : ''}
     </aside>`;
   root.classList.remove('hidden');
-  const close = () => { root.classList.add('hidden'); root.innerHTML = ''; document.removeEventListener('keydown', onKey); };
+  const close = () => { root.classList.add('hidden'); root.innerHTML = ''; document.removeEventListener('keydown', onKey); if (closeDrawer === close) closeDrawer = null; };
+  closeDrawer = close;
   // Escape closes what is on top: while a window is open over this panel, the key belongs to that window
   const onKey = (e) => { if (e.key === 'Escape' && $('#modal-root').classList.contains('hidden')) close(); };
   document.addEventListener('keydown', onKey);
@@ -453,7 +467,9 @@ export function renderRows(tbody, rows, rowHTML, { key = 'id', empty = 'Nothing 
     const sig = hash(inner);
     signatures.push([k,sig]);
     const changed = prev.has(k) && prev.get(k) !== sig;
-    return `<tr data-k="${esc(k)}" data-sig="${sig}" data-id="${esc(k)}" class="${changed ? 'row-flash' : ''}">${inner}</tr>`;
+    // the patient this line is about, for the lines that show a name and no patient id (read by open-line.js)
+    const pt = +r.patient_id > 0 ? ` data-pt="${+r.patient_id}"` : '';
+    return `<tr data-k="${esc(k)}" data-sig="${sig}" data-id="${esc(k)}"${pt} class="${changed ? 'row-flash' : ''}">${inner}</tr>`;
   }).join('');
   const signature=JSON.stringify(signatures);
   if(node.dataset.rowsSignature===signature)return;

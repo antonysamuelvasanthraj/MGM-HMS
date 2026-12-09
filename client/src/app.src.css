@@ -638,3 +638,12 @@ html[data-theme="calm"] #topbar #user-initials { background: rgb(var(--c-accent)
 .tbl tbody tr[class~="font-semibold"] > td, .tbl tbody td[class~="font-semibold"] { font-weight: 600; }
 .tbl tbody tr[class~="font-bold"] > td, .tbl tbody td[class~="font-bold"] { font-weight: 700; }
 .tbl tbody td[class~="font-medium"] { font-weight: 500; }
+
+/* A line that opens something (client/src/open-line.js): the pointer says so, the whole line lights a little, and the part
+   that has a target of its own (a patient, a bill number, a figure with a list behind it) is underlined under the pointer. */
+[data-ol], [data-olc], tr[data-ol-press] { cursor: pointer; }
+.tbl tbody tr[data-ol]:hover, .tbl tbody tr[data-ol-press]:hover { background: rgb(var(--c-primary) / 0.07); }
+.tbl.rep tbody tr[data-ol]:hover > td.rep-pin, .tbl.rep tbody tr[data-ol]:hover > td.rep-act { background-image: linear-gradient(rgb(var(--c-primary) / 0.07), rgb(var(--c-primary) / 0.07)); }
+[data-olc]:not(td):not(th):hover { text-decoration: underline; text-decoration-color: rgb(var(--c-primary) / .55); text-underline-offset: 3px; }
+td[data-olc]:hover, th[data-olc]:hover { text-decoration: underline; text-decoration-color: rgb(var(--c-primary) / .55); text-underline-offset: 3px; }
+[data-ol]:focus-visible, [data-olc]:focus-visible { outline: 2px solid rgb(var(--c-primary) / .5); outline-offset: -2px; }

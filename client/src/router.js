@@ -4,7 +4,7 @@
  * Each route loads its live controller from client/src/views. Converted design
  * exports remain available as references and are never executed at runtime.
  */
-import { $, esc, pageSkeleton } from './ui.js';
+import { $, esc, pageSkeleton, closeLayers } from './ui.js';
 import { state, loadMeta, can, setting } from './store.js';
 import { NAV, titleFor, sectionFor } from './shell/nav.js';
 import { markActive } from './shell/sidebar.js';
@@ -30,6 +30,7 @@ export function startRouter() {
     const a = e.target.closest('a[href^="/"]');
     if (e.defaultPrevented || e.button !== 0 || e.shiftKey || e.altKey || !a || a.target === '_blank' || a.hasAttribute('data-stub') || e.metaKey || e.ctrlKey) return;
     e.preventDefault();
+    if (a.closest('#modal-root, #drawer-root')) closeLayers();   // going to another screen from a window or the side panel: they do not stay on top of it
     navigate(a.getAttribute('href'));
   });
   return render(location.pathname + location.search);

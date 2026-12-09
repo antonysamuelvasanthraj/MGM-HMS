@@ -86,7 +86,7 @@ const PHARMACY = [
   ['pharm_medicine_sales', 'Medicine-wise sales', (q) => grouped(q, "coalesce(m.name, bi.description)", 'Medicine')],
   ['pharm_generic_sales', 'Generic-wise sales', (q) => grouped(q, 'm.generic', 'Generic')],
   ['pharm_brand_sales', 'Brand-wise sales', (q) => grouped(q, 'm.brand', 'Brand')],
-  ['pharm_doctor_rx', 'Doctor-wise prescriptions', (q) => { const rows = all(`SELECT coalesce(u.name,'—') doctor, count(DISTINCT r.id) prescriptions, count(i.id) items, sum(i.dispensed_qty >= i.qty) dispensed_items,
+  ['pharm_doctor_rx', 'Doctor-wise prescriptions', (q) => { const rows = all(`SELECT u.id _doctor_id, coalesce(u.name,'—') doctor, count(DISTINCT r.id) prescriptions, count(i.id) items, sum(i.dispensed_qty >= i.qty) dispensed_items,
       round(100.0 * sum(i.dispensed_qty >= i.qty) / max(count(i.id),1),1) fill_pct
     FROM prescriptions r JOIN prescription_items i ON i.prescription_id=r.id LEFT JOIN users u ON u.id=r.doctor_id WHERE date(r.created_at) BETWEEN ? AND ? GROUP BY u.id ORDER BY prescriptions DESC`, q.from, q.to);
     return { kpis: [kpi('Prescriptions', sum(rows, 'prescriptions'), 'number'), kpi('Items', sum(rows, 'items'), 'number')], columns: [col('doctor', 'Doctor'), num('prescriptions', 'Prescriptions'), num('items', 'Items'), num('dispensed_items', 'Dispensed'), num('fill_pct', 'Filled %')], rows, total: ['prescriptions', 'items', 'dispensed_items'] }; }],
@@ -114,8 +114,8 @@ const PHARMACY = [
   ['pharm_location_stock', 'Location-wise stock', () => { const rows = all(`SELECT m.name, b.location, sum(b.qty) qty, round(sum(b.qty*b.purchase_rate),2) value, count(*) batches FROM medicine_batches b JOIN medicines m ON m.id=b.medicine_id
       WHERE b.qty>0 GROUP BY m.id, b.location ORDER BY m.name, b.location`);
     return { kpis: [kpi('Value', sum(rows, 'value'))], columns: [col('name', 'Medicine'), col('location', 'Store'), num('qty', 'Qty'), num('batches', 'Batches'), money('value', 'Value at cost')], rows, total: ['value'] }; }],
-  ['pharm_batch_stock', 'Batch-wise stock', () => { const rows = all(`SELECT m.name, b.batch_no, b.expiry, b.location, b.qty, b.purchase_rate, b.mrp, round(b.qty*b.purchase_rate,2) value, s.name supplier
-      FROM medicine_batches b JOIN medicines m ON m.id=b.medicine_id LEFT JOIN suppliers s ON s.id=b.supplier_id WHERE b.qty>0 ORDER BY m.name, b.expiry`);
+  ['pharm_batch_stock', 'Batch-wise stock', (q) => { const store = q.x?.store; const rows = all(`SELECT m.name, b.batch_no, b.expiry, b.location, b.qty, b.purchase_rate, b.mrp, round(b.qty*b.purchase_rate,2) value, s.name supplier
+      FROM medicine_batches b JOIN medicines m ON m.id=b.medicine_id LEFT JOIN suppliers s ON s.id=b.supplier_id WHERE b.qty>0 ${store ? 'AND b.location=?' : ''} ORDER BY m.name, b.expiry`, ...(store ? [store] : []));
     return { kpis: [kpi('Batches', rows.length, 'number'), kpi('Value', sum(rows, 'value'))], columns: [col('name', 'Medicine'), col('batch_no', 'Batch'), date('expiry', 'Expiry'), col('location', 'Store'), num('qty', 'Qty'), money('purchase_rate', 'Cost / unit'), money('mrp', 'MRP / unit'), money('value', 'Value'), col('supplier', 'Supplier')], rows, total: ['value'] }; }],
   ['pharm_low_stock', 'Low stock', () => { const rows = stockRows().filter((r) => r.qty > 0 && r.qty <= r.min);
     return { kpis: [kpi('Items', rows.length, 'number')], columns: [col('name', 'Medicine'), col('brand', 'Brand'), num('qty', 'Qty'), num('min', 'Minimum'), col('unit', 'Unit')], rows }; }],
@@ -126,7 +126,7 @@ const PHARMACY = [
       WHERE b.qty>0 AND b.expiry <= date('now','localtime','+90 day') ORDER BY b.expiry`).map((r) => ({ ...r, bucket: r.days < 0 ? 'Expired' : r.days <= 30 ? '≤ 30 days' : r.days <= 60 ? '31–60 days' : '61–90 days' }));
     return { kpis: [kpi('Batches', rows.length, 'number'), kpi('Value at risk', sum(rows, 'value'))], columns: [col('name', 'Medicine'), col('batch_no', 'Batch'), date('expiry', 'Expiry'), col('bucket', 'Window'), col('location', 'Store'), num('qty', 'Qty'), money('value', 'Value'), col('supplier', 'Supplier')], rows, total: ['value'] }; }],
   ['pharm_purchase', 'Purchase register (GRN lines)', (q) => { const rows = all(`SELECT p.grn_no, date(p.received_at) d, s.name supplier, p.invoice_no, m.name item, i.batch_no, i.qty, i.free_qty, i.rate, i.taxable_value, i.cgst_amount, i.sgst_amount, i.igst_amount, i.net_value
-      FROM purchase_items i JOIN purchases p ON p.id=i.purchase_id JOIN suppliers s ON s.id=p.supplier_id JOIN medicines m ON m.id=i.medicine_id WHERE p.status<>'corrected' AND date(p.received_at) BETWEEN ? AND ? ORDER BY p.id, i.id`, q.from, q.to);
+      FROM purchase_items i JOIN purchases p ON p.id=i.purchase_id JOIN suppliers s ON s.id=p.supplier_id JOIN medicines m ON m.id=i.medicine_id WHERE p.status<>'corrected' AND date(p.received_at) BETWEEN ? AND ? ${q.x?.grn_no ? 'AND p.grn_no=?' : ''} ORDER BY p.id, i.id`, q.from, q.to, ...(q.x?.grn_no ? [q.x.grn_no] : []));
     return { kpis: [kpi('Lines', rows.length, 'number'), kpi('Taxable', sum(rows, 'taxable_value')), kpi('GST', r2(sum(rows, 'cgst_amount') + sum(rows, 'sgst_amount') + sum(rows, 'igst_amount'))), kpi('Net', sum(rows, 'net_value'))],
       columns: [col('grn_no', 'GRN'), date('d', 'Date'), col('supplier', 'Supplier'), col('invoice_no', 'Invoice'), col('item', 'Item'), col('batch_no', 'Batch'), num('qty', 'Qty'), num('free_qty', 'Free'), money('rate', 'Rate'), money('taxable_value', 'Taxable'), money('cgst_amount', 'CGST'), money('sgst_amount', 'SGST'), money('igst_amount', 'IGST'), money('net_value', 'Net')],
       rows, total: ['taxable_value', 'cgst_amount', 'sgst_amount', 'igst_amount', 'net_value'] }; }],
@@ -138,13 +138,13 @@ const PHARMACY = [
       (SELECT min(date(received_at)) FROM purchases p WHERE p.supplier_id=s.id AND p.status<>'corrected' AND p.total-p.paid>0.005) oldest FROM suppliers s WHERE s.outstanding <> 0 ORDER BY s.outstanding DESC`);
     return { kpis: [kpi('Outstanding', sum(rows, 'outstanding'))], columns: [col('supplier', 'Supplier'), num('credit_days', 'Credit days'), num('open_grns', 'Open GRNs'), date('oldest', 'Oldest open'), money('outstanding', 'Outstanding')], rows, total: ['outstanding'] }; }],
   ['pharm_grn', 'GRN register', (q) => { const rows = all(`SELECT p.grn_no, date(p.received_at) d, s.name supplier, p.invoice_no, p.invoice_date, round(p.gross - p.discount,2) taxable, p.cgst, p.sgst, p.igst, p.discount, p.total, p.paid,
-      round(p.total - p.paid,2) due, CASE WHEN p.verified_at IS NULL THEN 'Awaiting verification' ELSE 'Verified' END status FROM purchases p JOIN suppliers s ON s.id=p.supplier_id WHERE p.status<>'corrected' AND date(p.received_at) BETWEEN ? AND ? ORDER BY p.id DESC`, q.from, q.to);
+      round(p.total - p.paid,2) due, CASE WHEN p.verified_at IS NULL THEN 'Awaiting verification' ELSE 'Verified' END status FROM purchases p JOIN suppliers s ON s.id=p.supplier_id WHERE p.status<>'corrected' AND date(p.received_at) BETWEEN ? AND ? ${q.x?.supplier ? 'AND s.name=?' : ''} ${q.x?.open ? 'AND p.total - p.paid > 0.005' : ''} ORDER BY p.id DESC`, q.from, q.to, ...(q.x?.supplier ? [q.x.supplier] : []));
     return { kpis: [kpi('GRNs', rows.length, 'number'), kpi('Net amount', sum(rows, 'total')), kpi('Due', sum(rows, 'due'))], columns: [col('grn_no', 'GRN'), date('d', 'Received'), col('supplier', 'Supplier'), col('invoice_no', 'Invoice'), date('invoice_date', 'Inv. date'), money('taxable', 'Taxable'), money('cgst', 'CGST'), money('sgst', 'SGST'), money('igst', 'IGST'), money('discount', 'Discount'), money('total', 'Net'), money('paid', 'Paid'), money('due', 'Due'), col('status', 'Status')],
       rows, total: ['taxable', 'cgst', 'sgst', 'igst', 'discount', 'total', 'paid', 'due'] }; }],
   ['pharm_purchase_return', 'Purchase returns', (q) => { const rows = all(`SELECT r.return_no, date(r.created_at) d, s.name supplier, m.name item, b.batch_no, r.qty, r.value, round(r.cgst+r.sgst+r.igst,2) gst, r.reason
       FROM purchase_returns r JOIN suppliers s ON s.id=r.supplier_id JOIN medicine_batches b ON b.id=r.batch_id JOIN medicines m ON m.id=b.medicine_id WHERE date(r.created_at) BETWEEN ? AND ? ORDER BY r.id DESC`, q.from, q.to);
     return { kpis: [kpi('Returns', rows.length, 'number'), kpi('Value', r2(sum(rows, 'value') + sum(rows, 'gst')))], columns: [col('return_no', 'Return'), date('d', 'Date'), col('supplier', 'Supplier'), col('item', 'Item'), col('batch_no', 'Batch'), num('qty', 'Qty'), money('value', 'Value'), money('gst', 'GST'), col('reason', 'Reason')], rows, total: ['qty', 'value', 'gst'] }; }],
-  ['pharm_transfers', 'Stock transfers', (q) => { const rows = all(`SELECT t.transfer_no, date(t.requested_at) d, t.source, t.destination, t.status, t.emergency, (SELECT sum(qty_issued) FROM stock_transfer_lines l WHERE l.transfer_id=t.id) issued,
+  ['pharm_transfers', 'Stock transfers', (q) => { const rows = all(`SELECT t.id _transfer_id, t.transfer_no, date(t.requested_at) d, t.source, t.destination, t.status, t.emergency, (SELECT sum(qty_issued) FROM stock_transfer_lines l WHERE l.transfer_id=t.id) issued,
       (SELECT sum(qty_received) FROM stock_transfer_lines l WHERE l.transfer_id=t.id) received, u.name requested_by, a.name approved_by FROM stock_transfers t LEFT JOIN users u ON u.id=t.requested_by LEFT JOIN users a ON a.id=coalesce(t.approved_by, t.ratified_by)
       WHERE date(t.requested_at) BETWEEN ? AND ? ORDER BY t.id DESC`, q.from, q.to).map((r) => ({ ...r, emergency: r.emergency ? 'Yes' : '' }));
     return { kpis: [kpi('Transfers', rows.length, 'number'), kpi('Emergency', rows.filter((r) => r.emergency).length, 'number')], columns: [col('transfer_no', 'Transfer'), date('d', 'Date'), col('source', 'From'), col('destination', 'To'), col('status', 'Status'), col('emergency', 'Emergency'), num('issued', 'Issued'), num('received', 'Received'), col('requested_by', 'Requested by'), col('approved_by', 'Approved by')], rows }; }],
@@ -152,7 +152,7 @@ const PHARMACY = [
       FROM stock_moves sm JOIN medicines m ON m.id=sm.medicine_id LEFT JOIN medicine_batches b ON b.id=sm.batch_id LEFT JOIN users u ON u.id=sm.created_by
       WHERE sm.move_type IN ('adjust','expiry','damage','writeoff') AND date(sm.created_at) BETWEEN ? AND ? ORDER BY sm.id DESC`, q.from, q.to);
     return { kpis: [kpi('Adjustments', rows.length, 'number'), kpi('Value', sum(rows, 'value'))], columns: [date('d', 'Date'), col('item', 'Item'), col('batch_no', 'Batch'), col('location', 'Store'), col('move_type', 'Type'), num('qty', 'Qty'), money('value', 'Value'), col('reason', 'Reason'), col('by_name', 'By')], rows, total: ['qty', 'value'] }; }],
-  ['pharm_fast', 'Fast-moving medicines', (q) => { const rows = all(`SELECT m.name, m.brand, sum(bi.qty) qty, round(sum(bi.amount),2) value, count(DISTINCT b.patient_id) patients
+  ['pharm_fast', 'Fast-moving medicines', (q) => { const rows = all(`SELECT m.id _medicine_id, m.name, m.brand, sum(bi.qty) qty, round(sum(bi.amount),2) value, count(DISTINCT b.patient_id) patients
       ${PL} AND bi.category<>'refund' GROUP BY m.id ORDER BY qty DESC LIMIT 50`, q.from, q.to);
     return { columns: [col('name', 'Medicine'), col('brand', 'Brand'), num('qty', 'Qty dispensed'), num('patients', 'Patients'), money('value', 'Value')], rows, total: ['qty', 'value'], chart: { type: 'hbar', x: 'name', money: false, series: [{ key: 'qty', label: 'Qty' }], top: 12 } }; }],
   ['pharm_slow', 'Slow-moving stock (no sale 90 days)', () => { const rows = stockRows().filter((r) => r.qty > 0 && (!r.last_moved || M.daysBetween(r.last_moved.slice(0, 10), M.range('today').to) > 90));
@@ -177,11 +177,25 @@ const VISITS = `FROM encounters e JOIN patients p ON p.id=e.patient_id LEFT JOIN
   WHERE e.visit_date BETWEEN ? AND ?`;
 const visitCols = [date('visit_date', 'Date'), col('token', 'Token'), col('encounter_no', 'Visit'), col('uhid', 'UHID'), col('patient', 'Patient'), col('agesex', 'Age / sex'),
   col('doctor', 'Doctor'), col('department', 'Department'), col('visit_type', 'Visit type'), col('category', 'Category'), col('payment_status', 'Payment'), col('stage', 'Stage'), money('billed', 'OP bill')];
+const VISIT_CATEGORY = "CASE WHEN e.payment_status IN ('free','waived') THEN 'Free' ELSE coalesce(p.payer_type,'self') END";
+/** What a line of a summary stood for (`q.x`, see report-open.js): the same words the summary grouped by. */
+function visitNarrow(q) {
+  const x = q.x || {}, w = [], a = [];
+  if (q.visit_kind) { w.push('e.kind=?'); a.push(q.visit_kind); }
+  if (x.doctor) { w.push("coalesce(u.name,'—')=?"); a.push(x.doctor); }
+  if (+x.doctor_id) { w.push('e.doctor_id=?'); a.push(+x.doctor_id); }
+  if (x.department) { w.push("coalesce(dp.name,'—')=?"); a.push(x.department); }
+  if (x.category) { w.push(`coalesce(${VISIT_CATEGORY},'—')=?`); a.push(x.category); }
+  if (x.visit_type) w.push(x.visit_type === 'new' ? "e.visit_type='new'" : "e.visit_type<>'new'");
+  if (x.pay) w.push(x.pay === 'paid' ? "e.payment_status='paid'" : "e.payment_status IN ('free','waived')");
+  return { sql: w.map((c) => `AND ${c}`).join(' '), args: a };
+}
 const visits = (where = '') => (q) => {
+  const n = visitNarrow(q);
   const rows = all(`SELECT e.visit_date, coalesce(e.token_prefix,'') || e.token_no token, e.encounter_no, p.uhid, p.name patient, p.age_years || 'y ' || substr(coalesce(p.gender,''),1,1) agesex,
       u.name doctor, dp.name department, e.visit_type, coalesce(p.payer_type,'self') category, e.payment_status, e.stage, e.kind, p.id _patient_id,
       (SELECT round(coalesce(sum(b.total),0),2) FROM bills b WHERE b.encounter_id=e.id AND b.bill_type='OP' AND b.status<>'cancelled') billed
-    ${VISITS} ${where} ${q.visit_kind ? 'AND e.kind=?' : ''} ORDER BY e.id DESC LIMIT 5000`, q.from, q.to, ...(q.visit_kind ? [q.visit_kind] : []));
+    ${VISITS} ${where} ${n.sql} ORDER BY e.id DESC LIMIT 5000`, q.from, q.to, ...n.args);
   const by = (k) => rows.filter((r) => r.payment_status === k).length;
   return { kpis: [kpi('Visits', rows.length, 'number'), kpi('Paid', by('paid'), 'number'), kpi('Free', rows.filter((r) => ['free', 'waived'].includes(r.payment_status)).length, 'number'), kpi('OP billed', sum(rows, 'billed'))],
     columns: visitCols, rows, total: ['billed'] };
@@ -249,12 +263,15 @@ const payerPatients = (cat) => (q) => {
     rows, total: ['bills', 'gross', 'discount', 'approved', 'free', 'collected', 'patient_due', 'payer_outstanding'] };
 };
 const admissionsReport = (which) => (q) => {
-  const w = which === 'discharge' ? 'date(a.discharged_at) BETWEEN ? AND ?' : "a.status<>'requested' AND date(a.admitted_at) BETWEEN ? AND ?";
+  const x = q.x || {}, more = [];
+  let w = which === 'discharge' ? 'date(a.discharged_at) BETWEEN ? AND ?' : `${x.any ? '' : "a.status<>'requested' AND "}date(a.admitted_at) BETWEEN ? AND ?`;
+  if (+x.doctor_id) { w += ' AND a.consultant_id=?'; more.push(+x.doctor_id); }
+  if (x.ward === 'Unassigned') w += ' AND w.name IS NULL'; else if (x.ward) { w += ' AND w.name=?'; more.push(x.ward); }
   const rows = all(`SELECT a.ip_no, p.id _patient_id, p.uhid, p.name patient, u.name consultant, w.name ward, bd.bed_no, a.admitted_at, a.discharged_at, a.discharge_type, a.financial_category category, a.status,
       round(julianday(coalesce(a.discharged_at, datetime('now','localtime'))) - julianday(a.admitted_at),1) los,
       (SELECT round(coalesce(sum(total),0),2) FROM bills x WHERE x.encounter_id=a.encounter_id AND x.status<>'cancelled') billed,
       (SELECT round(coalesce(sum(balance),0),2) FROM bills x WHERE x.encounter_id=a.encounter_id AND x.status<>'cancelled') balance
-    FROM admissions a JOIN patients p ON p.id=a.patient_id LEFT JOIN users u ON u.id=a.consultant_id LEFT JOIN beds bd ON bd.id=a.bed_id LEFT JOIN wards w ON w.id=bd.ward_id WHERE ${w} ORDER BY a.id DESC`, q.from, q.to);
+    FROM admissions a JOIN patients p ON p.id=a.patient_id LEFT JOIN users u ON u.id=a.consultant_id LEFT JOIN beds bd ON bd.id=a.bed_id LEFT JOIN wards w ON w.id=bd.ward_id WHERE ${w} ORDER BY a.id DESC`, q.from, q.to, ...more);
   return { kpis: [kpi(which === 'discharge' ? 'Discharges' : 'Admissions', rows.length, 'number'), kpi('Billed', sum(rows, 'billed')), kpi('Balance', sum(rows, 'balance'))],
     columns: [col('ip_no', 'IP no'), col('uhid', 'UHID'), col('patient', 'Patient'), col('consultant', 'Consultant'), col('ward', 'Ward'), col('bed_no', 'Bed'), date('admitted_at', 'Admitted'), date('discharged_at', 'Discharged'), num('los', 'Days'), col('category', 'Category'), col('discharge_type', 'Outcome'), money('billed', 'Billed'), money('balance', 'Balance')],
     rows, total: ['billed', 'balance'] };
@@ -270,7 +287,7 @@ const RECEPTION = [
   ['rec_followup', 'Follow-up report', visits("AND e.kind='OP' AND e.visit_type<>'new'")],
   ['rec_doctor_op', 'Doctor-wise OP report', countBy('u.name', 'Doctor')],
   ['rec_dept_op', 'Department-wise OP report', countBy('dp.name', 'Department')],
-  ['rec_category', 'Patient category report', countBy("CASE WHEN e.payment_status IN ('free','waived') THEN 'Free' ELSE coalesce(p.payer_type,'self') END", 'Category')],
+  ['rec_category', 'Patient category report', countBy(VISIT_CATEGORY, 'Category')],
   ['rec_cancelled', 'Registration cancellation report', visits("AND e.stage='cancelled'")],
   ['rec_admissions', 'Admission report', admissionsReport('admission')],
   ['rec_discharges', 'Discharge report', admissionsReport('discharge')],
@@ -367,7 +384,7 @@ const FINANCIAL = [
 const OPERATIONAL = [
   ['ops_op', 'OP report', visits("AND e.kind='OP'")],
   ['ops_ip', 'IP report', admissionsReport('admission')],
-  ['ops_er', 'ER report', (q) => { const rows = all(`SELECT c.case_no, c.arrived_at, coalesce(p.name, c.unknown_name) patient, c.triage, c.complaint, c.status, c.disposition, u.name doctor FROM emergency_cases c LEFT JOIN patients p ON p.id=c.patient_id LEFT JOIN users u ON u.id=c.attending_id
+  ['ops_er', 'ER report', (q) => { const rows = all(`SELECT c.case_no, c.arrived_at, c.patient_id _patient_id, coalesce(p.name, c.unknown_name) patient, c.triage, c.complaint, c.status, c.disposition, u.name doctor FROM emergency_cases c LEFT JOIN patients p ON p.id=c.patient_id LEFT JOIN users u ON u.id=c.attending_id
       WHERE date(c.arrived_at) BETWEEN ? AND ? ORDER BY c.id DESC`, q.from, q.to);
     return { kpis: [kpi('Cases', rows.length, 'number'), kpi('Admitted', rows.filter((r) => r.status === 'admitted').length, 'number')], columns: [col('case_no', 'Case'), date('arrived_at', 'Arrived'), col('patient', 'Patient'), col('triage', 'Triage'), col('complaint', 'Complaint'), col('status', 'Status'), col('disposition', 'Disposition'), col('doctor', 'Doctor')], rows }; }],
   ['ops_admissions', 'Admission report', admissionsReport('admission')],
@@ -378,7 +395,7 @@ const OPERATIONAL = [
   ['ops_los', 'Length of stay', (q) => { const a = M.alos(q);
     return { kpis: [kpi('Discharged', a.discharged, 'number'), kpi('Average stay (days)', a.alos, 'number')], subtitle: 'ALOS = inpatient days of discharged patients ÷ number discharged.',
       columns: [col('ward', 'Ward'), num('discharged', 'Discharged'), num('alos', 'Average days')], rows: a.by_ward }; }],
-  ['ops_doctor_activity', 'Doctor activity', (q) => { const rows = all(`SELECT u.name doctor,
+  ['ops_doctor_activity', 'Doctor activity', (q) => { const rows = all(`SELECT u.id _doctor_id, u.name doctor,
       (SELECT count(*) FROM encounters e WHERE e.doctor_id=u.id AND e.kind='OP' AND e.visit_date BETWEEN ? AND ?) op,
       (SELECT count(*) FROM consultations c JOIN encounters e ON e.id=c.encounter_id WHERE e.doctor_id=u.id AND e.visit_date BETWEEN ? AND ?) consultations,
       (SELECT count(*) FROM orders o WHERE o.ordered_by=u.id AND date(o.ordered_at) BETWEEN ? AND ?) orders,
@@ -427,11 +444,11 @@ const SHIFT_NAME = { morning: 'Morning', evening: 'Evening', night: 'Night', gen
 
 /** Day-by-day register: rostered shift against what happened (punches or a hand mark). */
 function attendanceRegister(q, user, filter = '') {
-  const ids = staffIds(user);
+  const ids = staffIds(user), only = +q.x?.staff_id || 0;   // one person's days, opened from their line on the summary
   return all(`WITH days AS (
       SELECT user_id, duty_date FROM roster WHERE duty_date BETWEEN ? AND ? ${inStaff(ids, 'user_id')}
       UNION SELECT user_id, duty_date FROM attendance WHERE duty_date BETWEEN ? AND ? ${inStaff(ids, 'user_id')})
-    SELECT d.duty_date, u.name staff, u.role, u.designation, coalesce(dp.name,'—') department, r.shift, r.unit,
+    SELECT d.duty_date, u.id _staff_id, u.name staff, u.role, u.designation, coalesce(dp.name,'—') department, r.shift, r.unit,
            a.in_at, a.out_at, a.hours, a.status, a.note, mb.name marked_by
       FROM days d JOIN users u ON u.id=d.user_id LEFT JOIN departments dp ON dp.id=u.department_id
       LEFT JOIN roster r ON r.user_id=d.user_id AND r.duty_date=d.duty_date
@@ -439,6 +456,7 @@ function attendanceRegister(q, user, filter = '') {
       LEFT JOIN users mb ON mb.id=a.marked_by
      WHERE 1=1 ${filter} ORDER BY d.duty_date DESC, department, u.name`,
   q.from, q.to, ...(ids || []), q.from, q.to, ...(ids || []))
+    .filter((r) => !only || r._staff_id === only)
     .map((r) => Object.assign(r, {
       shift: r.shift ? SHIFT_NAME[r.shift] || r.shift : 'Not rostered',
       status: r.status ? DAY_LABEL[r.status] || r.status
@@ -465,9 +483,9 @@ function attendanceByStaff(q, user) {
   for (const r of rows) {
     const worked = r.present + r.late + r.od + r.half * 0.5;
     r.attendance_pct = r.rostered ? r2(Math.min(100, (worked / r.rostered) * 100)) : null;
-    delete r.id;
+    r._staff_id = r.id; delete r.id;
   }
-  return rows;
+  return q.x?.department ? rows.filter((r) => r.department === q.x.department) : rows;
 }
 
 const ATT_COLS = [col('staff', 'Staff'), col('designation', 'Designation'), col('department', 'Department'), num('rostered', 'Rostered shifts'),
@@ -598,7 +616,7 @@ EXTRA_REPORTS.push(
     return {subtitle:'A patient may have both a referring doctor and hospital; source rows overlap. No referral payments are generated.',columns:[col('kind','Source type'),col('name','Source'),col('hospital','Hospital'),col('speciality','Speciality'),col('mobile','Contact'),num('patients','Patients'),num('admissions','Admissions'),num('procedures','Completed procedures'),money('revenue','Attributed billed revenue')],rows};
   }},
   {id:'visiting_doctor_work',group:'Finance',title:'Treating doctors — patient and procedure fee register',perm:F,filters:['range','patient'],run:q=>{
-    const rows=all('SELECT id FROM visiting_doctors ORDER BY name').flatMap(d=>{const ledger=visitingLedger(d.id);return ledger.lines.map(l=>({...l,doctor:ledger.doctor.name}));})
+    const rows=all('SELECT id FROM visiting_doctors ORDER BY name').filter(d=>!q.visiting_doctor_id||d.id===q.visiting_doctor_id).flatMap(d=>{const ledger=visitingLedger(d.id);return ledger.lines.map(l=>({...l,doctor:ledger.doctor.name}));})
       .filter(l=>String(l.service_date || l.bill_date).slice(0,10)>=q.from && String(l.service_date || l.bill_date).slice(0,10)<=q.to && (!q.patient || `${l.patient} ${l.uhid}`.toLowerCase().includes(q.patient.toLowerCase())));
     return {columns:[col('doctor','Treating doctor'),date('service_date','Service date'),col('patient','Patient'),col('uhid','UHID'),col('ip_no','IP number'),col('bill_type','OP / IP'),col('bill_no','Bill'),col('description','Clinical service'),col('visiting_role','Role'),col('visiting_agreement','Agreement'),money('base','Clinical fee'),col('rule','Stored fee rule'),money('share_full','Contract fee'),num('collected_pct','Bill collected %'),money('earned','Earned on collections')],rows,total:['base','share_full','earned']};
   }},
@@ -622,7 +640,7 @@ EXTRA_REPORTS.push(
 );
 EXTRA_REPORTS.push(
  {id:'visiting_doctor_share',group:'Revenue',title:'Visiting doctors — share earned, accrued and paid',perm:'finance.view',filters:[],run:()=>{
-   const rows=all('SELECT id FROM visiting_doctors ORDER BY name').map(d=>{const l=visitingLedger(d.id);return {name:l.doctor.name,speciality:l.doctor.speciality,rule:l.doctor.share_type==='fixed'?'₹'+l.doctor.share_value+' per case':l.doctor.share_value+'%',
+   const rows=all('SELECT id FROM visiting_doctors ORDER BY name').map(d=>{const l=visitingLedger(d.id);return {_visiting_id:d.id,name:l.doctor.name,speciality:l.doctor.speciality,rule:l.doctor.share_type==='fixed'?'₹'+l.doctor.share_value+' per case':l.doctor.share_value+'%',
      cases:l.lines.length,billed:l.lines.reduce((s,x)=>s+x.base,0),earned:l.earned,accrued:l.accrued,paid:l.paid,payable:l.payable,pending:l.not_yet_accrued};});
    return {kpis:[kpi('Doctors',rows.length,'number'),kpi('Share earned',sum(rows,'earned')),kpi('Paid',sum(rows,'paid')),kpi('Payable',sum(rows,'payable'))],
      columns:[col('name','Doctor'),col('speciality','Speciality'),col('rule','Share'),num('cases','Lines'),money('billed','Billed'),money('earned','Earned on collections'),money('accrued','Accrued'),money('paid','Paid (gross)'),money('payable','Payable'),money('pending','Not yet accrued')],
@@ -640,7 +658,7 @@ EXTRA_REPORTS.push({id:'revenue_today_departments',group:'Revenue',title:"Today'
     rows:r.departments,total:['gross','discount','free','returns','net']};
 }});
 EXTRA_REPORTS.push({id:'doctor_collection_reconciliation',group:'Finance',title:'Doctor-wise billing, receipts and refunds reconciliation',perm:F,filters:['range'],run:q=>{
- const rows=all(`SELECT coalesce(u.name,'Unassigned') doctor,coalesce(d.name,'Unassigned') department,count(*) bills,round(sum(b.total),2) billed,
+ const rows=all(`SELECT u.id _doctor_id,coalesce(u.name,'Unassigned') doctor,coalesce(d.name,'Unassigned') department,count(*) bills,round(sum(b.total),2) billed,
  round(sum((SELECT coalesce(sum(pm.amount),0) FROM payments pm WHERE pm.bill_id=b.id AND pm.cancelled=0 AND pm.amount>0)),2) patient_receipts,
  round(sum((SELECT coalesce(sum(r.amount),0) FROM refunds r WHERE r.bill_id=b.id)),2) refunded,
  round(sum((SELECT coalesce(sum(s.settled_amount),0) FROM bill_settlements s WHERE s.bill_id=b.id AND s.status<>'cancelled' AND s.mode NOT IN ('free','due'))),2) payer_received,

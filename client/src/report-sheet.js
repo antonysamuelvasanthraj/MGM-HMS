@@ -9,8 +9,11 @@
  *  - counts carry no decimals
  *  - a report with no rows has no total line
  *  - the paper (upright or sideways) and the letter size are chosen from what the columns need
+ *  - on screen a line opens what is behind it (`row._open`, decided by server/report-open.js; the click is client/src/open-line.js);
+ *    paper and files carry the columns only
  */
-import { esc, money, fmtDate, fmtDateTime, printDocument, printLetterhead, toast, recordExport, modal, csvCell } from './ui.js';
+import { esc, money, fmtDate, fmtDateTime, printDocument, printLetterhead, toast, recordExport, modal, csvCell, closeLayers } from './ui.js';
+import { opens, primary } from './open-line.js';
 import { setting, can } from './store.js';
 import { api, qs } from './api.js';
 import { navigate } from './router.js';
@@ -103,6 +106,11 @@ const headSpan = (t, row) => { const i = t.columns.findIndex((c) => isNum(c) && 
 /** What goes on paper and into a file: a folded report carries the heads and the lines of the heads open on screen. */
 const forPaper = (r, view) => (r.collapsible && view?.open ? { ...r, rows: r.rows.filter((row) => row._in === undefined || view.open.has(row._in)) } : r);
 
+/** A column whose value is a code or a name of something that can be opened: the cell opens that, whatever the line opens. */
+const CELL_KIND = { bill_no: 'bill', receipt_no: 'receipt', uhid: 'patient', patient: 'patient', patient_name: 'patient', ip_no: 'stay', encounter_no: 'visit', voucher_no: 'voucher', order_no: 'order' };
+/** Told once under a report whose lines open something. */
+export const opensHint = (r) => (r.opens ? '<span class="text-body-sm text-on-surface-variant" data-opens-hint>Press a line to see what is behind it.</span>' : '');
+
 /** `view` = { sort, dir, search, open } ; `action(row)` adds a last column of buttons. */
 export function tableHtml(t, rows, view = {}, { sortable = true, action = null, maxHeight = '62vh', empty = 'No records for this period' } = {}) {
   const sort = sortable && t.sortable !== false;
@@ -121,13 +129,26 @@ export function tableHtml(t, rows, view = {}, { sortable = true, action = null, 
   const isOpen = (row) => searching || !!view.open?.has(row._head);
   const chevron = (row) => `<span class="material-symbols-outlined text-[18px] align-middle" aria-hidden="true">${isOpen(row) ? 'expand_more' : 'chevron_right'}</span>`;
   const value = (row, c) => (row.bold && none(row[c.key]) ? '' : cell(c, row[c.key]));
+  // what a line opens, and what one cell of it opens (a figure with a list of its own, a bill number, a patient)
+  const lineKind = (row) => Object.keys(primary(row._open) || {})[0];
+  const lineOpens = (row) => (row._open && !fold(row) ? opens(row._open) : '');
+  const cellOpens = (row, c, kind) => {
+    const o = row._open;
+    if (!o || fold(row)) return '';
+    const list = o.cells?.[c.key]?.list;
+    if (list) return opens({ list }, { cell: true });
+    const k = CELL_KIND[c.key];
+    if (!k || !o[k] || k === kind || none(row[c.key])) return '';
+    return opens(k === 'stay' ? { stay: o.stay, patient: o.patient } : k === 'order' ? { order: o.order, order_kind: o.order_kind } : { [k]: o[k] }, { cell: true });
+  };
   // the head of a group is one line: its name and how many lines it holds, then its own numbers under their columns
   const cells = (row) => {
     const span = fold(row) ? headSpan(t, row) : 0;
     const name = span > 0 ? `<td colspan="${span}">${chevron(row)} ${esc(row._head)}${row._note ? ` <span class="font-normal text-on-surface-variant">· ${esc(row._note)}</span>` : ''}</td>` : '';
-    return name + t.columns.map((c, i) => (i < span ? '' : `<td class="${isNum(c) ? 'num' : ''}${nw[i] ? ' nw' : ''}${pin(i)}">${i === 0 && fold(row) ? chevron(row) : ''}${value(row, c)}</td>`)).join('');
+    const kind = row._open ? lineKind(row) : '';
+    return name + t.columns.map((c, i) => (i < span ? '' : `<td class="${isNum(c) ? 'num' : ''}${nw[i] ? ' nw' : ''}${pin(i)}"${cellOpens(row, c, kind)}>${i === 0 && fold(row) ? chevron(row) : ''}${value(row, c)}</td>`)).join('');
   };
-  const body = rows.map((row) => `<tr class="${row.bold ? 'font-semibold bg-surface-container-low' : ''}${fold(row) ? ' cursor-pointer' : ''}"${fold(row) ? ` data-toggle="${esc(row._head)}" role="button" tabindex="0" aria-expanded="${isOpen(row)}" title="Press to open or close"` : ''}>${cells(row)}${action ? `<td class="rep-act text-right whitespace-nowrap">${row.bold ? '' : action(row)}</td>` : ''}</tr>`).join('')
+  const body = rows.map((row) => `<tr class="${row.bold ? 'font-semibold bg-surface-container-low' : ''}${fold(row) ? ' cursor-pointer' : ''}"${fold(row) ? ` data-toggle="${esc(row._head)}" role="button" tabindex="0" aria-expanded="${isOpen(row)}" title="Press to open or close"` : lineOpens(row)}>${cells(row)}${action ? `<td class="rep-act text-right whitespace-nowrap">${row.bold ? '' : action(row)}</td>` : ''}</tr>`).join('')
     || `<tr><td colspan="${t.columns.length + (action ? 1 : 0)}" class="text-center py-10 text-on-surface-variant">${esc(empty)}</td></tr>`;
   const total = hasTotals(t) ? `<tr class="font-semibold border-t-2 border-outline">${totalCells(t).map((x) => (x.span
     ? `<td colspan="${x.span}" class="text-right">${esc(x.label)}</td>`
@@ -324,8 +345,9 @@ const PAGE = 100;
 /**
  * A report in a window, for the figures on a dashboard: the list behind the number, with search, Print, Excel and CSV.
  * `row` buttons: Collect (a bill with a patient due) and Open (the patient record). `after` runs when money was taken.
+ * `stack` keeps the window it was opened from (a line of a list that opens another list): closing returns to it.
  */
-export async function openReport({ id, query = {}, title = '', after = null }) {
+export async function openReport({ id, query = {}, title = '', after = null, stack = false }) {
   let r;
   try { r = await api.get(`/reports/run/${id}${qs(query)}`); }
   catch (err) { toast(err.payload?.error === 'forbidden' ? 'Your login cannot open this list' : 'Could not open the list', 'danger'); return; }
@@ -338,12 +360,12 @@ export async function openReport({ id, query = {}, title = '', after = null }) {
     catch { toast('Could not authorise the export', 'danger'); return; }
     if (format === 'csv') exportCSV(r, view); else if (format === 'excel') exportExcel(r, view); else printReport(r, view);
   };
-  modal({ title: title || r.title, subtitle: `${esc(r.no_period ? fmtDate(r.to) : periodText(r))}${r.filters_text ? ` · ${esc(r.filters_text)}` : ''}${r.subtitle ? ` · ${esc(r.subtitle)}` : ''}`, size: r.columns.length > 11 ? 'full' : 'xl',
+  modal({ stack, title: title || r.title, subtitle: `${esc(r.no_period ? fmtDate(r.to) : periodText(r))}${r.filters_text ? ` · ${esc(r.filters_text)}` : ''}${r.subtitle ? ` · ${esc(r.subtitle)}` : ''}`, size: r.columns.length > 11 ? 'full' : 'xl',
     body: `<div class="space-y-3" data-report-window>${kpisHtml(r, 'grid grid-cols-2 md:grid-cols-4 gap-2')}
       <div class="flex flex-wrap items-center gap-2"><input type="search" class="field field-sm !h-8 max-w-xs" placeholder="Search in this list…" data-search aria-label="Search rows">
-        <span class="text-body-sm text-on-surface-variant" data-count></span>${foldButtons(r)}<div class="flex-1"></div><div class="flex items-center gap-2" data-pager></div></div>
+        <span class="text-body-sm text-on-surface-variant" data-count></span>${foldButtons(r)}${opensHint(r)}<div class="flex-1"></div><div class="flex items-center gap-2" data-pager></div></div>
       <div class="border border-outline-variant rounded-lg overflow-hidden" data-table></div><div class="space-y-3" data-blocks>${blocksHtml(r)}</div></div>`,
-    footer: `${can('reports.view') || can('reports.reception') || can('reports.pharmacy') ? '<button class="btn-ghost" data-centre>Open in the report centre</button>' : ''}<div class="flex-1"></div>
+    footer: `${!r.hidden && (can('reports.view') || can('reports.reception') || can('reports.pharmacy')) ? '<button class="btn-ghost" data-centre>Open in the report centre</button>' : ''}<div class="flex-1"></div>
       <button class="btn-secondary" data-x="excel"><span class="material-symbols-outlined text-[16px]">table_view</span>Excel</button><button class="btn-secondary" data-x="csv">CSV</button>
       <button class="btn-secondary" data-x="pdf"><span class="material-symbols-outlined text-[16px]">print</span>Print / PDF</button><button class="btn-primary" data-close>Close</button>`,
     onMount(root, close) {
@@ -365,8 +387,8 @@ export async function openReport({ id, query = {}, title = '', after = null }) {
         const pg = e.target.closest('[data-pg]'); if (pg) { view.page += +pg.dataset.pg; draw(); return; }
         const x = e.target.closest('[data-x]'); if (x) { exportAs(x.dataset.x); return; }
         const c = e.target.closest('[data-collect]'); if (c) { (await import('./collect.js')).collectBill(+c.dataset.collect, reload, { stack: true }); return; }
-        const p = e.target.closest('[data-patient]'); if (p) { close(); navigate(`/patient/${p.dataset.patient}`); return; }
-        if (e.target.closest('[data-centre]')) { close(); navigate(`/reports${qs({ report: r.id, ...query, preset: 'custom', from: r.from, to: r.to })}`); }
+        const p = e.target.closest('[data-patient]'); if (p) { closeLayers(); navigate(`/patient/${p.dataset.patient}`); return; }
+        if (e.target.closest('[data-centre]')) { closeLayers(); navigate(`/reports${qs({ report: r.id, ...query, preset: 'custom', from: r.from, to: r.to })}`); }
       });
       draw();
     } });

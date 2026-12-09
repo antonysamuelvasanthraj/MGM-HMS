@@ -51,6 +51,33 @@ export function serviceCategory(item) {
 const VISIT_SQL = "CASE WHEN b.bill_type='IP' OR e.kind='IP' THEN 'IP' ELSE 'OP' END";
 const dmy = (d) => String(d || '').split('-').reverse().join('-');
 
+/**
+ * Every charge line on the bills of a period, with what a reviewer asks of it: whose bill it is, OP or IP, under which doctor,
+ * who referred the patient, who billed it, and the category the old register files it under. The category-wise and the
+ * doctor-wise reports both read it here, so a line is the same line in each. `pharmacy` adds the pharmacy counter bills.
+ */
+export function chargeLines(q, { pharmacy = false } = {}) {
+  const { from, to } = range(q), w = ["b.status<>'cancelled'", 'b.bill_date BETWEEN ? AND ?', 'i.amount<>0'], args = [from, to];
+  if (!pharmacy) w.push("b.bill_type<>'PHARM'");
+  if (q.encounter_type) { w.push(`${VISIT_SQL}=?`); args.push(q.encounter_type); }
+  if (q.user_id) { w.push('coalesce(i.created_by, b.created_by)=?'); args.push(q.user_id); }
+  if (q.x?.no_doctor) w.push('coalesce(b.doctor_id,e.doctor_id) IS NULL');
+  else if (q.doctor_id) { w.push('coalesce(b.doctor_id,e.doctor_id)=?'); args.push(q.doctor_id); }
+  if (q.referral_id) { w.push('(pt.referral_doctor_id=? OR pt.referral_hospital_id=?)'); args.push(q.referral_id, q.referral_id); }
+  return all(`SELECT b.id bid, b.bill_no, b.created_at at, ${VISIT_SQL} visit, pt.id patient_id, pt.uhid, pt.name patient,
+      coalesce(b.doctor_id,e.doctor_id) doctor_id, coalesce(d.name,'Direct / unassigned') doctor, coalesce(rd.name, rh.name, '') referred_by, coalesce(u.name,'') billed_by,
+      i.category icat, i.description, i.qty, i.amount, i.batch_id, i.discount line_disc, b.discount bill_disc
+    FROM bill_items i JOIN bills b ON b.id=i.bill_id JOIN patients pt ON pt.id=b.patient_id
+    LEFT JOIN encounters e ON e.id=b.encounter_id LEFT JOIN users d ON d.id=coalesce(b.doctor_id,e.doctor_id)
+    LEFT JOIN users u ON u.id=coalesce(i.created_by, b.created_by)
+    LEFT JOIN referral_sources rd ON rd.id=pt.referral_doctor_id LEFT JOIN referral_sources rh ON rh.id=pt.referral_hospital_id
+    WHERE ${w.join(' AND ')} ORDER BY b.created_at, b.id, i.id`, ...args)
+    .map((r) => ({ at: r.at, uhid: r.uhid, patient: r.patient, visit: r.visit, bill_no: r.bill_no, bid: r.bid, category: serviceCategory({ category: r.icat, description: r.description, batch_id: r.batch_id }),
+      service: r.description, qty: +r.qty || 0, doctor: r.doctor, referred_by: r.referred_by, billed_by: r.billed_by, disc: +r.line_disc > 0 || +r.bill_disc > 0 ? 'YES' : 'No', amount: r2(r.amount),
+      _patient_id: r.patient_id, _bill_id: r.bid, _doctor_id: r.doctor_id || 0 }))
+    .filter((r) => !q.svc_category || r.category === q.svc_category);
+}
+
 const MATRIX = [['OP', 'OP'], ['IP', 'IP'], ['AGS', 'AGS (Aarogyasri IP)'], ['LAB', 'LAB'], ['XRAY', 'X-RAY'], ['CT', 'CT'], ['ECHO', '2D ECHO'],
   ['IMG_OTHER', 'Other imaging'], ['PHAR', 'PHAR'], ['OTHER', 'ER / OT / other']];
 const IP_SEGMENTS = ['IP', 'ICU', 'ROOM', 'NURSING', 'PACKAGE'];
@@ -186,7 +213,7 @@ export const MGM_REPORTS = [
   { id: 'expense_daybook', group: 'Finance', title: 'Expenses — day by day', perm: F, filters: ['range'],
     run: (q) => { const { from, to } = range(q);
       const rows = all(`SELECT x.spent_on d, x.voucher_no, x.head, coalesce(x.remarks, x.vendor, '') particulars, x.vendor, x.mode, x.amount FROM expenses x
-        WHERE ${LIVE_EXPENSE} AND x.spent_on BETWEEN ? AND ? ORDER BY x.spent_on, x.id`, from, to);
+        WHERE ${LIVE_EXPENSE} AND x.spent_on BETWEEN ? AND ? ${q.x?.head ? 'AND x.head=?' : ''} ORDER BY x.spent_on, x.id`, from, to, ...(q.x?.head ? [q.x.head] : []));
       return { kpis: [kpi('Total expenses', sum(rows, 'amount')), kpi('Paid in cash', sum(rows.filter((r) => r.mode === 'cash'), 'amount')), kpi('Entries', rows.length, 'number')],
         columns: [date('d', 'Date'), col('voucher_no', 'Voucher'), col('head', 'Head'), col('particulars', 'Particulars'), col('vendor', 'Paid to'), col('mode', 'Mode'), money('amount', 'Amount')], rows, total: ['amount'] }; } },
 
@@ -240,7 +267,8 @@ export const MGM_REPORTS = [
         columns: [date('d', 'Date'), col('desk', 'Desk'), col('uhid', 'Patient ID'), col('patient', 'Patient name'), col('bill_no', 'Bill'), col('kind', 'Type'), money('due', 'Due'), col('remarks', 'Remarks')], rows, total: ['due'] }; } },
 
   { id: 'ip_patient_list', group: 'Reception', title: 'In-patient list — who is admitted now, bed, days, bill, paid and balance', perm: R, filters: [],
-    run: () => {
+    run: (q = {}) => {
+      const ward = q.x?.ward;   // one ward, opened from its line on the bed occupancy report
       const rows = all(`SELECT a.ip_no, p.id patient_id, p.uhid, p.name patient, coalesce(a.diagnosis,'') diagnosis, coalesce(u.name,'') consultant, a.admitted_at,
           trim(coalesce(w.name,'') || ' ' || coalesce(bd.bed_no,'')) ward,
           CAST(julianday(date('now','localtime')) - julianday(date(a.admitted_at)) AS INTEGER) + 1 days, a.financial_category category, a.status,
@@ -249,7 +277,7 @@ export const MGM_REPORTS = [
           (SELECT round(coalesce(sum(balance),0),2) FROM bills x WHERE x.encounter_id=a.encounter_id AND x.status<>'cancelled') balance,
           (SELECT x.id FROM bills x WHERE x.encounter_id=a.encounter_id AND x.bill_type='IP' AND x.status<>'cancelled' ORDER BY x.id DESC LIMIT 1) bill_id
         FROM admissions a JOIN patients p ON p.id=a.patient_id LEFT JOIN users u ON u.id=a.consultant_id LEFT JOIN beds bd ON bd.id=a.bed_id LEFT JOIN wards w ON w.id=bd.ward_id
-        WHERE a.status NOT IN ('discharged','requested','cancelled') ORDER BY a.admitted_at, a.id`)
+        WHERE a.status NOT IN ('discharged','requested','cancelled') ${ward ? 'AND w.name=?' : ''} ORDER BY a.admitted_at, a.id`, ...(ward ? [ward] : []))
         .map((r, i) => ({ sno: i + 1, ...r, category: PAYER_NAME[r.category] || r.category || 'Self', due: r.balance > 0 ? r.balance : 0, advance: r.balance < 0 ? r2(-r.balance) : 0,
           state: r.status === 'admitted' ? 'Admitted' : 'Discharge in progress', _patient_id: r.patient_id, _bill_id: r.bill_id, _due: r.balance > 0 ? r.balance : 0 }));
       return { heading: `Current In-Patient List as on ${dmy(today())}`, no_period: true,
@@ -358,20 +386,11 @@ export const MGM_REPORTS = [
 
   /* The old system's category-wise report, four ways: Summary (one line a category), Detailed (every service line),
      Toggle down (the categories, each opening to its service lines) and Doctor wise (the bills of each consultant). */
-  { id: 'category_wise', group: 'Reception', title: 'Category-wise report — summary, detailed, toggle down, doctor-wise', perm: R, filters: ['range', 'svc_category', 'report_type', 'biller', 'encounter_type'],
+  { id: 'category_wise', group: 'Reception', title: 'Category-wise report — summary, detailed, toggle down, doctor-wise', perm: R, filters: ['range', 'svc_category', 'report_type', 'biller', 'encounter_type', 'doctor', 'referral'],
     run: (q) => {
-      const { from, to } = range(q), w = ["b.status<>'cancelled'", "b.bill_type<>'PHARM'", 'b.bill_date BETWEEN ? AND ?', 'i.amount<>0'], args = [from, to];
-      if (q.encounter_type) { w.push(`${VISIT_SQL}=?`); args.push(q.encounter_type); }
-      if (q.user_id) { w.push('coalesce(i.created_by, b.created_by)=?'); args.push(q.user_id); }
+      const { from, to } = range(q);
       // every charge line of the bills of the period, with the category the old register would file it under
-      const items = all(`SELECT b.id bid, b.bill_no, b.created_at at, pt.id patient_id, pt.uhid, pt.name patient, coalesce(d.name,'Direct / unassigned') doctor,
-          i.category icat, i.description, i.qty, i.amount, i.batch_id, i.discount line_disc, b.discount bill_disc
-        FROM bill_items i JOIN bills b ON b.id=i.bill_id JOIN patients pt ON pt.id=b.patient_id
-        LEFT JOIN encounters e ON e.id=b.encounter_id LEFT JOIN users d ON d.id=coalesce(b.doctor_id,e.doctor_id)
-        WHERE ${w.join(' AND ')} ORDER BY b.created_at, b.id, i.id`, ...args)
-        .map((r) => ({ at: r.at, uhid: r.uhid, patient: r.patient, bill_no: r.bill_no, bid: r.bid, category: serviceCategory({ category: r.icat, description: r.description, batch_id: r.batch_id }),
-          service: r.description, qty: +r.qty || 0, doctor: r.doctor, disc: +r.line_disc > 0 || +r.bill_disc > 0 ? 'YES' : 'No', amount: r2(r.amount), _patient_id: r.patient_id, _bill_id: r.bid }))
-        .filter((r) => !q.svc_category || r.category === q.svc_category);
+      const items = chargeLines(q);
       const type = ['summary', 'detailed', 'toggle', 'doctor'].includes(q.report_type) ? q.report_type : 'summary';
       const lineCount = (n) => `${n} line${n === 1 ? '' : 's'}`;
       const grand = sum(items, 'amount'), units = sum(items, 'qty');
@@ -388,8 +407,9 @@ export const MGM_REPORTS = [
       };
       if (type === 'summary') return { ...base, columns: [num('sno', 'S.No.'), col('name', 'Name'), num('qty', 'Quantity'), money('amount', 'Total Amount')],
         rows: cats.map((c, i) => ({ sno: i + 1, name: c.name, qty: c.qty, amount: c.amount })), totals: { qty: units, amount: grand } };
-      const lineCols = [num('sno', 'Sl.No'), col('at', 'Bill Date', 'datetime'), col('uhid', 'Patient Id'), col('patient', 'Patient Name'), col('bill_no', 'Order No'), col('category', 'Category'), col('service', 'Service'),
-        num('qty', 'Qty'), col('doctor', 'Consultant Name'), col('disc', 'Is Discount Bill'), money('amount', 'Total')];
+      // a reviewer asks of every line: whose bill, OP or IP, under which doctor, who referred, who billed it
+      const lineCols = [num('sno', 'Sl.No'), col('at', 'Bill Date', 'datetime'), col('uhid', 'Patient Id'), col('patient', 'Patient Name'), col('visit', 'OP / IP'), col('bill_no', 'Order No'), col('category', 'Category'), col('service', 'Service'),
+        num('qty', 'Qty'), col('doctor', 'Consultant Name'), col('referred_by', 'Referred By'), col('billed_by', 'Billed By'), col('disc', 'Is Discount Bill'), money('amount', 'Total')];
       const sorted = [...items].sort((a, b) => a.category.localeCompare(b.category) || a.at.localeCompare(b.at));
       if (type === 'detailed') return { ...base, columns: lineCols, rows: sorted.map((r, i) => ({ sno: i + 1, ...r })), totals: { qty: units, amount: grand } };
       if (type === 'toggle') {
@@ -400,7 +420,7 @@ export const MGM_REPORTS = [
       }
       // doctor wise: one line per bill and category under each consultant, as the old register listed them
       const per = new Map();
-      for (const r of items) { const key = `${r.bid}|${r.category}`, cur = per.get(key) || { at: r.at, uhid: r.uhid, patient: r.patient, bill_no: r.bill_no, category: r.category, doctor: r.doctor, disc: 'No', amount: 0, _patient_id: r._patient_id, _bill_id: r._bill_id };
+      for (const r of items) { const key = `${r.bid}|${r.category}`, cur = per.get(key) || { at: r.at, uhid: r.uhid, patient: r.patient, visit: r.visit, bill_no: r.bill_no, category: r.category, doctor: r.doctor, referred_by: r.referred_by, billed_by: r.billed_by, disc: 'No', amount: 0, _patient_id: r._patient_id, _bill_id: r._bill_id };
         cur.amount = r2(cur.amount + r.amount); if (r.disc === 'YES') cur.disc = 'YES'; per.set(key, cur); }
       const detail = [...per.values()], rows = [];
       for (const name of [...new Set(detail.map((r) => r.doctor))].sort()) {
@@ -408,17 +428,58 @@ export const MGM_REPORTS = [
         rows.push({ _head: name, _note: lineCount(list.length), doctor: name, bill_no: lineCount(list.length), amount: sum(list, 'amount'), bold: true });
         for (const r of list) rows.push({ sno: ++n, _in: name, ...r });
       }
-      return { ...base, columns: [num('sno', 'Sl.No'), col('at', 'Bill Date', 'datetime'), col('uhid', 'Patient Id'), col('patient', 'Patient Name'), col('bill_no', 'Order No'), col('category', 'Category'),
-        col('doctor', 'Consultant Name'), col('disc', 'Is Discount Bill'), money('amount', 'Total')], rows, totals: { amount: grand }, collapsible: true, group_label: 'consultants', open_all: true, sortable: false };
+      return { ...base, columns: [num('sno', 'Sl.No'), col('at', 'Bill Date', 'datetime'), col('uhid', 'Patient Id'), col('patient', 'Patient Name'), col('visit', 'OP / IP'), col('bill_no', 'Order No'), col('category', 'Category'),
+        col('doctor', 'Consultant Name'), col('referred_by', 'Referred By'), col('billed_by', 'Billed By'), col('disc', 'Is Discount Bill'), money('amount', 'Total')], rows, totals: { amount: grand }, collapsible: true, group_label: 'consultants', open_all: true, sortable: false };
+    } },
+
+  { id: 'doctor_wise', group: 'Reception', title: 'Doctor-wise report — every charge under each doctor: OP, IP, lab, scans, procedures, pharmacy', perm: [R, 'reports.view', F],
+    filters: ['range', 'doctor', 'svc_category', 'encounter_type', 'biller', 'referral', 'report_type'],
+    options: { report_type: [['summary', 'Summary'], ['detailed', 'Detailed'], ['toggle', 'Toggle down']] },
+    run: (q) => {
+      const { from, to } = range(q);
+      // the same charge lines as the category-wise report, with the pharmacy counter bills, read under the doctor of the bill
+      const items = chargeLines(q, { pharmacy: true });
+      const type = ['detailed', 'toggle'].includes(q.report_type) ? q.report_type : 'summary';
+      const grand = sum(items, 'amount');
+      const cats = SERVICE_CATEGORIES.filter((c) => items.some((r) => r.category === c));
+      const key = (c) => `c${SERVICE_CATEGORIES.indexOf(c)}`;
+      const by = new Map();
+      for (const r of items) {
+        const d = by.get(r._doctor_id) || { doctor: r.doctor, _doctor_id: r._doctor_id, bills: new Set(), lines: 0, total: 0, ...Object.fromEntries(cats.map((c) => [key(c), 0])) };
+        d[key(r.category)] = r2(d[key(r.category)] + r.amount); d.total = r2(d.total + r.amount); d.lines++; d.bills.add(r.bid); by.set(r._doctor_id, d);
+      }
+      const doctors = [...by.values()].sort((a, b) => b.total - a.total || a.doctor.localeCompare(b.doctor));
+      // two doctors of one name are two lines: the second is told apart by a number
+      const named = new Map();
+      for (const d of doctors) { const n = (named.get(d.doctor) || 0) + 1; named.set(d.doctor, n); if (n > 1) d.doctor = `${d.doctor} (${n})`; }
+      const TITLE = { summary: 'Summary', detailed: 'Detailed', toggle: 'Toggle Down' }[type];
+      const base = {
+        heading: `Doctor Wise Report ${TITLE} from ${dmy(from)} to ${dmy(to)}${q.encounter_type ? ` in '${q.encounter_type}'` : ''}`,
+        subtitle: 'Every charge on the bills of the period, by bill date, under the doctor of the bill or of the visit. Amounts are the charge lines before any discount on the whole bill.',
+        print_kpis: false, print_note: false,
+        kpis: [kpi('Total amount', grand), kpi('Doctors', doctors.length, 'number'), kpi('Charge lines', items.length, 'number'), kpi('Bills', new Set(items.map((r) => r.bid)).size, 'number')],
+      };
+      if (type === 'summary') return { ...base, columns: [num('sno', 'S.No.'), col('doctor', 'Doctor'), num('bills', 'Bills'), ...cats.map((c) => money(key(c), c)), money('total', 'Total')],
+        rows: doctors.map((d, i) => ({ ...d, sno: i + 1, bills: d.bills.size })), category_keys: Object.fromEntries(cats.map((c) => [key(c), c])),
+        totals: { bills: new Set(items.map((r) => r.bid)).size, ...Object.fromEntries(cats.map((c) => [key(c), sum(doctors, key(c))])), total: grand } };
+      const lineCols = [num('sno', 'Sl.No'), col('doctor', 'Doctor'), col('at', 'Bill Date', 'datetime'), col('uhid', 'Patient Id'), col('patient', 'Patient Name'), col('visit', 'OP / IP'), col('bill_no', 'Bill No'),
+        col('category', 'Category'), col('service', 'Service'), num('qty', 'Qty'), col('referred_by', 'Referred By'), col('billed_by', 'Billed By'), col('disc', 'Is Discount Bill'), money('amount', 'Total')];
+      const order = new Map(doctors.map((d, i) => [d._doctor_id, i]));
+      const sorted = [...items].sort((a, b) => order.get(a._doctor_id) - order.get(b._doctor_id) || a.category.localeCompare(b.category) || a.at.localeCompare(b.at));
+      if (type === 'detailed') return { ...base, columns: lineCols, rows: sorted.map((r, i) => ({ sno: i + 1, ...r })), totals: { qty: sum(items, 'qty'), amount: grand } };
+      const rows = [], lineCount = (n) => `${n} line${n === 1 ? '' : 's'}`;
+      for (const d of doctors) { let n = 0; rows.push({ _head: d.doctor, _note: lineCount(d.lines), doctor: d.doctor, amount: d.total, bold: true }); for (const r of sorted) if (r._doctor_id === d._doctor_id) rows.push({ sno: ++n, _in: d.doctor, ...r }); }
+      return { ...base, columns: lineCols, rows, totals: { amount: grand }, collapsible: true, group_label: 'doctors', sortable: false };
     } },
 
   { id: 'referral_statement', group: 'Finance', title: 'Referral statement — patient, referred by, final, discount, proceeds', perm: F, filters: ['range'],
     run: (q) => { const { from, to } = range(q);
-      const rows = all(`SELECT min(b.bill_date) d, p.uhid, p.name patient, coalesce(rd.name, rh.name) referred_by, CASE WHEN rd.id IS NOT NULL THEN rd.kind ELSE rh.kind END source_kind,
+      const ref = +q.x?.referral_id || 0;   // one referrer, opened from their line on the referral summary
+      const rows = all(`SELECT min(b.bill_date) d, p.id _patient_id, p.uhid, p.name patient, coalesce(rd.name, rh.name) referred_by, CASE WHEN rd.id IS NOT NULL THEN rd.kind ELSE rh.kind END source_kind,
           round(sum(b.gross + b.tax),2) final, round(sum(b.discount),2) disc, round(sum(b.total),2) proceeds, round(sum(b.paid),2) paid,
           group_concat(DISTINCT b.bill_type || CASE WHEN b.payer_type IN ('self','credit') THEN '' ELSE ' ' || upper(b.payer_type) END) remarks
         FROM bills b JOIN patients p ON p.id=b.patient_id LEFT JOIN referral_sources rd ON rd.id=p.referral_doctor_id LEFT JOIN referral_sources rh ON rh.id=p.referral_hospital_id
-        WHERE b.status<>'cancelled' AND (rd.id IS NOT NULL OR rh.id IS NOT NULL) AND b.bill_date BETWEEN ? AND ? GROUP BY p.id ORDER BY d, p.id`, from, to).map((r, i) => ({ sno: i + 1, ...r }));
+        WHERE b.status<>'cancelled' AND (rd.id IS NOT NULL OR rh.id IS NOT NULL) ${ref ? 'AND (rd.id=? OR rh.id=?)' : ''} AND b.bill_date BETWEEN ? AND ? GROUP BY p.id ORDER BY d, p.id`, ...(ref ? [ref, ref] : []), from, to).map((r, i) => ({ sno: i + 1, ...r }));
       return { subtitle: 'One line per referred patient billed in the period. Proceeds = final − discount. The amount paid to the referrer is not stored in the HMS; enter it under Expenses with a "cut" head so it shows in Cuts and payouts.',
         kpis: [kpi('Patients', rows.length, 'number'), kpi('Final', sum(rows, 'final')), kpi('Discount', sum(rows, 'disc')), kpi('Proceeds', sum(rows, 'proceeds'))],
         columns: [num('sno', 'S.No'), date('d', 'Date'), col('uhid', 'UHID'), col('patient', 'Patient name'), col('referred_by', 'Doctor / referred by'), money('final', 'Final'), money('disc', 'Disc'), money('proceeds', 'Proce'), col('remarks', 'Remarks'), money('paid', 'Paid by patient')],

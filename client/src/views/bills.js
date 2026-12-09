@@ -165,7 +165,7 @@ export async function openBill(id, after) {
   for(const item of b.items){const key=item.admission_charge_id?`plan:${item.admission_charge_id}:${item.rate}`:`item:${item.id}`;if(!grouped.has(key))grouped.set(key,{name:item.admission_charge_id?item.description.replace(/\s+—\s+day\s+\d+.*$/i,''):item.description,unit:item.charge_unit || 'once',qty:0,rate:item.rate,discount:0,amount:0});const row=grouped.get(key);row.qty+=Number(item.qty || 0);row.discount+=Number(item.discount || 0);row.amount+=Number(item.amount || 0);}
   drawer({
     title: b.bill_no, subtitle: `${esc(b.patient_name)} · ${esc(b.uhid)} · ${fmtDateTime(b.created_at)}`, width: 'bill-detail-panel',
-    body: `<div class="p-5 space-y-4 bill-detail-content">
+    body: `<div class="p-5 space-y-4 bill-detail-content" data-about="bill:${+b.id}">
       <div class="flex flex-wrap items-center gap-2">${billStatus(b)}<span class="pill-neutral">${esc(b.bill_type)}</span>
         ${b.encounter_no ? `<a href="/visit/${b.encounter_id}" class="btn-ghost btn-xs">Visit ${esc(b.encounter_no)}</a>` : ''}
         <a href="/patient/${b.patient_id}" class="btn-ghost btn-xs">Patient record</a></div>

@@ -15,6 +15,8 @@ import {
 } from './accounting.js';
 import { range as mrange } from './metrics.js';
 import { EXTRA_REPORTS } from './report-defs.js';
+import { LIST_REPORTS, narrowedText } from './report-lists.js';
+import { attachOpens } from './report-open.js';
 
 const r2 = (v) => Math.round((+v + Number.EPSILON) * 100) / 100;
 const MODE_LABEL = {
@@ -162,7 +164,7 @@ export const REPORTS = [
       const w = ["v.voucher_date BETWEEN ? AND ?", "a.subtype='revenue'", "v.source='bill'"], args = [q.from, q.to];
       if (q.segment) { w.push('l.segment=?'); args.push(q.segment); }
       if (q.category) { w.push('l.category=?'); args.push(q.category); }
-      const rows = all(`SELECT coalesce(u.name,'Unassigned') doctor, coalesce(d.name,'Unassigned') department, count(DISTINCT b.encounter_id) visits,
+      const rows = all(`SELECT u.id _doctor_id, coalesce(u.name,'Unassigned') doctor, coalesce(d.name,'Unassigned') department, count(DISTINCT b.encounter_id) visits,
           round(sum(l.credit - l.debit),2) revenue,
           round(sum(CASE WHEN l.segment IN ('OP','ER') THEN l.credit - l.debit ELSE 0 END),2) consultation,
           round(sum(CASE WHEN l.segment IN ('LAB','IMAGING') THEN l.credit - l.debit ELSE 0 END),2) diagnostics
@@ -183,7 +185,7 @@ export const REPORTS = [
     run: (q) => {
       const w = ["v.voucher_date BETWEEN ? AND ?", "a.type='expense'"], args = [q.from, q.to];
       if (q.segment) { w.push('l.segment=?'); args.push(q.segment); }
-      const rows = all(`SELECT a.code, a.name, a.subtype, round(sum(l.debit-l.credit),2) amount
+      const rows = all(`SELECT a.id _account_id, a.code, a.name, a.subtype, round(sum(l.debit-l.credit),2) amount
         FROM journal_lines l JOIN journal_vouchers v ON v.id=l.voucher_id JOIN accounts a ON a.id=l.account_id
         WHERE ${w.join(' AND ')} GROUP BY a.id HAVING abs(amount) >= 0.01 ORDER BY amount DESC`, ...args);
       return { columns: [col('code', 'Code'), col('name', 'Expense head'), money('amount', 'Amount')], rows, total: ['amount'],
@@ -366,7 +368,7 @@ export const REPORTS = [
       rows: modeReconciliation(q), total: ['collected', 'posted', 'difference', 'settled', 'pending'] }) },
   { id: 'gst_summary', group: 'Finance', title: 'GST summary (input vs output)', perm: FIN, filters: ['range'],
     run: (q) => {
-      const rows = all(`SELECT a.name, a.subtype, round(sum(l.debit),2) debit, round(sum(l.credit),2) credit
+      const rows = all(`SELECT a.id _account_id, a.name, a.subtype, round(sum(l.debit),2) debit, round(sum(l.credit),2) credit
         FROM journal_lines l JOIN journal_vouchers v ON v.id=l.voucher_id JOIN accounts a ON a.id=l.account_id
         WHERE a.subtype IN ('tax_input','tax_output') AND v.voucher_date BETWEEN ? AND ? GROUP BY a.id ORDER BY a.code`, q.from, q.to)
         .map((r) => ({ ...r, net: r.subtype === 'tax_input' ? r2(r.debit - r.credit) : r2(r.credit - r.debit) }));
@@ -440,6 +442,8 @@ export function presetRange(preset, from, to) {
 }
 
 REPORTS.push(...EXTRA_REPORTS);
+// the lists behind the figures: opened from a line of a report, never from the menu
+REPORTS.push(...LIST_REPORTS);
 
 /** The list behind a figure on a dashboard is open to whoever may open that dashboard (it is the same data, listed). */
 const DASH_LISTS = {
@@ -454,7 +458,18 @@ for (const [right, ids] of Object.entries(DASH_LISTS)) for (const id of ids) { c
 const allowed = (user, r) => (Array.isArray(r.perm) ? r.perm.some((p) => can(user, p)) : can(user, r.perm));
 
 export function catalog(user) {
-  return REPORTS.filter((r) => allowed(user, r)).map(({ id, group, title, filters }) => ({ id, group, title, filters }));
+  return REPORTS.filter((r) => !r.hidden && allowed(user, r)).map(({ id, group, title, filters, options }) => ({ id, group, title, filters, ...(options ? { options } : {}) }));
+}
+
+/** What a line of a report asked its list for: the `x_…` keys of a link, kept apart from the filters a person chooses. */
+function narrowing(query) {
+  const x = {};
+  for (const [k, v] of Object.entries(query || {})) {
+    if (!/^x_[a-z_]{1,24}$/.test(k) || v === undefined || v === null || typeof v === 'object') continue;
+    const s = String(v).trim().slice(0, 160);
+    if (s) x[k.slice(2)] = s;
+  }
+  return x;
 }
 
 const REPORT_TYPE_LABEL = { summary: 'Summary', detailed: 'Detailed', toggle: 'Toggle down', doctor: 'Doctor wise' };
@@ -478,6 +493,7 @@ function filtersText(r, q) {
   if (has('account') && q.account_id) parts.push(`Account: ${name("SELECT code || ' · ' || name FROM accounts WHERE id=?", q.account_id)}`);
   if (has('store') && q.store) parts.push(`Store: ${q.store}`);
   if (has('company') && q.company) parts.push(`Company: ${q.company}`);
+  parts.push(...narrowedText(q.x));
   return parts.join(' · ');
 }
 
@@ -508,11 +524,15 @@ export function runReport(user, id, query) {
     company: String(query.company || '').trim().slice(0, 120) || null,
   };
   if (query.department) q.department = String(query.department);
+  q.x = narrowing(query);
   const out = r.run(q, user);
+  // every line says what it opens: the record it names, or the list that adds up to it
+  attachOpens(r, q, out, user, (id) => { const t = REPORTS.find((y) => y.id === id); return !!t && allowed(user, t); });
+  if (q.from <= '2000-01-01' && out.no_period === undefined) out.no_period = true;   // a list of everything up to a day has no "from"
   // a report may give a total of its own (a bill listed on two receipts is counted once); the rest are added up here
   const add = (t) => { const totals = { ...(t.totals || {}) }; for (const k of t.total || []) if (totals[k] === undefined) totals[k] = r2(t.rows.reduce((s, row) => s + (+row[k] || 0), 0)); return totals; };
   for (const b of out.blocks || []) b.totals = add(b);
-  return { id, title: r.title, group: r.group, filters: r.filters, ...q, generated_at: localStamp(), printed_by: user?.name || '', filters_text: filtersText(r, q), ...out, totals: add(out) };
+  return { id, title: r.title, group: r.group, filters: r.filters, ...(r.hidden ? { hidden: true } : {}), ...q, generated_at: localStamp(), printed_by: user?.name || '', filters_text: filtersText(r, q), ...out, totals: add(out) };
 }
 
 export { naturalBalance, SEGMENT_LABEL, MODE_LABEL };

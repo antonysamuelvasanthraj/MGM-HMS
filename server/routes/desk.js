@@ -89,7 +89,7 @@ function reception(date, userId) {
 
 function pharmacy(date, userId) {
   const rec = receipts('pharmacy', date, userId);
-  const sales = all(`SELECT b.bill_no, b.bill_type, b.status bill_status, bi.created_at, p.name patient_name, p.uhid,
+  const sales = all(`SELECT b.bill_no, b.bill_type, b.status bill_status, bi.created_at, p.id patient_id, p.name patient_name, p.uhid,
       coalesce(m.name, bi.description) item, m.code, mb.batch_no, mb.expiry, mb.location, bi.qty, bi.rate, bi.amount, bi.category,
       (SELECT group_concat(DISTINCT mode) FROM payments x WHERE x.bill_id=b.id AND x.cancelled=0) modes, b.balance
     FROM bill_items bi JOIN bills b ON b.id=bi.bill_id JOIN patients p ON p.id=b.patient_id

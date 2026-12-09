@@ -9,6 +9,7 @@ import { renderSidebar, initSidebarChrome } from './shell/sidebar.js';
 import { startRouter, navigate, render } from './router.js';
 import { watchAppUpdates } from './app-updates.js';
 import { installInputBehavior } from './input-behavior.js';
+import { startOpenLines } from './open-line.js';
 
 boot();
 watchAppUpdates();
@@ -220,6 +221,7 @@ function showShell() {
   initTopbar();
   connect();
   wireRealtime();
+  startOpenLines();   // a patient, a bill number, a receipt or a report line opens what it names, on every screen
   startRouter();
 
   setInterval(() => { $('#clock').textContent = new Date().toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', hour12: true }); }, 1000);

@@ -39,6 +39,18 @@ anyone (or anything) editing the code.
   (`filters_text`). Never add another report table, print or export. A folded report marks its rows `_head` / `_in`.
 - **A figure on a dashboard opens the list behind it** with `openReport()`, and the list adds up to the figure. Who may open
   such a list comes from `DASH_LISTS` in `server/reports.js`; `tools/report-sheet-test.mjs` keeps figure and list together.
+- **A line that names something opens it, through one handler:** `client/src/open-line.js`. A report line carries its target from the
+  server (`row._open`, decided only in `server/report-open.js`); a total opens one of the hidden lists of `server/report-lists.js`,
+  narrowed by `x_*` keys (read as `q.x`, named on the print by `narrowedText()`). Every other table is read as it is drawn: its codes
+  (patient id, bill, receipt, IP number, visit, voucher, GRN, order) are resolved by right in `server/open-line.js` (`POST /open/resolve`).
+  A code written in a heading or a card is read the same way (never the record the screen is itself about; a press there asks first
+  when leaving would lose something typed and not saved). An IP number opens the bill of that stay, a patient id the patient record.
+  Never write a click handler for this in a view — a code on the line, a row's own Open button, `data-pt` from `renderRows()` or
+  `opens()` on an element is enough. The list adds up to the figure, a figure of nothing opens nothing, what is offered can be opened by
+  that login, and no list query uses the value `all` (the browser's `qs()` drops it); `tools/report-open-test.mjs` keeps it.
+- **A charge line is read in one place for the reviews:** `chargeLines()` in `server/report-mgm.js` (whose bill, OP or IP, doctor,
+  referred by, billed by, category) — the category-wise and doctor-wise reports read it there in every type, and a summary line
+  opens the same report in its detailed type.
 - **The running bill of a stay is read in one place:** `stayAccount()` in `server/stay-account.js` (every bed and room, theatre
   cases, daily and added charges, each bill line by day, receipts), drawn in the patient record by `client/src/stay-account.js`.
   It is a screen, not a paper. A bed left before its first bed-day began is never billed (`NOT_BEGUN` in `server/ipd-charges.js`);

@@ -6,7 +6,7 @@
  * This is a screen, not a paper: the printed stay bill is built in bill-print.js like every other money paper.
  */
 import {
-  api, apiError, can, state, navigate, esc, bind, toast, modal, pill, money,
+  api, apiError, can, state, navigate, esc, bind, toast, modal, pill, money, closeLayers,
   fmtDate, fmtDateTime, fmtTime, todayISO, modeLabel, receiptKind,
 } from './views/_kit.js';
 import { collectBill } from './collect.js';
@@ -258,12 +258,13 @@ export const stayAccountUnavailable = () => '<section class="card p-4" data-stay
  * stay() gives the account now on screen, patient() the patient, after() refreshes whatever is behind.
  * addCharge(stay), when given, opens the billing page for "Add charge"; without it the small charge window opens.
  */
-export function wireStayAccount(root, { stay, patient, after, close = null, addCharge = null }) {
+export function wireStayAccount(root, { stay, patient, after, close = null, addCharge = null, stack = false }) {
   const leave = () => { close?.(); };
   const stayRef = (s) => ({ id: s.admission.id, patient_name: patient()?.name || '', ip_no: s.admission.ip_no, admitted_at: s.admission.admitted_at });
-  bind(root, 'click', '[data-sa-collect]', (_e, b) => { leave(); return collectBill(+b.dataset.saCollect, after); });
+  // opened on top of a list: the payment window goes on top of that list too, and the list is still there afterwards
+  bind(root, 'click', '[data-sa-collect]', (_e, b) => { leave(); return collectBill(+b.dataset.saCollect, after, { stack }); });
   bind(root, 'click', '[data-sa-print]', async (_e, b) => { const { printBill } = await import('./views/bills.js'); return printBill(+b.dataset.saPrint); });
-  bind(root, 'click', '[data-sa-bill]', (_e, b) => { leave(); navigate(`/bill/${b.dataset.saBill}`); });
+  bind(root, 'click', '[data-sa-bill]', (_e, b) => { leave(); if (close) closeLayers(); navigate(`/bill/${b.dataset.saBill}`); });
   bind(root, 'click', '[data-sa-receipt]', async (_e, b) => {
     try { const [rc, { receiptDoc, showDoc }] = await Promise.all([api.get(`/payments/${b.dataset.saReceipt}/receipt`), import('./bill-print.js')]); showDoc(receiptDoc(rc)); }
     catch (e) { apiError(e, 'Could not open the receipt'); } });
@@ -282,16 +283,22 @@ export function wireStayAccount(root, { stay, patient, after, close = null, addC
     if (card) dayState.set(`${card.dataset.stayAccount}:${d.dataset.stayDay}`, !d.open); });
 }
 
-/** An earlier (or any) stay of the patient, in a window. */
-export async function openStayAccount(patient, admissionId, after) {
+/** An earlier (or any) stay of the patient, in a window. `stack` keeps the window it was opened from (a line of a list). */
+export async function openStayAccount(patient, admissionId, after, { stack = false } = {}) {
   let s;
   try { s = await api.get(`/patients/${patient.id}/stay-account?admission_id=${admissionId}`); } catch (e) { apiError(e, 'Could not open the bill of this stay'); return; }
   if (!s?.admission) { toast('No in-patient bill was found for this stay', 'info'); return; }
+  // opened from a line that only knew the stay: the name comes with the account
+  patient = { ...(s.patient || {}), ...patient, name: patient.name || s.patient?.name || '', uhid: patient.uhid || s.patient?.uhid || '' };
   modal({
-    title: `${s.running ? 'Running in-patient bill' : 'In-patient bill'} — ${s.admission.ip_no}`, subtitle: `${esc(patient.name || '')}${patient.uhid ? ` · ${esc(patient.uhid)}` : ''} · ${headLine(s)}`, size: 'xl',
+    stack, title: `${s.running ? 'Running in-patient bill' : 'In-patient bill'} — ${s.admission.ip_no}`, subtitle: `${esc(patient.name || '')}${patient.uhid ? ` · ${esc(patient.uhid)}` : ''} · ${headLine(s)}`, size: 'xl',
     body: `<div data-stay-account="${s.admission.id}">${stayAccountBody(s, { inWindow: true })}</div>`,
     footer: `<button class="btn-secondary" data-close>Close</button>${actions(s, { inWindow: true })}`,
     // bound on this window's own box (the layer behind it is shared by every window, and would keep the buttons of an earlier one)
-    onMount(root, close) { wireStayAccount(root.querySelector('[role=dialog]') || root, { stay: () => s, patient: () => patient, after: () => after?.(), close }); },
+    onMount(root, close) {
+      const win = root.querySelector('[role=dialog]');
+      if (win) win.dataset.about = `stay:${+s.admission.id}`;   // its own IP number, written inside it, is not offered again (open-line.js)
+      wireStayAccount(win || root, { stay: () => s, patient: () => patient, after: () => after?.(), close, stack });
+    },
   });
 }

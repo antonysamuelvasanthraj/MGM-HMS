@@ -14,6 +14,7 @@ import {
 } from '../accounting.js';
 import { receiveSettlement, cancelSettlement, PAYERS, MODE_LABEL } from '../payments.js';
 import { catalog, runReport, receivableBalances, modeReconciliation, presetRange } from '../reports.js';
+import { resolveCodes } from '../open-line.js';
 import * as M from '../metrics.js';
 import {collectionPolicy} from '../collection-policy.js';
 
@@ -405,6 +406,12 @@ accounts.get('/reports/run/:id', requireAuth, h((req) => {
   const out = runReport(req.user, req.params.id, req.query);
   if (out.error) fail(out.status, out.error);
   return out;
+}));
+
+/* A patient id, a bill number, a receipt number, an IP number … on any screen: what each one names, for this login (see client/src/open-line.js). */
+accounts.post('/open/resolve', requireAuth, h((req) => {
+  const codes = Array.isArray(req.body?.codes) ? req.body.codes : [];
+  return { found: resolveCodes(req.user, codes) };
 }));
 
 accounts.post('/reports/export/:id', requireAuth, h(req=>{
