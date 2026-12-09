@@ -59,7 +59,8 @@ anyone (or anything) editing the code.
   (visits, patients, stays, bills, charge lines, receipts, pharmacy sale lines, stock): columns, conditions, a grouping with sums, the
   reader's filters, order and length — all checked by `cleanDefinition()` and applied to the lines in JavaScript. It is kept in
   `custom_reports`, runs through `runReport()` as `custom_<id>` (same sheet, print, files, lines that open by right), and a summary line
-  opens the same report as a list (`x_flat`, `x_ga`, `x_gb`). A data set belongs to a desk: a reception data set never reads a pharmacy
+  opens the same report as a list (`x_flat`, `x_ga`, `x_gb`). A field that holds a code (stage, status, payer, payment mode) is a `C()` field: it is
+  shown in words everywhere (`words()`), and a condition kept with the code means the same. A data set belongs to a desk: a reception data set never reads a pharmacy
   bill, and its report may only be given to its own right or a narrower circle (`RIGHTS`). To offer more, add a data set there — never a
   free query. Building needs `admin.write`; every change is audited. `tools/report-builder-test.mjs` keeps it.
 - **The running bill of a stay is read in one place:** `stayAccount()` in `server/stay-account.js` (every bed and room, theatre

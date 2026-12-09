@@ -19,11 +19,23 @@ import { fail } from './lib.js';
 import { can } from './auth.js';
 import { chargeLines, SERVICE_CATEGORIES } from './report-mgm.js';
 import { pharmacySaleLines } from './report-defs.js';
-import { tagReceiptRows } from './payments.js';
+import { tagReceiptRows, MODE_LABEL } from './payments.js';
 import { receiptDeskSql } from './receipt-desk.js';
 
 const r2 = (v) => Math.round((+v || 0) * 100) / 100;
+const text = (v) => (v === null || v === undefined ? '' : String(v)).trim();
+/**
+ * A code kept in a table, in the words a reader knows: a payment mode or a payer by its name (MODE_LABEL of payments.js),
+ * the few codes that are short forms by theirs, anything else with spaces and a capital ("services_pending" → "Services
+ * pending"). A list of codes ("cash,upi") is worded one by one; words already written stay as they are.
+ */
+const CODE_WORDS = { followup: 'Follow-up', in_consult: 'In consultation', lama: 'LAMA', dama: 'DAMA', daycare: 'Day care' };
+const own = (o, k) => (Object.hasOwn(o, k) ? o[k] : '');
+const word = (s) => own(MODE_LABEL, s) || own(CODE_WORDS, s) || s[0].toUpperCase() + s.slice(1).replace(/_/g, ' ');
+const words = (v) => text(v).split(',').map((s) => s.trim()).filter(Boolean).map(word).join(', ');
 const T = (key, label, more = {}) => ({ key, label, type: 'text', ...more });
+/** A text field that holds a code (a stage, a status, a payer, a payment mode): the report shows it in words, see words(). */
+const C = (key, label, more = {}) => ({ key, label, type: 'text', code: true, ...more });
 const M = (key, label, more = {}) => ({ key, label, type: 'money', ...more });
 const N = (key, label, more = {}) => ({ key, label, type: 'number', ...more });
 const D = (key, label, more = {}) => ({ key, label, type: 'date', ...more });
@@ -67,9 +79,9 @@ const DATASETS = {
     hint: 'One line a visit: every OP, emergency and in-patient registration of the period. Cancelled registrations are left out.',
     filters: ['doctor', 'patient'], defaults: ['visit_date', 'encounter_no', 'uhid', 'patient', 'kind', 'doctor', 'department', 'category', 'payment_status'],
     fields: [D('visit_date', 'Visit date'), T('month', 'Month'), T('encounter_no', 'Visit no'), T('token', 'Token'), T('uhid', 'Patient id'), T('patient', 'Patient name'), T('gender', 'Gender', { values: GENDERS }),
-      N('age', 'Age', { sum: false }), T('mobile', 'Mobile'), T('city', 'City / village'), T('kind', 'Visit kind', { values: held('encounters', 'kind') }), T('visit_type', 'New or follow-up', { values: held('encounters', 'visit_type') }),
-      T('doctor', 'Doctor', { values: DOCTORS }), T('department', 'Department', { values: DEPARTMENTS }), T('category', 'Patient category', { values: [...PAYER, 'Free'] }),
-      T('payment_status', 'Payment of the visit', { values: held('encounters', 'payment_status') }), T('stage', 'Stage', { values: held('encounters', 'stage', "AND stage<>'cancelled'") }), T('registered_by', 'Registered by', { values: USERS }),
+      N('age', 'Age', { sum: false }), T('mobile', 'Mobile'), T('city', 'City / village'), T('kind', 'Visit kind', { values: held('encounters', 'kind') }), C('visit_type', 'New or follow-up', { values: held('encounters', 'visit_type') }),
+      T('doctor', 'Doctor', { values: DOCTORS }), T('department', 'Department', { values: DEPARTMENTS }), C('category', 'Patient category', { values: PAYER }),
+      C('payment_status', 'Payment of the visit', { values: held('encounters', 'payment_status') }), C('stage', 'Stage', { values: held('encounters', 'stage', "AND stage<>'cancelled'") }), T('registered_by', 'Registered by', { values: USERS }),
       M('billed', 'Billed on the visit'), M('paid', 'Paid on the visit')],
     rows(q) {
       const w = [], a = [q.from, q.to];
@@ -90,7 +102,7 @@ const DATASETS = {
     hint: 'One line a patient registered in the period, with where they come from and who referred them.',
     filters: ['patient'], defaults: ['registered_on', 'uhid', 'patient', 'gender', 'age', 'mobile', 'city', 'category'],
     fields: [D('registered_on', 'Registered on'), T('month', 'Month'), T('uhid', 'Patient id'), T('patient', 'Patient name'), T('gender', 'Gender', { values: GENDERS }), N('age', 'Age', { sum: false }),
-      T('mobile', 'Mobile'), T('city', 'City / village'), T('district', 'District'), T('state', 'State'), T('blood_group', 'Blood group'), T('category', 'Patient category', { values: PAYER }),
+      T('mobile', 'Mobile'), T('city', 'City / village'), T('district', 'District'), T('state', 'State'), T('blood_group', 'Blood group'), C('category', 'Patient category', { values: PAYER }),
       T('referral_doctor', 'Referred by (doctor)'), T('referral_hospital', 'Referred by (hospital)'), T('registered_by', 'Registered by', { values: USERS }), N('visits', 'Visits so far')],
     rows(q) {
       const w = [], a = [q.from, q.to];
@@ -110,7 +122,8 @@ const DATASETS = {
     filters: ['doctor', 'patient'], defaults: ['ip_no', 'uhid', 'patient', 'consultant', 'ward', 'bed', 'admitted_on', 'discharged_on', 'days', 'status', 'billed', 'balance'],
     fields: [T('ip_no', 'IP no'), D('admitted_on', 'Admitted on'), DT('admitted_at', 'Admitted at'), D('discharged_on', 'Discharged on'), T('month', 'Month of admission'), T('uhid', 'Patient id'), T('patient', 'Patient name'),
       T('gender', 'Gender', { values: GENDERS }), N('age', 'Age', { sum: false }), T('mobile', 'Mobile'), T('consultant', 'Consultant', { values: DOCTORS }), T('ward', 'Ward', { values: WARDS }), T('bed', 'Bed'),
-      T('category', 'Patient category', { values: held('admissions', 'financial_category') }), T('admission_type', 'Admission type', { values: held('admissions', 'admission_type') }), T('status', 'Status', { values: held('admissions', 'status', "AND status<>'requested'") }), T('outcome', 'Outcome'), T('diagnosis', 'Diagnosis'),
+      C('category', 'Patient category', { values: held('admissions', 'financial_category') }), C('admission_type', 'Admission type', { values: held('admissions', 'admission_type') }), C('status', 'Status', { values: held('admissions', 'status', "AND status<>'requested'") }),
+      C('outcome', 'Outcome', { values: held('admissions', 'discharge_type') }), T('diagnosis', 'Diagnosis'),
       N('days', 'Days'), M('billed', 'Bill amount'), M('paid', 'Paid'), M('balance', 'Balance')],
     rows(q) {
       const w = [], a = [q.from, q.to];
@@ -131,9 +144,9 @@ const DATASETS = {
     hint: 'One line a bill of the reception desks: OP, lab, scan, procedure and in-patient bills. Cancelled bills are left out; pharmacy bills are in “Pharmacy sale lines”.',
     filters: ['doctor', 'biller', 'encounter_type', 'category', 'patient'], defaults: ['bill_date', 'bill_no', 'uhid', 'patient', 'bill_type', 'doctor', 'gross', 'discount', 'total', 'paid', 'balance', 'status'],
     fields: [D('bill_date', 'Bill date'), DT('created_at', 'Billed at'), T('month', 'Month'), T('bill_no', 'Bill no'), T('bill_type', 'Bill type', { values: BILL_TYPES }),
-      T('visit', 'OP / IP', { values: ['OP', 'IP'] }), T('uhid', 'Patient id'), T('patient', 'Patient name'), T('mobile', 'Mobile'), T('category', 'Patient category', { values: PAYER }), T('doctor', 'Doctor', { values: DOCTORS }),
+      T('visit', 'OP / IP', { values: ['OP', 'IP'] }), T('uhid', 'Patient id'), T('patient', 'Patient name'), T('mobile', 'Mobile'), C('category', 'Patient category', { values: PAYER }), T('doctor', 'Doctor', { values: DOCTORS }),
       T('department', 'Department', { values: DEPARTMENTS }), T('billed_by', 'Billed by', { values: USERS }), M('gross', 'Gross'), M('discount', 'Discount'), M('total', 'Net'), M('paid', 'Paid'), M('covered', 'Payer'),
-      M('free', 'Free'), M('balance', 'Due'), T('status', 'Status', { values: held('bills', 'status', "AND status<>'cancelled'") }), T('discount_reason', 'Discount reason'), T('modes', 'Paid by')],
+      M('free', 'Free'), M('balance', 'Due'), C('status', 'Status', { values: held('bills', 'status', "AND status<>'cancelled'") }), T('discount_reason', 'Discount reason'), C('modes', 'Paid by')],
     rows(q) {
       const w = [], a = [q.from, q.to];
       if (q.doctor_id) { w.push('coalesce(b.doctor_id, e.doctor_id)=?'); a.push(q.doctor_id); }
@@ -166,7 +179,7 @@ const DATASETS = {
     hint: 'One line a receipt of the reception desks: advances, payments and refunds (a refund is in minus). Cancelled receipts are left out; pharmacy receipts are not in it.',
     filters: ['cashier', 'mode', 'encounter_type', 'patient'], defaults: ['pay_date', 'receipt_no', 'uhid', 'patient', 'bill_no', 'kind', 'mode', 'amount', 'received_by'],
     fields: [D('pay_date', 'Paid date'), DT('created_at', 'Received at'), T('month', 'Month'), T('receipt_no', 'Receipt no'), T('bill_no', 'Bill no'), T('bill_type', 'Bill type', { values: BILL_TYPES }),
-      T('visit', 'OP / IP', { values: ['OP', 'IP'] }), T('uhid', 'Patient id'), T('patient', 'Patient name'), T('kind', 'Receipt type', { values: ['Advance', 'Payment', 'Refund'] }), T('mode', 'Payment mode', { values: MODES }),
+      T('visit', 'OP / IP', { values: ['OP', 'IP'] }), T('uhid', 'Patient id'), T('patient', 'Patient name'), T('kind', 'Receipt type', { values: ['Advance', 'Payment', 'Refund'] }), C('mode', 'Payment mode', { values: MODES }),
       T('reference', 'Reference'), M('amount', 'Amount'), T('received_by', 'Received by', { values: USERS }), T('counter', 'Counter')],
     rows(q) {
       const w = [], a = [q.from, q.to];
@@ -223,7 +236,8 @@ const OP_WORDS = { is: 'is', is_not: 'is not', contains: 'contains', empty: 'is 
 const BLANK = '(blank)';
 /** The most lines a list sends to the browser. Its count and totals are still those of every line, and it says so. */
 const MAX_LINES = 20000;
-const text = (v) => (v === null || v === undefined ? '' : String(v)).trim();
+/** The values a condition on a field can choose from, as the report shows them (a code in words). */
+const valuesOf = (f) => { const list = typeof f.values === 'function' ? f.values() : f.values; return f.code ? [...new Set(list.map(words).filter(Boolean))] : list; };
 
 /** Everything the builder screen offers: the data sets with their fields, filters and rights. No SQL leaves the server. */
 export function builderMeta() {
@@ -231,7 +245,7 @@ export function builderMeta() {
     datasets: Object.values(DATASETS).map((ds) => ({ id: ds.id, label: ds.label, unit: ds.unit, hint: ds.hint, period: ds.period, defaults: ds.defaults,
       rights: rightsOf(ds).map((r) => [r, RIGHTS[r]]), filters: ds.filters.map((k) => [k, FILTERS[k][0]]),
       fields: ds.fields.map((f) => ({ key: f.key, label: f.label, type: f.type, group: groupable(f), sum: summable(f), ops: OPS[f.type].map((o) => [o, OP_WORDS[o]]),
-        ...(f.values ? { values: typeof f.values === 'function' ? f.values() : f.values } : {}) })) })),
+        ...(f.values ? { values: valuesOf(f) } : {}) })) })),
     limits: { columns: 30, group: 2, measures: 10, conditions: 10, lines: 5000 },
   };
 }
@@ -243,7 +257,8 @@ function cleanCondition(byKey, c) {
   if (['empty', 'not_empty'].includes(op)) return { field: f.key, op };
   if (f.type === 'text') {
     if (op === 'contains') { const value = text(c.value).slice(0, 80); if (!value) fail(400, 'report_condition_value_required', { field: f.label }); return { field: f.key, op, value }; }
-    const values = [...new Set((Array.isArray(c.values) ? c.values : [c.value]).map((v) => text(v).slice(0, 80)).filter(Boolean))].slice(0, 30);
+    // a code is kept in the words the report shows ("debit_card" and "Debit card" are one value)
+    const values = [...new Set((Array.isArray(c.values) ? c.values : [c.value]).map((v) => (f.code ? words(v) : text(v)).slice(0, 80)).filter(Boolean))].slice(0, 30);
     if (!values.length) fail(400, 'report_condition_value_required', { field: f.label });
     return { field: f.key, op, values };
   }
@@ -301,8 +316,9 @@ function passes(byKey, where) {
     if (c.op === 'empty') return (l) => text(l[c.field]) === '';
     if (c.op === 'not_empty') return (l) => text(l[c.field]) !== '';
     if (f.type === 'text') {
-      if (c.op === 'contains') { const needle = c.value.toLowerCase(); return (l) => text(l[c.field]).toLowerCase().includes(needle); }
-      const set = new Set(c.values.map((v) => v.toLowerCase()));
+      // the lines hold a code in words already (runCustom); a condition kept with the code itself still means the same
+      if (c.op === 'contains') { const needle = (f.code ? c.value.replace(/_/g, ' ') : c.value).toLowerCase(); return (l) => text(l[c.field]).toLowerCase().includes(needle); }
+      const set = new Set(c.values.map((v) => (f.code ? words(v) : v).toLowerCase()));
       return c.op === 'is' ? (l) => set.has(text(l[c.field]).toLowerCase()) : (l) => !set.has(text(l[c.field]).toLowerCase());
     }
     // money is compared to the paisa: 100.00 is not "more than 100"
@@ -317,7 +333,7 @@ function passes(byKey, where) {
 export function conditionsText(dataset, where = []) {
   const ds = DATASETS[dataset]; if (!ds) return '';
   const byKey = new Map(ds.fields.map((f) => [f.key, f]));
-  return where.map((c) => { const f = byKey.get(c.field); if (!f) return ''; return `${f.label} ${OP_WORDS[c.op]}${c.values ? ` ${c.values.join(' or ')}` : c.value !== undefined ? ` ${c.value}` : ''}`; }).filter(Boolean).join('; ');
+  return where.map((c) => { const f = byKey.get(c.field); if (!f) return ''; return `${f.label} ${OP_WORDS[c.op]}${c.values ? ` ${c.values.map((v) => (f.code ? words(v) : v)).join(' or ')}` : c.value !== undefined ? ` ${c.value}` : ''}`; }).filter(Boolean).join('; ');
 }
 
 const column = (f) => ({ key: f.key, label: f.label, type: f.type });
@@ -335,7 +351,10 @@ export function runCustom(def, q) {
   // the reading is given the period and only the filters this report shows its reader
   const rq = { from: q.from, to: q.to };
   for (const k of spec.filters) for (const key of FILTERS[k][1]) rq[key] = q[key];
-  let lines = ds.rows(rq).filter(passes(byKey, spec.where));
+  // a code (a stage, a status, a payer, a payment mode) is in words from here on: in conditions, groups, order, paper and files
+  const coded = ds.fields.filter((f) => f.code).map((f) => f.key);
+  const read = coded.length ? ds.rows(rq).map((l) => { const o = { ...l }; for (const k of coded) o[k] = words(o[k]); return o; }) : ds.rows(rq);
+  let lines = read.filter(passes(byKey, spec.where));
   const only = conditionsText(ds.id, spec.where);
   const about = [`${ds.label}${ds.period ? `, ${ds.period}` : ', as it stands now'}.`, only ? `Only where ${only}.` : ''].filter(Boolean).join(' ');
   const group = spec.group.filter((k) => byKey.has(k)), measures = spec.measures.filter((k) => byKey.has(k));

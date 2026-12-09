@@ -48,15 +48,16 @@ export async function mount(ctx) {
         'A built report is a list or a summary of visits, patients, in-patient stays, bills, charge lines, receipts, pharmacy sales or medicine stock — with the columns, conditions and totals you choose.',
         edit ? '<button class="btn-primary mt-4" data-new>Build the first report</button>' : '') });
     }
-    const act = (r) => `${r.may_open ? `<button class="btn-secondary btn-xs" data-act="open" data-id="${r.id}">Open</button>` : ''}${edit ? `<button class="btn-ghost btn-xs" data-act="edit" data-id="${r.id}">Edit</button>
-      <button class="btn-ghost btn-xs" data-act="copy" data-id="${r.id}" title="Build a new report starting from this one">Copy</button>
-      <button class="btn-ghost btn-xs" data-act="toggle" data-id="${r.id}">${r.active ? 'Switch off' : 'Switch on'}</button><button class="btn-ghost btn-xs text-danger" data-act="remove" data-id="${r.id}">Remove</button>` : ''}`;
+    // every button of a line stays in sight at any width: two short rows of buttons, never a row the table hides behind a sideways scroll
+    const act = (r) => `<div class="flex flex-col items-end gap-1 py-1.5">
+      <div class="flex items-center gap-1 whitespace-nowrap">${r.may_open ? `<button class="btn-secondary btn-xs" data-act="open" data-id="${r.id}">Open</button>` : ''}${edit ? `<button class="btn-ghost btn-xs" data-act="edit" data-id="${r.id}">Edit</button><button class="btn-ghost btn-xs" data-act="copy" data-id="${r.id}" title="Build a new report starting from this one">Copy</button>` : ''}</div>
+      ${edit ? `<div class="flex items-center gap-1 whitespace-nowrap"><button class="btn-ghost btn-xs" data-act="toggle" data-id="${r.id}">${r.active ? 'Switch off' : 'Switch on'}</button><button class="btn-ghost btn-xs text-danger" data-act="remove" data-id="${r.id}">Remove</button></div>` : ''}</div>`;
     return card({ title: 'Built reports', subtitle: `${list.filter((r) => r.active).length} in the report centre${list.some((r) => !r.active) ? ` · ${list.filter((r) => !r.active).length} switched off` : ''}`, pad: false,
-      body: `<div class="overflow-auto"><table class="tbl"><thead><tr><th style="min-width:300px">Report</th><th>About</th><th>In the menu under</th><th>Who may open it</th><th>Last changed</th><th>State</th><th></th></tr></thead><tbody>
-        ${list.map((r) => `<tr><td><div class="font-medium">${esc(r.title)}</div><div class="text-body-sm text-on-surface-variant">${esc(r.shape)}${r.only ? ` · only where ${esc(r.only)}` : ''}</div></td>
-          <td>${esc(r.dataset_label)}</td><td>${esc(r.group_name)}</td><td>${esc(r.right_label)}</td>
-          <td class="whitespace-nowrap">${esc(r.updated_by_name || r.created_by_name || '')}<div class="text-body-sm text-on-surface-variant">${esc(fmtDateTime(r.updated_at || r.created_at))}</div></td>
-          <td>${stateOf(r)}</td><td class="text-right whitespace-nowrap">${act(r)}</td></tr>`).join('')}</tbody></table></div>` });
+      body: `<div class="overflow-auto"><table class="tbl"><thead><tr><th style="min-width:220px">Report</th><th style="white-space:normal;min-width:150px">In the menu under · who may open it</th><th>Last changed</th><th>State</th><th></th></tr></thead><tbody>
+        ${list.map((r) => `<tr><td class="py-2"><div class="font-medium">${esc(r.title)}</div><div class="text-body-sm text-on-surface-variant">${esc(r.dataset_label)} · ${esc(r.shape)}${r.only ? ` · only where ${esc(r.only)}` : ''}</div></td>
+          <td class="py-2">${esc(r.group_name)}<div class="text-body-sm text-on-surface-variant">${esc(r.right_label)}</div></td>
+          <td class="py-2">${esc(r.updated_by_name || r.created_by_name || '')}<div class="text-body-sm text-on-surface-variant whitespace-nowrap">${esc(fmtDateTime(r.updated_at || r.created_at))}</div></td>
+          <td>${stateOf(r)}</td><td>${act(r)}</td></tr>`).join('')}</tbody></table></div>` });
   }
 
   /* ------------------------------------------------------------- the report being built */

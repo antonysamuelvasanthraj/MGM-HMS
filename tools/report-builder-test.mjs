@@ -159,6 +159,40 @@ try {
     assert.ok(receipts.rows.some((r) => r.kind === 'Advance') && receipts.rows.every((r) => ['Advance', 'Payment', 'Refund'].includes(r.kind)), 'a receipt says what it is');
   });
 
+  await check('a code kept in a table is shown in words, and a condition kept with the code means the same', async () => {
+    const WORDS = /^[A-Z][^_]*$/;                     // "Services pending", "UPI", "Debit card" — never "services_pending"
+    const field = (ds, k) => set(ds).fields.find((f) => f.key === k);
+    for (const [ds, k] of [['receipts', 'mode'], ['visits', 'stage'], ['visits', 'payment_status'], ['visits', 'category'], ['bills', 'status'], ['bills', 'category'], ['admissions', 'status']]) {
+      const v = field(ds, k).values;
+      assert.ok(v.length && v.every((x) => WORDS.test(x)), `${ds}.${k} is offered in words — ${v.join(', ')}`);
+      assert.equal(new Set(v).size, v.length, `${ds}.${k}: no value twice`);
+    }
+    for (const m of ['Cash', 'UPI', 'Debit card', 'Bank transfer']) assert.ok(field('receipts', 'mode').values.includes(m), `the payment mode ${m}`);
+    const pv = async (dataset, spec) => api(A, '/report-builder/preview', { definition: { dataset, spec }, query: today });
+    const by = await pv('receipts', { group: ['mode'], measures: ['amount'] });
+    assert.deepEqual(by.rows.map((r) => r.mode).sort(), ['Cash', 'UPI'], 'receipts by mode: the modes of the day, in words');
+    // the same condition written with the stored code, with the word, and in other letters
+    const only = async (values) => pv('receipts', { columns: ['receipt_no', 'mode', 'amount'], where: [{ field: 'mode', op: 'is', values }] });
+    const coded = await only(['upi']), worded = await only(['UPI']), other = await only(['Upi']);
+    assert.ok(coded.rows.length >= 1 && coded.rows.every((r) => r.mode === 'UPI'), 'only the UPI receipts');
+    assert.equal(worded.rows.length, coded.rows.length); assert.equal(other.rows.length, coded.rows.length);
+    same(coded.totals.amount, by.rows.find((r) => r.mode === 'UPI').amount, 'the UPI receipts and the UPI line of the summary'); agreed++;
+    assert.ok(coded.subtitle.includes('Payment mode is UPI'), `the paper says it in words — ${coded.subtitle}`);
+    assert.equal((await only(['cash', 'upi'])).rows.length, (await pv('receipts', { columns: ['receipt_no'] })).rows.length, 'cash or UPI is every receipt of the day');
+    assert.equal((await pv('receipts', { columns: ['receipt_no'], where: [{ field: 'mode', op: 'is_not', values: ['cash'] }] })).rows.length, coded.rows.length, 'not cash leaves the UPI receipts');
+    const bills = await pv('bills', { columns: ['bill_no', 'status', 'category', 'modes'] });
+    for (const r of bills.rows) { assert.match(r.status, WORDS); assert.match(r.category, WORDS); assert.ok(r.modes === '' || WORDS.test(r.modes), `paid by: ${r.modes}`); }
+    assert.ok(bills.rows.some((r) => r.modes === 'Cash') && bills.rows.some((r) => r.modes === 'UPI') && bills.rows.some((r) => r.modes === ''), 'how each bill was paid, in words; nothing where nothing was paid');
+    assert.ok(bills.rows.every((r) => r.category === 'Self'), 'the payer of a bill, in words');
+    const visits = await pv('visits', { columns: ['encounter_no', 'stage', 'payment_status', 'visit_type', 'category'] });
+    for (const r of visits.rows) for (const k of ['stage', 'payment_status', 'visit_type', 'category']) assert.ok(r[k] === '' || WORDS.test(r[k]), `visits.${k}: ${r[k]}`);
+    const stays = await pv('admissions', { columns: ['ip_no', 'status', 'admission_type', 'category'] });
+    assert.ok(stays.rows.length && stays.rows.every((r) => r.status === 'Admitted' && WORDS.test(r.category)), 'a stay says Admitted');
+    // a part of a word is found whichever way it is written; words that mean something to a program are only words
+    assert.ok((await pv('visits', { columns: ['encounter_no', 'stage'], where: [{ field: 'stage', op: 'contains', value: 'regist' }] })).rows.length <= visits.rows.length);
+    assert.equal((await only(['__proto__', 'constructor', 'toString'])).rows.length, 0, 'no receipt was paid by such a mode');
+  });
+
   let dues;
   await check('a built list: its right, its place in the menu, its conditions, its filters, what a line opens', async () => {
     const d = { title: 'Bills not paid in full', dataset: 'bills', spec: { columns: ['bill_date', 'bill_no', 'uhid', 'patient', 'bill_type', 'total', 'paid', 'balance'], where: [{ field: 'bill_type', op: 'is', values: ['OP'] }, { field: 'balance', op: 'gt', value: 0 }], filters: ['doctor', 'patient'], sort: { field: 'balance', dir: 'desc' } } };
