@@ -421,7 +421,7 @@ function pharmacy(d, f) {
   const L = (id, title, more) => dayList(id, d.to, title, more);   // the list behind a figure, for the day on the board
   return `${sessionDueCard(d)}
     ${minis([
-      { label: 'Sales today (net)', value: m2(k.sales), sub: `${n0(k.bills)} bills · returns ${compactMoney(k.returns)}` },
+      { label: 'Sales today (net)', value: m2(k.sales), sub: `${n0(k.bills)} bills · returns ${compactMoney(k.returns)}`, list: L('pharmacy_sales', 'Pharmacy sales of the day') },
       { label: 'OP sales', value: m2(k.op_sales), list: L('pharm_op_sales', 'OP pharmacy sales') },
       { label: 'IP consumption', value: m2(k.ip_consumption), sub: 'Charged to IP bills', list: L('pharm_ip_consumption', 'IP pharmacy consumption') },
       { label: 'Collected today', value: m2((+k.cash || 0) + (+k.upi || 0) + (+k.card || 0)), tone: 'success', sub: `Cash ${compactMoney(k.cash)} · UPI ${compactMoney(k.upi)} · Card ${compactMoney(k.card)}`, list: L('pharm_payment_mode', 'Pharmacy collection of the day') },

@@ -316,6 +316,54 @@ try {
     assert.ok(offered.length > 0, 'the category lines of the reception desk open their lists');
     for (const [t] of offered.slice(0, 6)) assert.equal((await run(R, t.id, t.query)).status, 200, `the reception desk is offered ${t.id}, which it may not open`);
   });
+
+  /* ---- the pharmacy sales report: the register behind "Sales today (net)" (last, so the day above stays as it was) */
+  await check('the pharmacy sales report adds up to the board; a return and an in-patient issue are lines of their own', async () => {
+    const near = (a, b, what) => assert.ok(Math.abs((+a || 0) - (+b || 0)) < 0.006, `${what}: ${a} against ${b}`);
+    const issue = await api(P, '/pharmacy/dispense', { patient_id: p2.id, admission_id: adm.id, location: 'OP', items: [{ medicine_id: batch.medicine_id, batch_id: batch.id, qty: 1 }] });
+    assert.ok(issue.charge_group, 'an issue to an in-patient carries its key');
+    const saleBill = await api(A, `/bills/${sale.bill?.id || sale.bill_id}`);
+    const soldLine = saleBill.items.find((i) => i.category === 'pharmacy' && i.batch_id);
+    await api(P, '/pharmacy/sales-returns', { bill_item_id: soldLine.id, qty: 1, reason: 'Report lines test return', refund_mode: 'cash' });
+    const board = await api(P, `/dashboard/role?view=pharmacy&${qs(today)}`);
+    const sum = (await run(P, 'pharmacy_sales')).body, det = (await run(P, 'pharmacy_sales', { ...today, report_type: 'detailed' })).body;
+    assert.ok(board.kpis.sales > 0 && board.kpis.returns > 0, 'the day has sales and a return');
+    for (const [name, out] of [['summary', sum], ['detailed', det]]) {
+      near(out.totals.net, board.kpis.sales, `${name}: net amount against the board`);
+      near(out.kpis.find((k) => k.label === 'Returns').value, board.kpis.returns, `${name}: returns against the board`);
+      for (const r of out.rows) near(r.billed - r.discount + (r.round_off || 0) + r.tax, r.net, `${name}: billed − discount + round off + tax of ${r.bill_no}`);
+      near(out.totals.billed - out.totals.discount + (out.totals.round_off || 0) + out.totals.tax, out.totals.net, `${name}: the same on the total`);
+    }
+    near(det.totals.tax, sum.totals.tax, 'both types carry the same tax');
+    assert.equal(det.rows.length, 3, 'detailed: one line an item — sold, issued, taken back');
+    assert.equal(sum.rows.length, 3, 'summary: one line a sale');
+    // the counter sale, what was taken back from it, and the issue to the in-patient: three lines
+    const counter = sum.rows.find((r) => r.bill_no === pharmBill && r.mode !== 'Return'), back = sum.rows.find((r) => r.bill_no === pharmBill && r.mode === 'Return'), ward = sum.rows.find((r) => r.bill_no === ipBill);
+    assert.ok(counter && back && ward, 'the sale, the return and the in-patient issue are each a line');
+    assert.equal(counter.visit, 'OP'); assert.match(counter.mode, /Cash/, 'the counter sale names how it was paid');
+    assert.ok(back.net < 0 && back.tax <= 0, 'a return is in minus');
+    assert.equal(ward.visit, 'IP'); assert.equal(ward.file_id, ipNo, 'the in-patient issue names the IP number'); assert.equal(ward.mode, 'IP bill');
+    near(ward.net, issue.issued_total, 'the in-patient line is this issue and nothing else of the stay');
+    assert.equal(sum.rows[0].company, (await api(A, '/reports/catalog')).companies[0], 'the company is the hospital');
+    // what a line opens follows the login: the pharmacy opens its counter bill; the bill of a stay is not offered to it
+    assert.ok(counter._open?.bill > 0, 'the pharmacy opens the counter bill from its line');
+    assert.ok(!ward._open?.bill && ward._open?.patient > 0, 'the pharmacy is offered the patient, not the bill of the stay');
+    const asAdmin = (await run(A, 'pharmacy_sales')).body;
+    assert.ok(asAdmin.rows.find((r) => r.bill_no === ipBill)?._open?.bill > 0, 'the administrator opens the bill of the stay from the same line');
+    // filters narrow it and the print says so
+    const ip = (await run(P, 'pharmacy_sales', { ...today, encounter_type: 'IP' })).body, op = (await run(P, 'pharmacy_sales', { ...today, encounter_type: 'OP' })).body;
+    assert.ok(ip.rows.length && ip.rows.every((r) => r.visit === 'IP') && op.rows.length && op.rows.every((r) => r.visit === 'OP'), 'OP and IP apart');
+    near(ip.totals.net + op.totals.net, sum.totals.net, 'OP and IP add up to all');
+    const store = (await run(P, 'pharmacy_sales', { ...today, store: 'OP', report_type: 'detailed' })).body;
+    assert.ok(store.rows.length && store.rows.every((r) => r.store === 'OP'), 'one store');
+    assert.match(store.filters_text, /Report type: Detailed/); assert.match(store.filters_text, /Store: OP/);
+    assert.equal((await run(P, 'pharmacy_sales', { ...today, company: 'Another company' })).body.rows.length, 0, 'another company has no sales here');
+    assert.equal((await run(P, 'pharmacy_sales', { ...today, patient: p2.uhid })).body.rows.length, 1, 'one patient');
+    const cat2 = await api(P, '/reports/catalog');
+    assert.ok(cat2.stores.includes('OP') && cat2.companies.length === 1, 'the report centre knows the stores and the company');
+    // the reception desk and the laboratory do not read pharmacy sales
+    for (const [who, tk] of [['reception', Rc], ['laboratory', L]]) assert.equal((await run(tk, 'pharmacy_sales')).status, 403, `${who}: pharmacy sales stay closed`);
+  });
 } catch (e) { failures.push('test run stopped: ' + (e.stack || e.message)); } finally {
   server?.kill();
   await new Promise((r) => setTimeout(r, 300));

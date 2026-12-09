@@ -39,6 +39,10 @@ anyone (or anything) editing the code.
   (`filters_text`). Never add another report table, print or export. A folded report marks its rows `_head` / `_in`.
 - **A figure on a dashboard opens the list behind it** with `openReport()`, and the list adds up to the figure. Who may open
   such a list comes from `DASH_LISTS` in `server/reports.js`; `tools/report-sheet-test.mjs` keeps figure and list together.
+- **The pharmacy sales report is the register behind "Sales today (net)":** `pharmacy_sales` in `server/report-defs.js` reads the
+  pharmacy lines the pharmacy board reads, by the day of the line. One line a sale (a pharmacy bill, or one issue to an in-patient —
+  its `charge_group`), a return a line of its own in minus; the tax of a line comes from `itemMoney()`, and
+  Billed − Discount + Round Off + Tax = Net on every line. `tools/report-open-test.mjs` keeps board and report together.
 - **A line that names something opens it, through one handler:** `client/src/open-line.js`. A report line carries its target from the
   server (`row._open`, decided only in `server/report-open.js`); a total opens one of the hidden lists of `server/report-lists.js`,
   narrowed by `x_*` keys (read as `q.x`, named on the print by `narrowedText()`). Every other table is read as it is drawn: its codes

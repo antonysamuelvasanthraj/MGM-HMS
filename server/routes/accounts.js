@@ -5,6 +5,7 @@
  * payer receipts and day closing — each through the posting engine.
  */
 import { SERVICE_CATEGORIES } from '../report-mgm.js';
+import { pharmacyCompany } from '../report-defs.js';
 import { Router } from 'express';
 import { h, fail, all, get, one, insert, update, tx, emit, nowIso, today, money, num, dateField, settingInt } from '../lib.js';
 import { requireAuth, requirePerm, can } from '../auth.js';
@@ -399,6 +400,9 @@ accounts.get('/reports/catalog', requireAuth, h((req) => ({
   cashiers: all('SELECT id, name FROM users WHERE id IN (SELECT DISTINCT received_by FROM payments WHERE received_by IS NOT NULL) ORDER BY name'),
   billers: all('SELECT id, name FROM users WHERE id IN (SELECT DISTINCT created_by FROM bills WHERE created_by IS NOT NULL) OR id IN (SELECT DISTINCT created_by FROM bill_items WHERE created_by IS NOT NULL) ORDER BY name'),
   referrals: all("SELECT id, name FROM referral_sources WHERE kind='doctor' AND active=1 ORDER BY name"),
+  // the pharmacy sales report: the stores medicines are kept in, and the one company that sells them
+  stores: all("SELECT DISTINCT location FROM medicine_batches WHERE coalesce(location,'')<>'' ORDER BY location").map((r) => r.location),
+  companies: [pharmacyCompany()],
   accounts: can(req.user, 'finance.view') ? all('SELECT id, code, name FROM accounts WHERE is_group=0 AND active=1 ORDER BY code') : [],
 })));
 

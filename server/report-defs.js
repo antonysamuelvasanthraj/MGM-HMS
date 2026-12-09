@@ -7,6 +7,7 @@ import {receiptDeskSql} from './receipt-desk.js';
  */
 import { all, get, one, today } from './db.js';
 import * as M from './metrics.js';
+import { itemMoney } from './accounting.js';
 import { can, STAFF_TEAMS } from './auth.js';
 import { PHARMACY_REGISTERS } from './report-pharmacy-registers.js';
 import { OUTSOURCING_REPORTS } from './report-outsourcing.js';
@@ -544,8 +545,93 @@ export function usePackageEngine(fn) { packageUsageFor = fn; }
 
 /* ------------------------------------------------------------- export */
 
+/* ------------------------------------------ pharmacy: the sales report */
+
+/**
+ * The sales report of the pharmacy in the shape of the old register: one line a sale (a counter bill, or one issue of medicines
+ * to an in-patient), or every item sold. It reads the pharmacy lines the pharmacy board reads (PHARM_LINES in dash-desk.js), by the
+ * day of the line, so its net amount for a day is the "Sales (net)" figure of that day. A return is a line of its own, in minus,
+ * on the day it was taken back. Billed Amount − Discount Amount + Round Off + Tax = Net Amount on every line and on the total;
+ * the tax of a line is worked out where the bill works it out (itemMoney). A sale bill is never rounded, so Round Off stays empty.
+ */
+export const pharmacyCompany = () => one("SELECT value FROM settings WHERE key='hospital_name'") || 'Hospital';
+const VISIT_OF_SALE = "CASE WHEN b.bill_type='IP' OR e.kind='IP' THEN 'IP' ELSE 'OP' END";
+const modeName = (m) => MODE[m] || (m ? m[0].toUpperCase() + m.slice(1).replace(/_/g, ' ') : '');
+/** How a sale was paid, in words: the money received on its bill, the payer, what is still due — or that it went on the in-patient bill. */
+function saleMode(l) {
+  if (l.category === 'refund') return 'Return';
+  const names = (s) => (s ? String(s).split(',').map(modeName) : []);
+  if (l.bill_type === 'IP') { const paid = l.grp ? names(l.grp_modes) : []; return paid.length ? [...new Set(paid)].join(', ') : 'IP bill'; }
+  const parts = [...names(l.modes), ...names(l.settled)];
+  if (+l.balance > 0.005) parts.push('Due');
+  return [...new Set(parts)].join(', ');
+}
+function pharmacySaleLines(q) {
+  const w = [], a = [q.from, q.to];
+  if (q.store) { w.push('mb.location=?'); a.push(q.store); }
+  if (q.patient) { w.push('(p.name LIKE ? OR p.uhid LIKE ?)'); a.push(`%${q.patient}%`, `%${q.patient}%`); }
+  if (q.doctor_id) { w.push('coalesce(b.doctor_id, e.doctor_id)=?'); a.push(q.doctor_id); }
+  if (q.user_id) { w.push('coalesce(bi.created_by, b.created_by)=?'); a.push(q.user_id); }
+  if (q.encounter_type) { w.push(`${VISIT_OF_SALE}=?`); a.push(q.encounter_type); }
+  return all(`SELECT b.id bid, b.bill_no, b.bill_type, b.balance, coalesce(bi.created_at, b.created_at) at, date(coalesce(bi.created_at, b.created_at)) d,
+      p.id patient_id, p.name patient, p.uhid, ${VISIT_OF_SALE} visit, e.encounter_no, (SELECT ad.ip_no FROM admissions ad WHERE ad.encounter_id=b.encounter_id LIMIT 1) ip_no,
+      coalesce(dr.name,'') doctor, coalesce(u.name,'') ordered_by, coalesce(m.name, bi.description) item, mb.batch_no, mb.expiry, coalesce(mb.location,'') store,
+      bi.qty, bi.rate, bi.amount, bi.discount, bi.gst_pct, bi.tax_inclusive, bi.category, coalesce(bi.charge_group,'') grp,
+      (SELECT group_concat(DISTINCT x.mode) FROM payments x WHERE x.bill_id=b.id AND x.cancelled=0 AND x.amount>0) modes,
+      (SELECT group_concat(DISTINCT x.mode) FROM payments x WHERE x.bill_id=b.id AND x.cancelled=0 AND x.amount>0 AND x.charge_group=bi.charge_group) grp_modes,
+      (SELECT group_concat(DISTINCT s.mode) FROM bill_settlements s WHERE s.bill_id=b.id AND s.status<>'cancelled') settled
+    FROM bill_items bi JOIN bills b ON b.id=bi.bill_id JOIN patients p ON p.id=b.patient_id
+      LEFT JOIN encounters e ON e.id=b.encounter_id LEFT JOIN users dr ON dr.id=coalesce(b.doctor_id, e.doctor_id)
+      LEFT JOIN users u ON u.id=coalesce(bi.created_by, b.created_by)
+      LEFT JOIN medicine_batches mb ON mb.id=bi.batch_id LEFT JOIN medicines m ON m.id=mb.medicine_id
+    WHERE bi.revenue_head='PHARMACY' AND b.status<>'cancelled' AND bi.category IS NOT NULL AND date(coalesce(bi.created_at, b.created_at)) BETWEEN ? AND ?
+      ${w.map((x) => `AND ${x}`).join(' ')}
+    ORDER BY coalesce(bi.created_at, b.created_at), b.id, bi.id`, ...a).map((r) => {
+    const m = itemMoney(r), discount = r2(r.discount);
+    return { ...r, net: m.total, tax: m.tax, discount, billed: r2(m.taxable + discount), is_return: r.category === 'refund', file_id: r.ip_no || r.encounter_no || '', mode: saleMode(r) };
+  });
+}
+function pharmacySales(q) {
+  const company = pharmacyCompany();
+  const lines = q.company && q.company !== company ? [] : pharmacySaleLines(q);
+  const of = (list, k) => r2(list.reduce((s, l) => s + l[k], 0));
+  const sold = of(lines.filter((l) => !l.is_return), 'net'), returns = r2(-of(lines.filter((l) => l.is_return), 'net'));
+  const money4 = [kpi('Sold', sold), kpi('Returns', returns), kpi('Tax', of(lines, 'tax')), kpi('Net amount', of(lines, 'net'))];
+  const subtitle = 'By the day of the sale. A return is a line of its own, in minus, on the day it was taken back. Billed Amount − Discount Amount + Round Off + Tax = Net Amount.';
+  if (q.report_type === 'detailed') {
+    const rows = lines.map((l, i) => ({ sno: i + 1, bill_no: l.bill_no, at: l.at, patient: l.patient, uhid: l.uhid, visit: l.visit, doctor: l.doctor, item: l.item, batch_no: l.batch_no || '', expiry: l.expiry || '',
+      store: l.store, qty: +l.qty || 0, rate: r2(l.rate), billed: l.billed, discount: l.discount, gst_pct: +l.gst_pct || 0, tax: l.tax, net: l.net, ordered_by: l.ordered_by, _bill_id: l.bid, _patient_id: l.patient_id }));
+    return { subtitle: `Every item sold. ${subtitle}`, kpis: [kpi('Item lines', rows.length, 'number'), ...money4],
+      columns: [num('sno', 'S.No'), col('bill_no', 'Order No'), col('at', 'Order Date', 'datetime'), col('patient', 'Customer Name'), col('uhid', 'Patient Id'), col('visit', 'Service Type'), col('doctor', 'Doctor Name'),
+        col('item', 'Item'), col('batch_no', 'Batch'), date('expiry', 'Expiry'), col('store', 'Store'), num('qty', 'Qty'), money('rate', 'Rate'), money('billed', 'Billed Amount'), money('discount', 'Discount Amount'),
+        num('gst_pct', 'GST %'), money('tax', 'Tax'), money('net', 'Net Amount'), col('ordered_by', 'Ordered By')],
+      rows, total: ['qty', 'billed', 'discount', 'tax', 'net'] };
+  }
+  // one line a sale: a pharmacy bill is one sale (what was taken back from it stands apart, on its day); on any other bill the lines
+  // saved together are one issue — they carry one key, and the lines saved before there was a key carry one moment
+  const sales = new Map();
+  for (const l of lines) {
+    const key = `${l.bid}|${l.grp || (l.bill_type === 'PHARM' ? '' : l.at)}|${l.d}|${l.is_return ? 'R' : 'S'}`;
+    let s = sales.get(key);
+    if (!s) sales.set(key, s = { company, bill_no: l.bill_no, ordered_by: l.ordered_by, at: l.at, patient: l.patient, uhid: l.uhid, visit: l.visit, file_id: l.file_id, doctor: l.doctor, mode: l.mode,
+      discount: 0, round_off: 0, tax: 0, net: 0, _bill_id: l.bid, _patient_id: l.patient_id });
+    s.discount += l.discount; s.tax += l.tax; s.net += l.net;
+  }
+  const rows = [...sales.values()].map((s, i) => {
+    const discount = r2(s.discount), tax = r2(s.tax), net = r2(s.net);
+    return { sno: i + 1, ...s, billed: r2(net - tax + discount), discount, tax, net };
+  });
+  return { subtitle: `One line a sale: a pharmacy bill, or one issue of medicines to an in-patient. ${subtitle}`, kpis: [kpi('Sales', rows.filter((r) => r.mode !== 'Return').length, 'number'), ...money4],
+    columns: [num('sno', 'S.No'), col('company', 'Company Name'), col('bill_no', 'Order No'), col('ordered_by', 'Ordered By'), col('at', 'Order Date', 'datetime'), col('patient', 'Customer Name'), col('uhid', 'Patient Id'),
+      col('visit', 'Service Type'), col('file_id', 'File Id'), col('doctor', 'Doctor Name'), col('mode', 'Payment Mode'), money('billed', 'Billed Amount'), money('discount', 'Discount Amount'), money('round_off', 'Round Off'),
+      money('tax', 'Tax'), money('net', 'Net Amount')],
+    rows, total: ['billed', 'discount', 'round_off', 'tax', 'net'] };
+}
+
 const mk = (group, perm, filters) => ([id, title, run]) => ({ id, group, title, perm, filters, run });
 export const EXTRA_REPORTS = [
+ {id:'pharmacy_sales',group:'Pharmacy',title:'Pharmacy sales report',perm:P,
+  filters:['range','store','company','report_type','patient','doctor','biller','encounter_type'],options:{report_type:[['summary','Summary'],['detailed','Detailed']]},run:pharmacySales},
  {id:'pharmacy_stock_losses',group:'Pharmacy',title:'All stock losses — expiry, damage and disposal',perm:P,filters:['range'],run:q=>{
    const rows=all(`SELECT sm.id,sm.created_at,sm.location,m.name,b.batch_no,b.expiry,-sm.qty removed_qty,sm.move_type,sm.reason,u.name removed_by,
      coalesce((SELECT sum(jl.debit-jl.credit) FROM journal_vouchers j JOIN journal_lines jl ON jl.voucher_id=j.id JOIN accounts a ON a.id=jl.account_id
