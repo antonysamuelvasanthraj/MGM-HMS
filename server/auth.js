@@ -142,7 +142,7 @@ export const PERMISSION_CATALOG = [
     ['maternity.view', 'View maternity'], ['maternity.write', 'Maternity records']]],
   ['Diagnostics', [['lab.view', 'View lab'], ['lab.collect', 'Collect samples'], ['lab.result', 'Enter results'], ['lab.verify', 'Verify & publish results'],
     ['imaging.view', 'View imaging'], ['imaging.schedule', 'Schedule imaging'], ['imaging.report', 'Write & sign imaging reports']]],
-  ['Billing & payments', [['billing.view', 'View bills'], ['billing.create', 'Create bills / add charges'], ['billing.discount', 'Give discounts'], ['billing.discount_over', 'Give / approve discounts above the desk limit'],
+  ['Billing & payments', [['billing.view', 'View bills'], ['billing.create', 'Create bills / add charges'], ['billing.discount', 'Give discounts'], ['billing.discount_over', 'Approve discount requests waiting in Approvals'],
     ['billing.edit', 'Edit bills — correct or remove a charge, change billing doctor (admin by default)'], ['billing.cancel', 'Cancel bills (admin by default)'], ['billing.payer_change', 'Change payer (self / credit / insurance / scheme)'], ['payment.view', 'View receipts'], ['payment.collect', 'Collect payments'],
     ['payment.authorize', 'Bill to payer / approve due'], ['payment.approve_free', 'Approve free visits & treatment'], ['payment.cancel', 'Cancel receipts (admin by default)'],
     ['payment.refund', 'Refunds'], ['scheme.patient_pay','Permit Aarogyasri patient payment on own desk lines'], ['insurance.view', 'View insurance claims'], ['insurance.write', 'Manage insurance claims']]],

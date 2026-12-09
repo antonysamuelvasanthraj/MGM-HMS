@@ -1,9 +1,10 @@
 /**
  * Approval requests. The desk records the request and carries on (the visit is
  * registered, the bill exists); someone with approval rights decides later.
- * Two kinds wait here: free visits / free treatment, and a discount larger than
- * the desk may give. The approver's decision and reason go to the audit trail,
- * and a request never blocks registration.
+ * Two kinds wait here: free visits / free treatment, and a bill discount sent for
+ * approval. (A desk gives any discount itself now, so no screen sends one; a request
+ * made earlier is still decided here.) The approver's decision and reason go to the
+ * audit trail, and a request never blocks registration.
  */
 import { Router } from 'express';
 import { h, fail, all, get, update, emit, nowIso, tx, money, recalcBill, syncEncounterPayment } from '../lib.js';
@@ -33,7 +34,7 @@ function discountRoom(bill) {
   return { charges: eligibleDiscount(all('SELECT * FROM bill_items WHERE bill_id=?', bill.id), bill), unpaid: money(Number(bill.balance || 0) + Number(bill.discount || 0)) };
 }
 
-/** The desk asks for a bill discount larger than it may give itself. `amount` is the whole bill discount wanted. */
+/** A bill discount asked for approval. `amount` is the whole bill discount wanted. */
 export function requestDiscount(req, billId, amount, reason) {
   const bill = get('SELECT * FROM bills WHERE id=?', billId);
   if (!bill || bill.status === 'cancelled') fail(409, 'bill_unavailable');
@@ -64,7 +65,7 @@ approvals.get('/approvals', requireAuth, h((req) => {
   return { rows: pending(), can_approve: can(req.user, FREE), can_approve_discount: can(req.user, OVER) };
 }));
 
-/** Ask for a bill (or its remaining balance) to be approved as free, or for a discount above the desk's own limit. */
+/** Ask for a bill (or its remaining balance) to be approved as free, or for a bill discount to be approved. */
 approvals.post('/approvals/request', requireAuth, h((req) => {
   const b = req.body || {};
   if (b.kind === 'discount') {

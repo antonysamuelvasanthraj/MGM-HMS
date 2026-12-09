@@ -661,7 +661,6 @@ export function apiError(e, fallback = 'Could not complete that') {
     lab_or_imaging_only: 'Only lab and imaging tests can be billed here',
     // money and bills
     rate_below_tariff: 'The rate is below the tariff — keep the tariff and give a discount with a reason',
-    discount_above_limit: 'That discount is above what this desk may give',
     discount_no_longer_fits: 'The bill has changed since this discount was asked for',
     request_already_waiting: 'Another request for this bill is already waiting for approval',
     request_kind_invalid: 'That kind of request is not known',

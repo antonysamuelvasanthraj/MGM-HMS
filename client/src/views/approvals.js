@@ -1,6 +1,6 @@
 /**
- * Approvals — what the desk has asked for and someone else decides: free visits / free treatment, and a discount
- * larger than the desk may give. The visit and the bill were already saved; the approver clears the balance as free,
+ * Approvals — what the desk has asked for and someone else decides: free visits / free treatment, and a bill discount
+ * sent for approval (a desk gives any discount itself now; a request made earlier is still decided here). The visit and the bill were already saved; the approver clears the balance as free,
  * puts the discount on the bill, or declines (the amount then stays payable). Every decision goes to the audit trail.
  */
 import { page, eyebrow, liveChip, card, live, mountPage, api, can, esc, bind, money, pill, ago, toast, confirmDialog, apiError, state } from './_kit.js';

@@ -15,7 +15,7 @@ import { isClosed, itemMoney } from '../accounting.js';
 import { billNewToPayer } from '../payer-billing.js';
 import { activeAssignment, applyPackage, assignPackage, packageUsage } from '../packages.js';
 import { collectionPolicy } from '../collection-policy.js';
-import { approveDiscount, eligibleDiscount, enforceDiscountLimit, checkRateFloor, pharmacyLine } from '../discount-policy.js';
+import { approveDiscount, eligibleDiscount, checkRateFloor, pharmacyLine } from '../discount-policy.js';
 import { routeBillDiagnostics } from '../bill-diagnostics.js';
 import {visitBillingCategory} from '../payer-context.js';
 import { billVisitLink } from '../bill-visit.js';
@@ -311,7 +311,6 @@ billing.post('/bills/:id/items/:itemId/waive', requireAuth, h((req) => {
       revenue_head: item.revenue_head, qty: -item.qty, rate: item.rate, gst_pct: item.gst_pct, tax_inclusive: item.tax_inclusive,
       amount: -item.amount, waiver_of: item.id, admission_charge_id: item.admission_charge_id, created_by: req.user.id, created_at: nowIso() });
     recalcBill(bid);
-    enforceDiscountLimit(req, bid);
   });
   const view = billView(bid);
   emit(req, { topics: TOPICS, event: 'bill.updated', data: view, action: 'bill.item.waive', entity: 'bills', entityId: bid,
@@ -344,7 +343,6 @@ billing.patch('/bills/:id/items/:itemId/discount', requireAuth, h((req) => {
   tx(() => {
     update('bill_items', item.id, { discount, amount: money(gross - discount), discount_reason: discount > 0 ? reason : null, discount_by: discount > 0 ? req.user.id : null });
     recalcBill(bid);
-    if (increase > 0.005) enforceDiscountLimit(req, bid);
   });
   const view = billView(bid);
   emit(req, { topics: TOPICS, event: 'bill.updated', data: view, action: 'bill.item.discount', entity: 'bills', entityId: bid,
@@ -467,7 +465,6 @@ billing.post('/bills', requirePerm('billing.create'), h((req) => {
       update('bills',bid,{discount,discount_reason:short(b.discount_reason)});
     }
     const bill = recalcBill(bid);
-    enforceDiscountLimit(req, bid);
     routeBillDiagnostics(req,bid);
     if (b.package_id) assignPackage(req, { packageId: num(b.package_id), patientId: patient.id, encounterId: b.encounter_id ? num(b.encounter_id) : null, billId: bid });
     if (b.collect && Array.isArray(b.lines) && b.lines.length > 0) {
@@ -540,7 +537,6 @@ billing.post('/bills/:id/items', requirePerm('billing.create'), h((req) => tx(()
     charge_group: chargeGroupKey(it.charge_group),   // lines added together in one Add charges window
   });
   recalcBill(bid);
-  if (discount > 0) enforceDiscountLimit(req, bid);
   routeBillDiagnostics(req,bid);
   const view = billView(bid);
   emit(req, { topics: TOPICS, event: 'bill.updated', data: view,
@@ -573,7 +569,6 @@ billing.patch('/bills/:id/items/:itemId', requirePerm('billing.edit'), h((req) =
   update('bill_items', item.id, { qty, rate, discount, amount: money(qty * rate - discount),
     ...(Math.abs(discount - Number(item.discount || 0)) > 0.005 ? { discount_reason: discount > 0 ? reason : null, discount_by: discount > 0 ? req.user.id : null } : {}) });
   recalcBill(bid);
-  if (discount > Number(item.discount || 0) + 0.005) enforceDiscountLimit(req, bid);
   const after = billView(bid);
   if (after.discount > eligibleDiscount(all('SELECT * FROM bill_items WHERE bill_id=?', bid), after) + 0.005) fail(409, 'reduce_discount_before_removing_charge');
   emit(req, { topics: TOPICS, event: 'bill.updated', data: after, action: 'bill.item.edit', entity: 'bills', entityId: bid,
@@ -633,7 +628,6 @@ billing.patch('/bills/:id', requirePerm('billing.create'), h((req) => {
   tx(() => {
     update('bills', id, patch);
     recalcBill(id);
-    if ('discount' in patch && patch.discount > Number(before.discount || 0) + 0.005) enforceDiscountLimit(req, id);
   });
   const view = billView(id);
   emit(req, { topics: TOPICS, event: 'bill.updated', data: view,
