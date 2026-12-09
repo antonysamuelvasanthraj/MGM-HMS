@@ -346,6 +346,14 @@ export function migrateUpgrade(db) {
     }
     setFlag(db, 'reports_lab_right_2026_12');
   }
+  /* ---------------------------------------------- scan reports for the imaging roles an administrator has customised (once; nothing is taken away) */
+  if (!flag(db, 'reports_imaging_right_2026_12')) {
+    for (const row of db.prepare("SELECT role, perms FROM role_permissions WHERE role IN ('radiology','imaging_admin','medical_superintendent')").all()) {
+      let perms = null; try { perms = JSON.parse(row.perms || '[]'); } catch { perms = null; }   // a row that cannot be read is left as it is
+      if (Array.isArray(perms) && !perms.includes('reports.imaging') && !perms.includes('reports.*') && !perms.includes('*')) db.prepare('UPDATE role_permissions SET perms=? WHERE role=?').run(JSON.stringify([...perms, 'reports.imaging']), row.role);
+    }
+    setFlag(db, 'reports_imaging_right_2026_12');
+  }
 
   /* ---------------------------------------------- demo tariffs: zero-priced lab tests and procedures get a demo amount (doctor fees stay unset) */
   if (!flag(db, 'demo_tariffs_2026_11')) {

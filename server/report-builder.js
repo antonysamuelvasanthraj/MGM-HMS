@@ -53,7 +53,7 @@ export const FILTERS = {
   medicine: ['Medicine or generic name', ['medicine']], manufacturer: ['Manufacturer', ['manufacturer']], account: ['Account of the books', ['account_id']],
 };
 /** Who may open a built report: the right of its data set, or one of the narrower circles. */
-export const RIGHTS = { 'reports.reception': 'Logins with reception reports', 'reports.lab': 'Logins with laboratory reports', 'reports.pharmacy': 'Logins with pharmacy reports',
+export const RIGHTS = { 'reports.reception': 'Logins with reception reports', 'reports.lab': 'Logins with laboratory reports', 'reports.imaging': 'Logins with scan reports', 'reports.pharmacy': 'Logins with pharmacy reports',
   'reports.view': 'Logins with the report centre (management)', 'finance.view': 'Logins with accounts', 'admin.view': 'Administrators only' };
 const NARROWER = ['reports.view', 'finance.view', 'admin.view'];
 /** The circles a report of a data set may be given to: its own right first. The books are not for the management circle: accounts or administrators only. */
@@ -83,6 +83,7 @@ const VISIT_OF_BILL = "CASE WHEN b.bill_type='IP' OR e.kind='IP' THEN 'IP' ELSE 
 const VISIT_OF_ORDER = "CASE WHEN e.kind='IP' THEN 'IP' ELSE 'OP' END";
 /** Where a lab test stands, in the order it happens. Results typed and not yet released are not a report. */
 const LAB_STAGES = ['Waiting for payment', 'Ordered', 'Sample taken', 'In progress', 'Results typed (not released)', 'Released'];
+const SCAN_STAGES = ['Waiting for payment', 'Ordered', 'Booked', 'In progress', 'Report saved (not released)', 'Released'];
 /** A lab report is read outside the lab only once it is released: verified or completed (a part result is not a report). */
 const RELEASED = "o.status IN ('verified','completed')";
 const RELEASED_AT = 'coalesce(o.verified_at, o.completed_at)';
@@ -235,7 +236,7 @@ const DATASETS = {
     hint: 'One line an item sold or issued by the pharmacy, with batch, store, tax and who sold it. A return is a line in minus. The same lines as the pharmacy sales report.',
     filters: ['store', 'doctor', 'biller', 'encounter_type', 'patient'], defaults: ['at', 'bill_no', 'uhid', 'patient', 'visit', 'item', 'batch_no', 'qty', 'rate', 'tax', 'net', 'ordered_by'],
     fields: [DT('at', 'Order date and time'), D('day', 'Order date'), T('month', 'Month'), T('bill_no', 'Order no'), T('uhid', 'Patient id'), T('patient', 'Customer name'), T('visit', 'Service type', { values: ['OP', 'IP'] }),
-      T('file_id', 'File id'), T('doctor', 'Doctor', { values: DOCTORS }), T('kind', 'Sale or return', { values: ['Sale', 'Return'] }), T('item', 'Item'), T('batch_no', 'Batch'), D('expiry', 'Expiry'), T('store', 'Store', { values: STORES }),
+      T('file_id', 'File id'), T('doctor', 'Doctor', { values: DOCTORS }), T('kind', 'Sale or return', { values: ['Sale', 'Return'] }), T('item', 'Item'), T('brand', 'Brand'), T('generic', 'Composition'), T('batch_no', 'Batch'), D('expiry', 'Expiry'), T('store', 'Store', { values: STORES }),
       N('qty', 'Qty'), M('rate', 'Rate', { sum: false }), M('billed', 'Billed amount'), M('discount', 'Discount amount'), N('gst_pct', 'GST %', { sum: false }), M('tax', 'Tax'), M('net', 'Net amount'), T('mode', 'Payment mode'),
       T('ordered_by', 'Ordered by', { values: USERS })],
     rows(q) { return pharmacySaleLines(q).map((l) => ({ ...l, day: l.d, month: String(l.d || '').slice(0, 7), kind: l.is_return ? 'Return' : 'Sale', batch_no: l.batch_no || '', expiry: l.expiry || '', _bill_id: l.bid, _patient_id: l.patient_id })); },
@@ -324,6 +325,73 @@ const DATASETS = {
         FROM lab_results r JOIN orders o ON o.id=r.order_id JOIN patients p ON p.id=o.patient_id LEFT JOIN services s ON s.id=o.service_id LEFT JOIN users u ON u.id=o.ordered_by LEFT JOIN users v ON v.id=o.verified_by
           LEFT JOIN users tb ON tb.id=r.entered_by LEFT JOIN encounters e ON e.id=o.encounter_id LEFT JOIN lab_params lp ON lp.id=r.param_id
         WHERE o.category='lab' AND ${RELEASED} AND date(${RELEASED_AT}) BETWEEN ? AND ? AND coalesce(lp.result_type,'')<>'heading' ${and(w)} ORDER BY o.id, r.id`, ...a);
+    },
+  },
+
+  lab_consumables: {
+    desk: 'Laboratory', label: 'Lab consumables used', unit: 'Item uses', perm: 'reports.lab', period: 'by the day the item was used',
+    hint: 'One line an item the laboratory used for a test (tube, reagent, kit): the test and patient, the item and batch, at collection or processing, how much was used or found short, whether the sample was taken again, and its cost at the purchase rate. The same lines as the lab consumables report.',
+    filters: ['encounter_type', 'patient'], defaults: ['used_on', 'order_no', 'uhid', 'patient', 'test', 'item', 'stage', 'qty_used', 'qty_short', 'cost'],
+    fields: [D('used_on', 'Used on'), DT('used_at', 'Used at'), T('month', 'Month'), T('order_no', 'Order no'), T('sample_id', 'Sample no'), T('uhid', 'Patient id'), T('patient', 'Patient name'),
+      T('visit', 'OP / IP', { values: ['OP', 'IP'] }), T('test', 'Test'), T('section', 'Lab section', { values: held('services', 'lab_section', "AND category='lab'") }),
+      T('done_at', 'Done at', { values: ['In-house', 'Outside centre'] }), T('item', 'Item'), T('batch', 'Batch'), T('stage', 'When used', { values: ['Collection', 'Processing'] }),
+      T('state', 'Used or short', { values: ['Used', 'Short (not in stock)'] }), N('qty_used', 'Quantity used'), N('qty_short', 'Quantity short'),
+      T('recollection', 'Sample taken again', { values: ['Yes', 'No'] }), M('cost', 'Cost'), T('recorded_by', 'Recorded by', { values: USERS })],
+    rows(q) {
+      const w = [], a = [q.from, q.to];
+      if (q.encounter_type) { w.push(`${VISIT_OF_ORDER}=?`); a.push(q.encounter_type); }
+      likePatient(w, a, q);
+      return all(`SELECT p.id _patient_id, date(lc.created_at) used_on, lc.created_at used_at, substr(lc.created_at,1,7) month, o.order_no, coalesce(o.sample_id,'') sample_id, p.uhid, p.name patient,
+          ${VISIT_OF_ORDER} visit, coalesce(s.name, nullif(o.label,''), '') test, coalesce(s.lab_section,'') section, CASE WHEN o.order_dest='outsourced' THEN 'Outside centre' ELSE 'In-house' END done_at,
+          m.name item, coalesce(mb.batch_no,'') batch, CASE lc.stage WHEN 'collection' THEN 'Collection' ELSE 'Processing' END stage,
+          CASE lc.status WHEN 'short' THEN 'Short (not in stock)' ELSE 'Used' END state, CASE WHEN lc.status='used' THEN lc.qty ELSE 0 END qty_used, CASE WHEN lc.status='short' THEN lc.qty ELSE 0 END qty_short,
+          CASE WHEN lc.recollection=1 THEN 'Yes' ELSE 'No' END recollection, round(lc.cost,2) cost, coalesce(u.name,'') recorded_by
+        FROM lab_consumption lc JOIN medicines m ON m.id=lc.medicine_id JOIN orders o ON o.id=lc.order_id JOIN patients p ON p.id=o.patient_id LEFT JOIN services s ON s.id=lc.service_id
+          LEFT JOIN medicine_batches mb ON mb.id=lc.batch_id LEFT JOIN users u ON u.id=lc.created_by LEFT JOIN encounters e ON e.id=o.encounter_id
+        WHERE date(lc.created_at) BETWEEN ? AND ? ${and(w)} ORDER BY lc.id`, ...a);
+    },
+  },
+
+  /* ---- scans and X-ray */
+
+  scans: {
+    desk: 'Scans & X-ray', label: 'Scans and X-rays', unit: 'Scans', perm: 'reports.imaging', period: 'by the day the scan was ordered',
+    hint: 'One line a scan, X-ray, ECG or echo ordered in the period: who asked for it, the kind, where it stands, when it was booked and the report released, how long that took, whether it went to an outside centre, and its bill. Cancelled scans are left out.',
+    filters: ['doctor', 'encounter_type', 'patient'], defaults: ['ordered_on', 'order_no', 'uhid', 'patient', 'scan', 'modality', 'requested_by', 'stage', 'released_at', 'hours', 'amount'],
+    fields: [D('ordered_on', 'Ordered on'), DT('ordered_at', 'Ordered at'), T('month', 'Month'), T('order_no', 'Order no'), T('uhid', 'Patient id'), T('patient', 'Patient name'), T('gender', 'Gender', { values: GENDERS }),
+      N('age', 'Age', { sum: false }), T('visit', 'OP / IP', { values: ['OP', 'IP'] }), T('scan', 'Scan'), T('modality', 'Kind', { values: held('orders', 'modality', "AND category='imaging'") }),
+      C('priority', 'Priority', { values: held('orders', 'priority', "AND category='imaging'") }), T('stage', 'Where it stands', { values: SCAN_STAGES }), T('amended', 'Report amended', { values: ['Yes', 'No'] }),
+      T('requested_by', 'Requested by'), T('entered_by', 'Entered by', { values: USERS }), C('source', 'Ordered from', { values: held('orders', 'order_source', "AND category='imaging'") }),
+      T('done_at', 'Done at', { values: ['In-house', 'Outside centre'] }), T('centre', 'Outside centre'), DT('scheduled_at', 'Booked for'), T('room', 'Room'),
+      DT('released_at', 'Report released at'), T('released_by', 'Released by', { values: USERS }),
+      N('hours', 'Hours from order to report', { sum: false }), N('waiting', 'Hours waiting (not yet released)', { sum: false }), N('promised', 'Promised hours', { sum: false }),
+      T('in_time', 'Within the promised time', { values: ['Yes', 'No', 'Not released yet', 'No promised time'] }),
+      T('bill_no', 'Bill no'), M('amount', 'Billed amount'), C('bill_status', 'Payment of the bill', { values: held('bills', 'status', "AND status<>'cancelled'") })],
+    rows(q) {
+      const w = [], a = [q.from, q.to];
+      if (q.doctor_id) { w.push('(e.doctor_id=? OR o.ordered_by=?)'); a.push(q.doctor_id, q.doctor_id); }
+      if (q.encounter_type) { w.push(`${VISIT_OF_ORDER}=?`); a.push(q.encounter_type); }
+      likePatient(w, a, q);
+      const wait = (to) => `(julianday(${to}) - julianday(o.ordered_at))`;
+      return all(`SELECT p.id _patient_id, b.id _bill_id, date(o.ordered_at) ordered_on, o.ordered_at, substr(o.ordered_at,1,7) month, o.order_no, p.uhid, p.name patient, coalesce(p.gender,'') gender, p.age_years age,
+          ${VISIT_OF_ORDER} visit, coalesce(nullif(o.label,''), s.name, '') scan, coalesce(o.modality,'') modality, coalesce(o.priority,'routine') priority,
+          CASE o.status WHEN 'awaiting_payment' THEN 'Waiting for payment' WHEN 'ordered' THEN 'Ordered' WHEN 'scheduled' THEN 'Booked' WHEN 'in_progress' THEN 'In progress'
+            WHEN 'reported' THEN 'Report saved (not released)' WHEN 'verified' THEN 'Released' WHEN 'completed' THEN 'Released' ELSE upper(substr(o.status,1,1)) || replace(substr(o.status,2),'_',' ') END stage,
+          CASE WHEN o.result_stage='amended' OR rp.status='amended' THEN 'Yes' ELSE 'No' END amended, coalesce(${REQUESTED_BY_SQL},'') requested_by, coalesce(u.name,'') entered_by, coalesce(o.order_source,'') source,
+          CASE WHEN o.order_dest='outsourced' THEN 'Outside centre' ELSE 'In-house' END done_at, coalesce(dp.name,'') centre, coalesce(o.scheduled_at,'') scheduled_at, coalesce(o.room,'') room,
+          CASE WHEN ${RELEASED} THEN coalesce(${RELEASED_AT},'') ELSE '' END released_at, CASE WHEN ${RELEASED} THEN coalesce(v.name,'') ELSE '' END released_by,
+          CASE WHEN ${RELEASED} AND ${RELEASED_AT} IS NOT NULL THEN round(${wait(RELEASED_AT)} * 24, 1) END hours,
+          CASE WHEN ${RELEASED} THEN NULL ELSE round(${wait("'now','localtime'")} * 24, 1) END waiting, CASE WHEN coalesce(s.tat_minutes,0)>0 THEN round(s.tat_minutes / 60.0, 1) END promised,
+          CASE WHEN coalesce(s.tat_minutes,0)<=0 THEN 'No promised time'
+            WHEN ${RELEASED} THEN CASE WHEN ${wait(RELEASED_AT)} * 1440 <= s.tat_minutes THEN 'Yes' ELSE 'No' END
+            WHEN ${wait("'now','localtime'")} * 1440 > s.tat_minutes THEN 'No' ELSE 'Not released yet' END in_time,
+          coalesce(b.bill_no,'') bill_no, coalesce(bi.amount,0) amount, coalesce(b.status,'') bill_status
+        FROM orders o JOIN patients p ON p.id=o.patient_id LEFT JOIN services s ON s.id=o.service_id LEFT JOIN users u ON u.id=o.ordered_by LEFT JOIN users v ON v.id=o.verified_by
+          LEFT JOIN encounters e ON e.id=o.encounter_id LEFT JOIN diagnostic_providers dp ON dp.id=o.provider_id
+          LEFT JOIN (SELECT order_id, max(id) id FROM reports GROUP BY order_id) lr ON lr.order_id=o.id LEFT JOIN reports rp ON rp.id=lr.id
+          LEFT JOIN (SELECT x.order_id, min(x.id) item_id FROM bill_items x JOIN bills xb ON xb.id=x.bill_id WHERE x.order_id IS NOT NULL AND xb.status<>'cancelled' GROUP BY x.order_id) ol ON ol.order_id=o.id
+          LEFT JOIN bill_items bi ON bi.id=ol.item_id LEFT JOIN bills b ON b.id=bi.bill_id
+        WHERE o.category='imaging' AND o.status<>'cancelled' AND date(o.ordered_at) BETWEEN ? AND ? ${and(w)} ORDER BY o.id`, ...a);
     },
   },
 
@@ -548,7 +616,7 @@ const DATASETS = {
 };
 for (const [id, ds] of Object.entries(DATASETS)) ds.id = id;
 /** The desks, in the order the builder shows them. */
-export const DESKS = ['Reception', 'Laboratory', 'Pharmacy', 'Accounts'];
+export const DESKS = ['Reception', 'Laboratory', 'Scans & X-ray', 'Pharmacy', 'Accounts'];
 
 /* ------------------------------------------------------------- what may be chosen */
 

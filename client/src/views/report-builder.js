@@ -7,7 +7,7 @@
  *
  * Looking needs admin.view or the right to build; building, changing, switching off and removing need the right to build
  * (report_builder.write — an administrator has it). The server offers a login only the subjects it may itself read, desk by
- * desk (reception, laboratory, pharmacy, accounts), and says for every kept report whether this login may change it (may_edit).
+ * desk (reception, laboratory, scans and X-ray, pharmacy, accounts), and says for every kept report whether this login may change it (may_edit).
  *
  * Below the built reports are the reports of the system — those written in code. A login that builds may tailor one it may
  * itself read: name, place in the menu, a narrower circle of readers, the columns shown (order and headings), the filters
@@ -34,7 +34,7 @@ const WHY = {
   report_group_invalid: 'The place in the menu may have up to 40 letters', report_filter_invalid: 'A filter chosen is not offered by this report',
 };
 /** Where a new report of a desk usually goes in the menu of the report centre. */
-const MENU_OF = { Reception: 'Reception', Laboratory: 'Laboratory', Pharmacy: 'Pharmacy', Accounts: 'Finance' };
+const MENU_OF = { Reception: 'Reception', Laboratory: 'Laboratory', 'Scans & X-ray': 'Scans & X-ray', Pharmacy: 'Pharmacy', Accounts: 'Finance' };
 const menuOf = (d) => MENU_OF[d?.desk] || 'Custom reports';
 const why = (err) => { const p = err?.payload || {}; return `${WHY[p.error] || 'The report could not be drawn'}${p.field && WHY[p.error] ? ` (${p.field})` : ''}`; };
 
@@ -49,7 +49,7 @@ export async function mount(ctx) {
     wide: true, eyebrow: eyebrow('Administration', 'dashboard_customize'), title: 'Report Builder',
     subtitle: 'Add a report of your own, without code — choose what it is about, its columns, conditions and totals — or change the reports that come with the application. Every report appears in the report centre with print, Excel and CSV.',
     meta: meta.can_edit && !meta.datasets.length ? '<p class="text-body-md"><span class="pill-warning pill-dot">Nothing to build from</span> Your login may build reports, but it has no reports of its own to build from yet. Ask the administrator to give your role the reception, laboratory, pharmacy or accounts reports.</p>'
-      : edit && !every ? `<p class="text-body-md text-on-surface-variant">You build reports from what your login may read: ${esc(desks.join(', ').toLowerCase())}.</p>` : '',
+      : edit && !every ? `<p class="text-body-md text-on-surface-variant">You build reports from what your login may read: ${esc(desks.map((d) => d.toLowerCase().replace('scans & x-ray', 'scans and X-ray')).join(', '))}.</p>` : '',
     actions: edit ? '<button class="btn-primary" data-new><span class="material-symbols-outlined text-[18px]">add</span>Build a report</button>' : '',
     body: '<div data-body></div>',
   }));
@@ -140,6 +140,11 @@ export async function mount(ctx) {
         <span class="flex gap-1"><button type="button" class="btn-ghost btn-xs" data-c-up="${i}" ${i ? '' : 'disabled'} aria-label="Move up"><span class="material-symbols-outlined text-[16px]">arrow_upward</span></button><button type="button" class="btn-ghost btn-xs" data-c-down="${i}" ${i < cols.length - 1 ? '' : 'disabled'} aria-label="Move down"><span class="material-symbols-outlined text-[16px]">arrow_downward</span></button></span></li>`).join('');
     const spare = d.filters.filter((f) => f.spare);
     const opt = (v, l, on) => `<option value="${esc(v)}" ${String(on) === String(v) ? 'selected' : ''}>${esc(l)}</option>`;
+    // the subject of the builder nearest to this report, where a column it lacks can be had (only one this login may build from)
+    const about = `${d.group} ${d.title}`;
+    const nearId = /pharm|brand|medicine|drug|stock|purchase|grn|supplier/i.test(about) ? 'pharmacy_lines' : /scan|x-ray|imaging|radiolog/i.test(about) ? 'scans'
+      : /\blab|test/i.test(about) ? 'lab_tests' : /ledger|expense|journal|account/i.test(about) ? 'journal' : /financ|revenue|collection|receipt|payment/i.test(about) ? 'all_receipts' : 'charges';
+    const near = sets.get(nearId) || sets.get('charges') || meta.datasets[0];
     modal({
       title: `Change “${d.title}”`, size: 'lg',
       subtitle: 'A report that comes with the application. What it reads and adds up stays as written — here you choose how it is named, where it is, who opens it and how it is laid out.',
@@ -151,7 +156,10 @@ export async function mount(ctx) {
           <div class="md:col-span-2"><label class="field-label" for="ts-perm">Who may open it</label><select class="field" id="ts-perm" data-t="perm" ${d.dash ? 'disabled' : ''}>${d.rights.map(([k, l]) => opt(k, l, t.perm || '')).join('')}</select>
             ${d.dash ? '<p class="text-body-sm text-on-surface-variant mt-1">A figure on a dashboard opens this report as its list, so its readers stay as written and it cannot be switched off.</p>' : ''}</div></div>
         <section><h3 class="panel-title">Columns</h3><p class="text-body-sm text-on-surface-variant mb-1">Untick a column to leave it out, give it another heading, or move it. ${d.columns.length ? '' : 'This report drew no columns for today, so its columns cannot be chosen here.'}</p>
-          <ul class="divide-y divide-outline-variant" data-cols-list>${colHtml()}</ul></section>
+          <ul class="divide-y divide-outline-variant" data-cols-list>${colHtml()}</ul>
+          ${near ? `<div class="mt-2 flex flex-wrap items-center gap-2 rounded-lg bg-surface-container-low px-3 py-2"><span class="material-symbols-outlined text-[18px] text-on-surface-variant">add_circle</span>
+            <span class="text-body-sm text-on-surface-variant flex-1 min-w-[220px]">This report shows only the columns it was written with. To add another column, build a report from <b>${esc(near.label)}</b> — there you choose any of its columns, groups and totals.</span>
+            <button type="button" class="btn-secondary btn-sm" data-t-build>Build a report with more columns</button></div>` : ''}</section>
         ${spare.length ? `<section><h3 class="panel-title">Filters its reader gets</h3><p class="text-body-sm text-on-surface-variant mb-1">The period always stays.</p>${spare.map((f) => `<label class="inline-flex items-center gap-2 text-body-md mr-4 mb-1.5"><input type="checkbox" data-t-filter="${esc(f.key)}" ${off.has(f.key) ? '' : 'checked'}>${esc(f.label)}</label>`).join('')}</section>` : ''}
         <div><label class="field-label" for="ts-reason">Reason for the change (audit trail)</label><input class="field" id="ts-reason" data-t="reason" maxlength="200" placeholder="e.g. the accounts team asked for a shorter report"></div></div>`,
       footer: `<button class="btn-secondary" data-t-cancel>Cancel</button><button class="btn-primary" data-t-save>Save</button>`,
@@ -166,6 +174,12 @@ export async function mount(ctx) {
           if (saved || state() === first || await confirmDialog({ title: 'Leave without saving?', message: 'The changes made to this report here are not saved yet.', confirmLabel: 'Leave', tone: 'danger' })) close();
         };
         m.querySelectorAll('[data-close], [data-t-cancel]').forEach((x) => { x.onclick = leave; });
+        // a new report from the nearest subject, named after this one; what was typed here is asked about first
+        m.querySelector('[data-t-build]')?.addEventListener('click', async () => {
+          if (!saved && state() !== first && !(await confirmDialog({ title: 'Leave without saving?', message: 'The changes made to this report here are not saved yet.', confirmLabel: 'Leave', tone: 'danger' }))) return;
+          close();
+          open({ ...blank(near.id), title: `${d.title} (more columns)`.slice(0, 80) }, `?new=1&dataset=${encodeURIComponent(near.id)}`);
+        });
         m.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.stopPropagation(); leave(); } });
         const redraw = () => { list.innerHTML = colHtml(); };
         m.addEventListener('input', (e) => { const i = e.target.dataset.cLabel; if (i !== undefined) cols[+i].label = e.target.value; });

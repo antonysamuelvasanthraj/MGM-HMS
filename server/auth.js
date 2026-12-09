@@ -43,7 +43,7 @@ export const DEFAULT_ROLE_PERMS = {
   ],
   // Lab: its own queue and results. It sees payment status but cannot touch stock or accounts.
   lab: ['dash.lab', 'dash.work', 'patient.view', 'lab.view', 'lab.collect', 'lab.result', 'order.view', 'order.update', 'billing.view', 'reports.lab'],
-  radiology: ['dash.lab', 'dash.work', 'patient.view', 'imaging.*', 'usg.*', 'order.view', 'order.update', 'billing.view'],
+  radiology: ['dash.lab', 'dash.work', 'patient.view', 'imaging.*', 'usg.*', 'order.view', 'order.update', 'billing.view', 'reports.imaging'],
   // Pharmacy: stock, GRN, transfers, sales. No P&L, salaries or owner analytics.
   // Transfer approval (inventory.approve) belongs to the store in-charge; give it to a role from Users & Roles.
   pharmacy: ['dash.pharmacy', 'dash.work', 'patient.view', 'pharmacy.*', 'inventory.view', 'inventory.write', 'purchase.*', 'supplier.*',
@@ -73,7 +73,7 @@ STAFF_TEAMS.hr = ['reception','cashier','pharmacy','store','lab','radiology','nu
 // Medical Superintendent: heads the clinical and support services, so rosters doctors, nursing, diagnostics, pharmacy and housekeeping.
 DEFAULT_ROLE_PERMS.medical_superintendent = [
   'dash.nurse', 'dash.work', 'patient.view', 'patient.clinical', 'queue.view', 'ipd.view', 'nursing.view', 'emergency.view',
-  'lab.view', 'imaging.view', 'order.view', 'ot.view', 'maternity.view', 'quality.*', 'audit.view', 'staff.manage', 'reports.attendance', 'reports.lab', 'beds.clean', 'counsel.view',
+  'lab.view', 'imaging.view', 'order.view', 'ot.view', 'maternity.view', 'quality.*', 'audit.view', 'staff.manage', 'reports.attendance', 'reports.lab', 'reports.imaging', 'beds.clean', 'counsel.view',
 ];
 STAFF_TEAMS.medical_superintendent = ['doctor', 'nurse', 'nursing_incharge', 'lab', 'lab_admin', 'radiology', 'imaging_admin',
   'pharmacy', 'pharmacy_admin', 'store', 'cleaning', 'cleaning_incharge'];
@@ -159,7 +159,7 @@ export const PERMISSION_CATALOG = [
     ['finance.pl', 'Profit & loss, balance sheet'], ['finance.close', 'Day closing'], ['books.reopen', 'Reopen a closed day; correct the books'], ['reports.attendance', 'Attendance reports'], ['beds.clean', 'Mark beds cleaned (housekeeping)'], ['finance.counter', 'Counter sessions'],
     ['finance.receivables', 'Payer receivables'], ['finance.payables', 'Pay suppliers'], ['expense.view', 'View expenses'], ['expense.write', 'Record expenses'],
     ['expense.approve', 'Approve expenses'], ['reports.view', 'Report centre (management)'], ['reports.collection', 'Daily collection reports'],
-    ['reports.pharmacy', 'Pharmacy reports'], ['reports.reception', 'Reception reports'], ['reports.lab', 'Laboratory reports'],
+    ['reports.pharmacy', 'Pharmacy reports'], ['reports.reception', 'Reception reports'], ['reports.lab', 'Laboratory reports'], ['reports.imaging', 'Scan reports'],
     ['report_builder.write', 'Build reports (only from what the role may read)']]],
   ['Administration', [['staff.manage', 'Manage team staff'], ['roster.write', 'Manage staff rosters'], ['admin.view', 'Administration screens (view only)'], ['admin.write', 'Change users, roles & settings'], ['tariff.write', 'Change fees, tariffs & packages'], ['audit.view', 'Audit trail'],
     ['quality.view', 'View quality'], ['quality.write', 'Quality records']]],

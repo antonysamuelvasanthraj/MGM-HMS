@@ -575,7 +575,7 @@ export function pharmacySaleLines(q) {
   if (q.encounter_type) { w.push(`${VISIT_OF_SALE}=?`); a.push(q.encounter_type); }
   return all(`SELECT b.id bid, b.bill_no, b.bill_type, b.balance, coalesce(bi.created_at, b.created_at) at, date(coalesce(bi.created_at, b.created_at)) d,
       p.id patient_id, p.name patient, p.uhid, ${VISIT_OF_SALE} visit, e.encounter_no, (SELECT ad.ip_no FROM admissions ad WHERE ad.encounter_id=b.encounter_id LIMIT 1) ip_no,
-      coalesce(dr.name,'') doctor, coalesce(u.name,'') ordered_by, coalesce(m.name, bi.description) item, mb.batch_no, mb.expiry, coalesce(mb.location,'') store,
+      coalesce(dr.name,'') doctor, coalesce(u.name,'') ordered_by, coalesce(m.name, bi.description) item, coalesce(m.brand,'') brand, coalesce(m.generic,'') generic, mb.batch_no, mb.expiry, coalesce(mb.location,'') store,
       bi.qty, bi.rate, bi.amount, bi.discount, bi.gst_pct, bi.tax_inclusive, bi.category, coalesce(bi.charge_group,'') grp,
       (SELECT group_concat(DISTINCT x.mode) FROM payments x WHERE x.bill_id=b.id AND x.cancelled=0 AND x.amount>0) modes,
       (SELECT group_concat(DISTINCT x.mode) FROM payments x WHERE x.bill_id=b.id AND x.cancelled=0 AND x.amount>0 AND x.charge_group=bi.charge_group) grp_modes,

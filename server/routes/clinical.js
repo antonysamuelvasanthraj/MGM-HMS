@@ -567,9 +567,12 @@ clinical.delete('/templates/:id', requirePerm('template.write'), h((req) => {
   return { ok: true };
 }));
 
+// counts a use of a template this login may see (its own, or one shared with a department or the hospital) — never another's private one
 clinical.post('/templates/:id/use', requireAuth, h((req) => {
-  run('UPDATE templates SET uses = uses + 1 WHERE id=?', +req.params.id);
-  return get('SELECT * FROM templates WHERE id=?', +req.params.id);
+  const t = get("SELECT * FROM templates WHERE id=? AND (owner_id=? OR scope<>'private')", +req.params.id, req.user.id);
+  if (!t) fail(404, 'template_not_found');
+  run('UPDATE templates SET uses = uses + 1 WHERE id=?', t.id);
+  return { ...t, uses: (t.uses || 0) + 1 };
 }));
 
 /* ----------------------------------------------------------- certificates */

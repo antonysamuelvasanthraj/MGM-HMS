@@ -101,6 +101,11 @@ try {
   const labWork = (await api(L, `/lab/worklist?date=${day}`)).rows.filter((o) => o.patient_id === p1.id);
   const cbc = labWork.find((o) => o.service_id === svc('LAB-CBC').id), rbs = labWork.find((o) => o.service_id === svc('LAB-RBS').id), lft = labWork.find((o) => o.service_id === svc('LAB-LFT').id);
   assert.ok(cbc && rbs && lft, 'the three tests of the morning are on the lab work list');
+  // the blood count takes one EDTA tube at collection; the lab store holds none, so the tube is recorded as short
+  await api(A, '/lab/store/standard-items', {});
+  const tube = (await api(A, '/lab/store')).stock[0];
+  assert.ok(tube, 'the standard lab items are in the master');
+  await api(A, `/lab/consumables/${svc('LAB-CBC').id}`, { lines: [{ medicine_id: tube.id, qty: 1, stage: 'collection' }] }, 'PUT');
   for (const o of [cbc, rbs]) await api(L, `/lab/orders/${o.id}/collect`, {});
   await api(L, `/lab/orders/${cbc.id}/results`, { results: [{ name: 'Haemoglobin', value: '9.1', unit: 'g/dL', ref_range: '13 - 17', flag: 'low' }, { name: 'Peripheral smear', value: 'Microcytic hypochromic' }], release_incomplete: true });
   await api(L, `/lab/orders/${rbs.id}/results`, { results: [{ name: 'Random blood sugar', value: '310', unit: 'mg/dL', ref_range: '70 - 140', flag: 'high' }], part: true });
@@ -130,10 +135,10 @@ try {
   const made = [];   // what this test built, by number
   const keep = async (d) => { const r = await build(A, d); assert.equal(r.status, 200, `${d.title} → ${r.status} ${JSON.stringify(r.body)}`); made.push(r.body.id); return r.body; };
 
-  const DESK_SETS = { Reception: ['visits', 'patients', 'admissions', 'bills', 'charges', 'receipts'], Laboratory: ['lab_tests', 'lab_values'],
+  const DESK_SETS = { Reception: ['visits', 'patients', 'admissions', 'bills', 'charges', 'receipts'], Laboratory: ['lab_tests', 'lab_values', 'lab_consumables'], 'Scans & X-ray': ['scans'],
     Pharmacy: ['pharmacy_lines', 'stock', 'purchase_lines', 'grns', 'stock_moves', 'transfer_lines', 'supplier_returns', 'medicines'],
     Accounts: ['journal', 'expenses', 'all_bills', 'all_receipts', 'settlements', 'supplier_payments', 'refunds'] };
-  const OWN_RIGHT = { Reception: 'reports.reception', Laboratory: 'reports.lab', Pharmacy: 'reports.pharmacy', Accounts: 'finance.view' };
+  const OWN_RIGHT = { Reception: 'reports.reception', Laboratory: 'reports.lab', 'Scans & X-ray': 'reports.imaging', Pharmacy: 'reports.pharmacy', Accounts: 'finance.view' };
   await check('an administrator builds; administration may look; a desk has no builder', async () => {
     assert.deepEqual(meta.datasets.map((d) => d.id), Object.values(DESK_SETS).flat(), 'the data sets, desk by desk');
     assert.equal(meta.can_edit, true);
@@ -388,6 +393,33 @@ try {
     assert.equal(await box(['doctor'], { doctor_id: doc.id }), 3); assert.equal(await box(['doctor'], { doctor_id: 999999 }), 0, 'the doctor box');
     assert.equal(await box(['encounter_type'], { encounter_type: 'OP' }), 3); assert.equal(await box(['encounter_type'], { encounter_type: 'IP' }), 0, 'OP or IP');
     assert.equal(await box([], { patient: p2.uhid, doctor_id: 999999 }), 3, 'a box the report does not show is not applied');
+    // the consumables of the laboratory: the same lines as its fixed report
+    const used = await pv('lab_consumables', { columns: ['order_no', 'test', 'item', 'stage', 'state', 'qty_used', 'qty_short', 'recollection', 'cost', 'recorded_by'] });
+    assert.ok(used.rows.length === 1 && used.rows[0].order_no === cbc.order_no && used.rows[0].item === tube.name && used.rows[0].stage === 'Collection'
+      && used.rows[0].state === 'Short (not in stock)' && used.rows[0].qty_short === 1 && used.rows[0].qty_used === 0 && used.rows[0].recorded_by === 'Builder Lab', `the tube of the blood count, short — ${JSON.stringify(used.rows)}`);
+    const fixed = (await run(A, 'lab_consumable_usage')).body;
+    for (const k of ['used', 'short', 'cost']) same(used.totals[k === 'used' ? 'qty_used' : k === 'short' ? 'qty_short' : 'cost'], fixed.rows.reduce((s, r) => s + (+r[k] || 0), 0), `lab consumables ${k} and the consumables report`);
+    agreed++;
+  });
+
+  await check('scans and X-rays: a scan is followed from order to its released report', async () => {
+    const pv = async (dataset, spec, query = today) => api(A, '/report-builder/preview', { definition: { dataset, spec }, query });
+    const cols = ['order_no', 'uhid', 'scan', 'modality', 'stage', 'requested_by', 'released_at', 'released_by', 'hours', 'waiting', 'bill_no', 'amount', 'bill_status', 'done_at'];
+    const scan = (await api(A, `/imaging/worklist?date=${day}`)).rows.find((o) => o.patient_id === p1.id && o.service_id === svc('IMG-CTB').id);
+    assert.ok(scan, 'the CT of the morning is on the imaging work list');
+    const before = (await pv('scans', { columns: cols })).rows.find((r) => r.order_no === scan.order_no);
+    assert.ok(before && before.stage === 'Ordered' && before.released_at === '' && before.waiting >= 0 && before.bill_no === dx.bill.bill_no && before.bill_status === 'Paid' && before.done_at === 'In-house',
+      `a scan waiting says so, with its bill — ${JSON.stringify(before)}`);
+    const line = (await api(A, `/bills/${dx.bill.id}`)).items.find((i) => i.order_id === scan.id);
+    same(before.amount, line.amount, 'the scan and its line on the bill'); agreed++;
+    await api(A, `/imaging/orders/${scan.id}/report`, { status: 'final', findings: 'Report builder test: no abnormality seen.', impression: 'Normal study' });
+    const scans = await pv('scans', { columns: cols });
+    const after = scans.rows.find((r) => r.order_no === scan.order_no);
+    assert.ok(after.stage === 'Released' && after.released_at && after.released_by && after.hours >= 0 && !after.waiting && after.modality, `a released scan says when and by whom — ${JSON.stringify(after)}`);
+    assert.ok(scans.rows.every((r) => r._open?.patient > 0), 'a line opens the patient');
+    const by = await pv('scans', { group: ['stage'], measures: ['amount'] });
+    same(by.totals.amount, scans.totals.amount, 'the stages add up to the scans'); agreed++;
+    assert.equal((await pv('scans', { columns: ['order_no'], filters: ['patient'] }, { ...today, patient: p2.uhid })).rows.length, 0, 'the patient box');
   });
 
   await check('the stores and the books agree with their own reports', async () => {
@@ -546,6 +578,7 @@ try {
     const roles = (await api(A, '/admin/roles')).roles;
     const perms = (role) => roles.find((r) => r.role === role).perms;
     assert.ok(perms('lab').includes('reports.lab') && perms('lab_admin').includes('reports.lab') && perms('medical_superintendent').includes('reports.lab'), 'the laboratory roles read laboratory reports');
+    assert.ok(perms('radiology').includes('reports.imaging') && perms('imaging_admin').includes('reports.imaging') && perms('medical_superintendent').includes('reports.imaging') && !perms('lab').includes('reports.imaging') && !perms('reception').includes('reports.imaging'), 'the imaging roles read scan reports, the laboratory and the reception do not');
     await api(A, '/admin/roles/lab', { perms: [...perms('lab'), 'report_builder.write'], reason: 'Report builder test' }, 'PUT');
     const lm = await api(L, '/report-builder/meta');
     assert.equal(lm.can_edit, true); assert.deepEqual(lm.datasets.map((d) => d.id), DESK_SETS.Laboratory, 'the laboratory is offered the laboratory data sets and no other');
@@ -733,4 +766,4 @@ try {
   try { fs.rmSync(dataDir, { recursive: true, force: true }); } catch { /* temp folder still locked */ }
 }
 if (failures.length) { console.log(failures.join('\n')); console.log(`FAIL report builder: ${checks - failures.length} of ${checks} checks`); process.exit(1); }
-console.log(`PASS report builder: who may build (administrator, reports officer, a desk for itself), every data set of reception, laboratory, pharmacy and accounts, built lists and summaries, ${agreed} figures equal the report or the list behind them, refusals, audit — ${checks} checks`);
+console.log(`PASS report builder: who may build (administrator, reports officer, a desk for itself), every data set of reception, laboratory, scans and X-ray, pharmacy and accounts, built lists and summaries, ${agreed} figures equal the report or the list behind them, refusals, audit — ${checks} checks`);

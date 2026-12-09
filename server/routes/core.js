@@ -313,10 +313,17 @@ core.post('/notifications/:id/read', requireAuth, h((req) => {
  * Nothing is gated on the result: refusing the entry would only mean the file
  * leaves without a record, which is the worse outcome.
  */
+// a login records at most EXPORTS_A_MINUTE files a minute: enough for any real use, and the trail cannot be flooded
+const EXPORTS_A_MINUTE = 30;
+const exportsBy = new Map();   // user id -> times of the last records
 core.post('/audit/export', requireAuth, h((req) => {
   const b = req.body || {};
+  const now = Date.now();
+  const times = (exportsBy.get(req.user.id) || []).filter((t) => now - t < 60000);
+  if (times.length >= EXPORTS_A_MINUTE) fail(429, 'too_many_exports');
+  exportsBy.set(req.user.id, [...times, now]);
   emit(req, { topics: ['audit'], event: 'data.exported', action: 'data.export', entity: 'exports', entityId: null,
-    detail: { filename: String(b.filename || '').slice(0, 160), rows: Number(b.rows) || 0, format: b.format === 'excel' ? 'excel' : 'csv' } });
+    detail: { filename: String(b.filename || '').slice(0, 160), rows: Math.min(10000000, Math.max(0, Math.trunc(Number(b.rows) || 0))), format: b.format === 'excel' ? 'excel' : 'csv' } });
   return { ok: true };
 }));
 

@@ -58,6 +58,7 @@ export const NAV = [
     { route: '/lab-store',     label: 'Lab Store',     icon: 'inventory_2', perm: 'lab.view' },
     { route: '/reports?group=Laboratory', label: 'Lab Reports', icon: 'summarize', perm: 'reports.lab', hideIf: 'reports.view' },
     { route: '/imaging',       label: 'Imaging',       icon: 'radiology', perm: 'imaging.view', badge: 'imaging' },
+    { route: '/reports?group=Scans%20%26%20X-ray', label: 'Scan Reports', icon: 'summarize', perm: 'reports.imaging', hideIf: 'reports.view' },
     { route: '/usg-reporting', label: 'USG Reporting', icon: 'pregnant_woman', perm: 'imaging.report' },
   ]},
   { section: 'Pharmacy', items: [
