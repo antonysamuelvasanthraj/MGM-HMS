@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { requireAuth, can } from '../auth.js';
 import { h, fail, all, get, insert, update, emit } from '../lib.js';
+import { mergeEdit } from '../edit-merge.js';
 
 export const referrals = Router();
 export function referralFields(body) {
@@ -36,6 +37,9 @@ referrals.post('/referral-sources', requireAuth, h(req => {
 }));
 referrals.patch('/referral-sources/:id', requireAuth, h(req => {
   writeAccess(req); const before = get('SELECT * FROM referral_sources WHERE id=?', +req.params.id) || fail(404, 'referral_not_found');
+  // two counters with one referring doctor open: what the other saved meanwhile is kept (server/edit-merge.js)
+  mergeEdit(req, before, { entity: 'referral_sources', entityId: before.id, action: 'referral.update', fields: ['name', 'hospital', 'speciality', 'mobile', 'remarks', 'active'],
+    labels: { name: 'Name', hospital: 'Hospital', speciality: 'Speciality', mobile: 'Mobile', remarks: 'Remarks', active: 'Active' }, words: (k, v) => (k === 'active' ? ([false, 0, '0'].includes(v) ? 'No' : 'Yes') : null) });
   const row = fields(req.body || {}, true);
   if (row.kind && row.kind !== before.kind) fail(400, 'referral_kind_immutable');
   update('referral_sources', before.id, row);

@@ -515,12 +515,14 @@ function pageStop(e) {
   const host = typeof document !== 'undefined' ? document.querySelector('#view') : null;
   if (!host || (e?.status !== 403 && e?.status !== 404)) return false;
   const denied = e.status === 403, need = e?.payload?.need;
-  const what = denied
+  // a bill of another desk (a pharmacy bill at reception, a reception bill at the pharmacy) says whose it is
+  const otherDesk = denied && e?.payload?.error === 'bill_of_another_desk' ? e.payload.detail || 'This bill belongs to another desk.' : '';
+  const what = otherDesk ? otherDesk : denied
     ? `Your login does not have the right to open this screen${need ? ` (it needs: ${need})` : ''}. Ask the administrator if you should have it.`
     : `${{ encounter_not_found: 'Visit not found', admission_not_found: 'Admission not found' }[e?.payload?.error] || plainError(e?.payload?.error) || 'This record was not found'}. It may have been removed, or the number in the address is wrong.`;
   host.removeAttribute('aria-busy');
   host.innerHTML = `<div class="p-4 sm:p-6"><div class="card p-6 max-w-xl" data-page-stop="${denied ? 'restricted' : 'not-found'}">
-    <h2 class="text-headline-md">${denied ? 'Access restricted' : 'Not found'}</h2>
+    <h2 class="text-headline-md">${otherDesk ? 'A bill of another desk' : denied ? 'Access restricted' : 'Not found'}</h2>
     <p class="mt-2 text-on-surface-variant">${esc(what)}</p>
     <div class="mt-4 flex flex-wrap gap-2"><button class="btn-secondary" data-page-back>Go back</button><a href="/dashboard" class="btn-primary">Go to my dashboard</a></div></div></div>`;
   host.querySelector('[data-page-back]').onclick = () => history.back();
@@ -568,6 +570,7 @@ export function busy(btn, on = true, label) {
 
 /** Standard error → toast translation with the field hints the API returns. */
 export function apiError(e, fallback = 'Could not complete that') {
+  if (e?.cancelled) return;   // the reader closed a question (edit-merge.js): nothing was sent, nothing to report
   const map = {
     ot_checklist_incomplete: 'Complete every safety checklist item before proceeding',
     ot_checklist_reason_required: 'Explain why checklist items do not apply in Notes',
@@ -780,6 +783,9 @@ export function apiError(e, fallback = 'Could not complete that') {
     report_range_invalid: 'The "from" date is after the "to" date',
     text_expected: 'Text is expected there',
     counter_required: 'Choose the counter',
+    bill_of_another_desk: 'This bill belongs to another desk',
+    doctor_desk_on_paper: 'The hospital is working on paper now — write this on the paper record. Nothing was saved on the screen.',
+    changed_meanwhile: 'Someone else changed this record while it was open here — close the window, open it again and repeat your change',
   };
   const key = e?.payload?.error || e?.message;
   const detail = Array.isArray(e?.payload?.missing) ? `Missing: ${e.payload.missing.join(', ')}` : e?.payload?.reasons?.join(' · ') || e?.payload?.balance !== undefined

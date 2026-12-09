@@ -771,7 +771,8 @@ export function runCustom(def, q) {
     // a very long list is sent in part; its count and totals stay those of every line
     const cut = lines.length > MAX_LINES;
     const rows = (cut ? lines.slice(0, MAX_LINES) : lines).map((l) => { const r = {}; for (const k of cols) r[k] = l[k] ?? ''; for (const k of ['_bill_id', '_patient_id', '_receipt_id', '_voucher_id']) if (l[k]) r[k] = l[k]; return r; });
-    return { subtitle: [about, narrowed.length ? `Showing only ${narrowed.join(' · ')}.` : '', found > lines.length ? `The first ${lines.length} of ${found} lines.` : '',
+    // what the list was narrowed to is named with the filters of the print (`narrowed`, joined to `filters_text` by runDefinition)
+    return { ...(narrowed.length ? { narrowed } : {}), subtitle: [about, found > lines.length ? `The first ${lines.length} of ${found} lines.` : '',
       cut ? `The first ${MAX_LINES} of ${lines.length} lines are shown; the totals are of all ${lines.length}. Choose a shorter period to see every line.` : ''].filter(Boolean).join(' '),
       kpis: [kpi(ds.unit, lines.length, 'number'), ...total.filter((k) => byKey.get(k).type === 'money').slice(0, 3).map((k) => kpi(byKey.get(k).label, sumOf(k)))],
       columns: cols.map((k) => column(byKey.get(k))), rows, total, ...(cut ? { totals: Object.fromEntries(total.map((k) => [k, sumOf(k)])) } : {}), ...noPeriod };

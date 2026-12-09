@@ -69,7 +69,7 @@ const everyGrnLine = (no) => ({ id: 'pharm_purchase', query: { preset: 'custom',
 const leaves = (p, from) => { const kind = Object.keys(p)[0]; return ['patient', 'visit', 'order', 'page'].includes(kind) || (kind === 'bill' && !!from.closest('#drawer-root')); };
 const TEXT_FIELD = /^(text|textarea|number|tel|email|url|password)$/;
 /** Something typed here and not saved: words in a field that is not as it was drawn. Search and filter boxes do not count. */
-function typedIn(host) {
+export function typedIn(host) {
   if (!host) return false;
   for (const fld of host.querySelectorAll('input, textarea')) {
     if (fld.disabled || fld.readOnly || !TEXT_FIELD.test(fld.type) || fld.closest('[data-filters], [role=search]') || /search|find|filter/i.test(fld.placeholder || '')) continue;
@@ -105,7 +105,8 @@ export async function openTarget(target, { from = null, careful = false } = {}) 
     if (p.patient) go(`/patient/${+p.patient}`);
   } catch (err) {
     const refused = err?.status === 403 || err?.payload?.error === 'forbidden';
-    toast(refused ? 'Your login cannot open this' : err?.status === 404 ? 'This record was not found' : 'Could not open it — please try again', refused ? 'warning' : 'danger');
+    // a bill of another desk says whose it is
+    toast(err?.payload?.error === 'bill_of_another_desk' ? err.payload.detail || 'This bill belongs to another desk' : refused ? 'Your login cannot open this' : err?.status === 404 ? 'This record was not found' : 'Could not open it — please try again', refused ? 'warning' : 'danger');
   }
 }
 

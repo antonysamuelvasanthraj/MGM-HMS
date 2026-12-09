@@ -4,6 +4,7 @@
  * The store keeps the material master with QR labels, receives from suppliers, issues against requests,
  * and keeps stock honest with returns, transfers and counts. Issues are booked to the department's expense head.
  */
+import { saveEdit } from '../edit-merge.js';
 import { page, eyebrow, liveChip, card, live, mountPage, api, can, esc, toast, apiError, busy, bind, kpiRow, kpi, emptyState,
   money, fmtDate, fmtDateTime, modal, confirmDialog, pill, $, $$, state, departments, printDocument } from './_kit.js';
 import { qrSVG } from '../qr.js';
@@ -228,7 +229,7 @@ function editItem(it, after) {
         const b = Object.fromEntries(new FormData(form));
         if (it.id) b.active = form.active.checked;
         busy(ev.currentTarget, true);
-        try { const r = it.id ? await api.patch(`/stores/items/${it.id}`, b) : await api.post('/stores/items', b); close(); toast(`${r.code} saved`, 'success'); after(); if (!it.id) printLabels([r]); }
+        try { const r = it.id ? await saveEdit('patch', `/stores/items/${it.id}`, b, it) : await api.post('/stores/items', b); close(); toast(`${r.code} saved`, 'success'); after(); if (!it.id) printLabels([r]); }
         catch (e) { apiError(e); busy(ev.currentTarget, false); }
       };
     },

@@ -1,4 +1,5 @@
 /** Users, roles & access control. */
+import { saveEdit } from '../edit-merge.js';
 import { loadMeta } from '../store.js';
 import {
   page, eyebrow, liveChip, kpiRow, tableCard, filterBar, wireFilters, live, mountPage, card,
@@ -165,7 +166,7 @@ function editUser(u, after) {
           const b = Object.fromEntries(new FormData(form));
           if (b.role === 'doctor' && !b.department_id) { toast('Choose the doctor’s specialty department', 'warning'); busy(actionButton, false); return; }
           if (!b.password) delete b.password;
-          if (u) await api.patch(`/admin/users/${u.id}`, b);
+          if (u) await saveEdit('patch', `/admin/users/${u.id}`, b, u);
           else await api.post('/admin/users', b);
           await loadMeta(true);
           close(); toast('Staff record saved', 'success'); after();
@@ -227,15 +228,22 @@ function editRole(r, after) {
       const visible = () => boxes().filter((b) => b.closest('[data-perm-row]').style.display !== 'none');
       el.querySelector('[data-all]').onclick = () => visible().forEach((b) => { b.checked = true; });
       el.querySelector('[data-none]').onclick = () => visible().forEach((b) => { b.checked = false; });
+      const ticked = () => boxes().filter((b) => b.checked).map((b) => b.value).sort().join(' ');
+      const tickedAtOpen = ticked();
       el.querySelector('[data-save]').onclick = async (e) => {
-        const btn = e.currentTarget; busy(btn, true);
+        const btn = e.currentTarget;
+        const label = el.querySelector('[data-label]').value.trim(), sameRights = ticked() === tickedAtOpen;
+        if (sameRights && label === String(r.label || '').trim()) { close(); toast('Nothing was changed', 'info'); return; }
+        busy(btn, true);
         try {
           const chosen = boxes().filter((b) => b.checked).map((b) => b.value);
           // keep any wildcard the role already had whose members are all still ticked
           const keep = perms.filter((p) => p.endsWith('.*') && boxes().filter((b) => b.value.startsWith(p.slice(0, -1))).every((b) => b.checked));
           const final = [...new Set([...keep, ...chosen.filter((c) => !keep.some((k) => c.startsWith(k.slice(0, -1))))])];
-          roles = await api.put(`/admin/roles/${r.role}`, { perms: final, label: el.querySelector('[data-label]').value.trim(), reason: el.querySelector('[data-reason]').value.trim() });
-          close(); toast(`${r.label} access saved`, 'success'); after();
+          // only what this window changed is sent, with what it held when it was opened (client/src/edit-merge.js)
+          const saved = await saveEdit('put', `/admin/roles/${r.role}`, { ...(sameRights ? {} : { perms: final }), label, reason: el.querySelector('[data-reason]').value.trim() }, { perms: r.perms, label: r.label });
+          if (saved?.roles) roles = saved;
+          close(); toast(saved?._kept_theirs ? 'Nothing of yours was left to save' : `${r.label} access saved`, saved?._kept_theirs ? 'info' : 'success'); after();
         } catch (err) { apiError(err, 'Access not saved'); busy(btn, false); }
       };
       el.querySelector('[data-reset]')?.addEventListener('click', async () => {

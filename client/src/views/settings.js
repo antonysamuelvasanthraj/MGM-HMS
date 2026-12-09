@@ -10,6 +10,7 @@ import {
   $, $$, esc, bind, toast, kpi, emptyState, modal,
 } from './_kit.js';
 import { loadMeta } from '../store.js';
+import { saveEdit, changedFields } from '../edit-merge.js';
 
 export async function mount(ctx) {
   const root = mountPage(ctx, `<div class="p-6"></div>`);
@@ -27,7 +28,7 @@ export async function mount(ctx) {
     dirty = false;
     tab = root.querySelector('[data-tab-btn][aria-selected="true"]')?.dataset.tabBtn || tab;
     root.innerHTML = view(s, schema, tab);
-    wire(root, load, schema);
+    wire(root, load, schema, s);
   }
   return live({ topics: ['system', 'admin'], events: ['settings.changed', 'user.saved'], load });
 }
@@ -183,7 +184,7 @@ async function paintBackups(root) {
     const b = await api.get('/system/backups');
     host.innerHTML = `<div class="flex flex-wrap items-center gap-3"><span>${b.count} backup(s) in <span class="font-data-mono">${esc(b.folder)}</span>${b.latest ? ` · latest ${esc(b.latest.name)} (${esc(b.latest.at)})` : ''}</span>
       ${can('admin.write') ? '<button type="button" class="btn-secondary btn-sm" data-backup-now>Back up now</button>' : ''}</div>
-      <p class="mt-2">Copy this folder to another drive or cloud storage regularly — a backup on the same computer does not survive a disk failure.</p>`;
+      <p class="mt-2">${b.offsite ? `Last copy taken off this computer: <strong>${esc(b.offsite.name || 'a backup')}</strong> on ${esc(b.offsite.at)}${b.offsite.to ? ` to ${esc(b.offsite.to)}` : ''}. ` : 'No copy has left this computer yet. '}A backup on the same computer does not survive a disk failure: on the owner's computer run <span class="font-data-mono">npm run backup:pull</span> in the project folder at least weekly, or copy this folder to another drive.</p>`;
     host.querySelector('[data-backup-now]')?.addEventListener('click', async (e) => {
       const button=e.currentTarget;busy(button, true);
       try { const r = await api.post('/system/backups/now', {}); toast(r.made ? 'Backup written' : "Today's backup already exists", 'success'); paintBackups(root); }
@@ -273,7 +274,12 @@ async function paintDemo(root) {
   });
 }
 
-function wire(root, reload, schema) {
+function wire(root, reload, schema, loaded = {}) {
+  // what the page was drawn with: only a setting changed here is sent, with what it held (client/src/edit-merge.js),
+  // so two administrators with Settings open do not undo one another
+  const registry = new Set(schema.settings.map((f) => f.key));
+  const readForm = () => { const o = {}; for (const el of root.querySelectorAll('[data-sf] [name]')) if (registry.has(el.name) && !el.disabled) o[el.name] = el.type === 'checkbox' ? (el.checked ? '1' : '0') : el.value; return o; };
+  const opened = readForm();
   root.querySelectorAll('[data-tab-btn]').forEach((b) => b.addEventListener('click', () => {
     for (const x of root.querySelectorAll('[data-tab-btn]')) { const on = x === b; x.setAttribute('aria-selected', on); x.classList.toggle('border-primary', on); x.classList.toggle('text-primary', on); x.classList.toggle('border-transparent', !on); x.classList.toggle('text-on-surface-variant', !on); }
     for (const p of root.querySelectorAll('[data-tab]')) p.classList.toggle('hidden', p.dataset.tab !== b.dataset.tabBtn);
@@ -295,14 +301,14 @@ function wire(root, reload, schema) {
     root.querySelectorAll('[data-err]').forEach((x) => { x.textContent = ''; x.classList.add('hidden'); });
     root.querySelectorAll('[data-tab-err]').forEach((x) => x.classList.add('hidden'));
     // only registry settings are sent — the panels (clinic hours, numbering, branding) save on their own
-    const keys = new Set(schema.settings.map((f) => f.key));
-    const body = {};
-    for (const el of form.querySelectorAll('[name]')) if (keys.has(el.name) && !el.disabled) body[el.name] = el.type === 'checkbox' ? (el.checked ? '1' : '0') : el.value;
+    if (!form) return;
+    const body = changedFields(opened, readForm());
+    if (!Object.keys(body).length) { toast('Nothing was changed', 'info'); return; }
     busy(actionButton, true, 'Saving');
     try {
-      await api.patch('/settings', body);
+      const saved = await saveEdit('patch', '/settings', body, Object.fromEntries([...registry].map((k) => [k, loaded[k] ?? ''])));
       await loadMeta(true);
-      toast('Settings saved — every desk picks these up immediately', 'success');
+      toast(saved?._kept_theirs ? 'Nothing of yours was left to save — the settings saved meanwhile were kept' : 'Settings saved — every desk picks these up immediately', saved?._kept_theirs ? 'info' : 'success');
       await reload();
     } catch (e) {
       const problems = e.payload?.problems || [];

@@ -354,6 +354,24 @@ export function migrateUpgrade(db) {
     }
     setFlag(db, 'reports_imaging_right_2026_12');
   }
+  /* ---------------------------------------------- ready scan reports, so "Scan Reports" in the menu never opens an empty page (once)
+     They are ordinary built reports of the subject Scans and X-rays (report-builder.js): the Report Builder screen changes, copies,
+     switches off or removes them, and a name already in use is left alone. tools/report-builder-test.mjs runs each of them. */
+  if (!flag(db, 'ready_scan_reports_2026_12')) {
+    const FILTERS = ['doctor', 'encounter_type', 'patient'];
+    const ready = [
+      ['Scans waiting for a report', { columns: ['ordered_on', 'order_no', 'uhid', 'patient', 'visit', 'scan', 'modality', 'requested_by', 'stage', 'scheduled_at', 'waiting'], group: [], measures: [],
+        where: [{ field: 'stage', op: 'is_not', values: ['Released'] }], filters: FILTERS, sort: { field: 'waiting', dir: 'desc' }, limit: null }],
+      ['Scan register', { columns: ['ordered_on', 'order_no', 'uhid', 'patient', 'visit', 'scan', 'modality', 'requested_by', 'stage', 'released_at', 'hours', 'bill_no', 'amount'], group: [], measures: [],
+        where: [], filters: FILTERS, sort: { field: 'ordered_on', dir: 'desc' }, limit: null }],
+      ['Scans by kind', { columns: [], group: ['modality'], measures: ['amount'], where: [], filters: FILTERS, sort: { field: 'n', dir: 'desc' }, limit: null }],
+      ['Scan reports within the promised time', { columns: [], group: ['modality', 'in_time'], measures: [], where: [], filters: FILTERS, sort: null, limit: null }],
+    ];
+    const taken = db.prepare('SELECT 1 FROM custom_reports WHERE lower(title)=?');
+    const add = db.prepare("INSERT INTO custom_reports (title, group_name, dataset, spec, perm, active) VALUES (?, 'Scans & X-ray', 'scans', ?, 'reports.imaging', 1)");
+    for (const [title, spec] of ready) if (!taken.get(title.toLowerCase())) add.run(title, JSON.stringify(spec));
+    setFlag(db, 'ready_scan_reports_2026_12');
+  }
 
   /* ---------------------------------------------- demo tariffs: zero-priced lab tests and procedures get a demo amount (doctor fees stay unset) */
   if (!flag(db, 'demo_tariffs_2026_11')) {

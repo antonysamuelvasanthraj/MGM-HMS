@@ -9,7 +9,8 @@ import { renderSidebar, initSidebarChrome } from './shell/sidebar.js';
 import { startRouter, navigate, render } from './router.js';
 import { watchAppUpdates } from './app-updates.js';
 import { installInputBehavior } from './input-behavior.js';
-import { startOpenLines } from './open-line.js';
+import { startOpenLines, typedIn } from './open-line.js';
+import { modeKey, MODE_WORDS } from './paper-mode.js';
 
 boot();
 watchAppUpdates();
@@ -455,6 +456,32 @@ function initTopbar() {
 
 /* -------------------------------------------------------------- realtime */
 
+/**
+ * The Hospital Admin changed the hospital's way of working while this screen was open. The screen is drawn again
+ * at once, so a desk never goes on working the old way — unless something is being typed or a window is open:
+ * then nothing is taken away, and the reader is told and refreshes when ready.
+ */
+let modeNotice = null;   // takes down the "mode changed" notice that is waiting on a screen with typed work
+function followModeChange() {
+  const mode = MODE_WORDS[setting('hospital_mode')] || 'a new';
+  const here = () => location.pathname + location.search;
+  const busyHere = typedIn(document.getElementById('view')) || !!document.querySelector('#modal-root [role=dialog]') || typedIn(document.getElementById('drawer-root'));
+  if (!busyHere) {
+    navigate(here());
+    toast(`The hospital now works in ${mode} mode. This screen has been brought up to date.`, 'info', { title: 'Hospital mode changed', timeout: 9000 });
+    return;
+  }
+  const at = here();
+  modeNotice?.();
+  const close = toast(`The hospital now works in ${mode} mode. Nothing you typed was touched: finish it, then refresh this screen.`, 'warning',
+    { title: 'Hospital mode changed', timeout: 0, action: { label: 'Refresh this screen now', run: () => { if (here() === at) navigate(at); } } });
+  // the notice stays until this screen is drawn the new way — by its button, by going to another screen, or because
+  // the hospital went back to the mode this screen was drawn with
+  const watch = setInterval(() => { if (state.screenMode === modeKey()) stop(); }, 1000);
+  const stop = () => { clearInterval(watch); close(); if (modeNotice === stop) modeNotice = null; };
+  modeNotice = stop;
+}
+
 function wireRealtime() {
   onWsState((s) => {
     const dot = $('#conn-dot'), text = $('#conn-text');
@@ -467,13 +494,17 @@ function wireRealtime() {
   });
 
   subscribe(['dashboard', 'system']);
-  on('settings.changed',async()=>{
+  // a setting was saved on another desk (or this desk was offline while one was): the menu follows, and when the
+  // hospital has changed its way of working — paper, hybrid, paperless — the open screen follows too
+  const followSettings=async()=>{
     try {
       await loadMeta(true);
       renderSidebar();
       $('#rail-campus').textContent=setting('campus','Multi-Speciality Hospital');
+      if (state.screenMode !== undefined && modeKey() !== state.screenMode) followModeChange();
     } catch { /* The normal reconnect refresh retries metadata. */ }
-  });
+  };
+  on(['settings.changed','realtime.connected'],followSettings);
   on('roles.changed',async data=>{
     if(data?.role!==state.user?.role)return;
     try{await loadSession();await loadMeta(true);renderSidebar();}catch{/* Authentication failures use the normal session handler. */}

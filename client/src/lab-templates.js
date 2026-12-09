@@ -1,3 +1,4 @@
+import { saveEdit } from './edit-merge.js';
 import { api } from './api.js';
 import { state, can, loadMeta } from './store.js';
 import { modal, esc, toast } from './ui.js';
@@ -131,9 +132,9 @@ function editTestInfo(service, after) {
       root.querySelector('[data-save-info]').onclick = async e => {
         const button = e.currentTarget; button.disabled = true;
         try {
-          await api.patch(`/lab/tests/${service.id}`, Object.fromEntries(new FormData(root.querySelector('[data-info-form]'))));
+          await saveEdit('patch', `/lab/tests/${service.id}`, Object.fromEntries(new FormData(root.querySelector('[data-info-form]'))), service);
           await loadMeta(true); close(); await after(); toast('Test description saved', 'success');
-        } catch (error) { button.disabled = false; toast(error.payload?.error || 'Could not save description', 'warning'); }
+        } catch (error) { button.disabled = false; if (!error?.cancelled) toast(error.payload?.error || 'Could not save description', 'warning'); }
       };
     },
   });
@@ -234,6 +235,7 @@ async function addLabTest(after) {
 async function editParameter(p, after) {
   await loadLabUnits();
   const rules = JSON.parse(p.reference_rules || '[]');
+  const rulesAtOpen = JSON.parse(JSON.stringify(rules));          // what the window was drawn from; `rules` is changed in place while typing
   const textFields = [['name','Parameter name'],['unit','Unit'],['method','Test method'],['ref_text','General reference text'],['interpretation','Interpretation / report note']];
   const numericFields = [['seq','Display order'],['ref_low','General low'],['ref_high','General high'],['ref_low_m','Male low'],['ref_high_m','Male high'],['ref_low_f','Female low'],['ref_high_f','Female high'],['ref_low_child','Child low'],['ref_high_child','Child high'],['child_max_age','Child age limit'],['crit_low','Critical low'],['crit_high','Critical high']];
   if (p.result_type === 'heading') {
@@ -246,8 +248,8 @@ async function editParameter(p, after) {
         root.querySelector('[data-save]').onclick = async () => {
           const form = root.querySelector('form'); if (!form.reportValidity()) return;
           const body = { name: form.name.value.trim(), result_type: 'heading', active: form.active.checked };
-          try { p.id ? await api.patch(`/lab/params/${p.id}`, body) : await api.post('/lab/params', { ...body, service_id: p.service_id }); close(); await after(); toast('Heading saved', 'success'); }
-          catch (e) { toast(e.payload?.error || 'Could not save heading', 'warning'); }
+          try { p.id ? await saveEdit('patch', `/lab/params/${p.id}`, body, p) : await api.post('/lab/params', { ...body, service_id: p.service_id }); close(); await after(); toast('Heading saved', 'success'); }
+          catch (e) { if (!e?.cancelled) toast(e.payload?.error || 'Could not save heading', 'warning'); }
         };
       } });
     return;
@@ -266,7 +268,7 @@ async function editParameter(p, after) {
       root.querySelector('[data-save]').onclick = async () => {
       const form=root.querySelector('form'); if(!form.reportValidity()) return;
       const body={...Object.fromEntries(new FormData(form)),active:form.active.checked,reference_rules:rules};
-      try { p.id?await api.patch(`/lab/params/${p.id}`,body):await api.post('/lab/params',{...body,service_id:p.service_id}); close();await after();toast('Lab template saved','success'); }
-      catch(e){toast(e.payload?.error||'Could not save template','warning');}
+      try { p.id?await saveEdit('patch',`/lab/params/${p.id}`,body,{...p,reference_rules:rulesAtOpen}):await api.post('/lab/params',{...body,service_id:p.service_id}); close();await after();toast('Lab template saved','success'); }
+      catch(e){if(!e?.cancelled)toast(e.payload?.error||'Could not save template','warning');}
     }; } });
 }

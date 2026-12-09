@@ -9,6 +9,7 @@ import { tagReceiptRows } from '../payments.js';
 import { admissionForUser } from '../admission-access.js';
 import { billScope } from './billing.js';
 import { referralFields } from './referrals.js';
+import { mergeEdit } from '../edit-merge.js';
 import { openVisitsForPayer } from '../payer-convert.js';
 import {visitBillingCategory} from '../payer-context.js';
 import { stayAccount, scopeSeesStay, currentStayId, bedPath } from '../stay-account.js';
@@ -286,6 +287,20 @@ patients.post('/', requirePerm('patient.create'), h((req) => {
   return p;
 }));
 
+/** The details of a patient in the words of the edit window, for the "changed by someone else" question. */
+const PATIENT_LABELS = { name: 'Name', age_years: 'Age', age_months: 'Age (months)', dob: 'Date of birth', mobile: 'Mobile', alt_mobile: 'Alternate mobile',
+  blood_group: 'Blood group', address: 'Address', city: 'City', abha: 'ABHA', kin_name: 'Next of kin', kin_relation: 'Relationship', kin_mobile: 'Kin mobile',
+  payer_type: 'Payer', payer_id: 'Payer / TPA', payer_name: 'Payer / TPA', policy_no: 'Policy / card no.', pregnant: 'Pregnant',
+  referral_doctor_id: 'Referring doctor', referral_hospital_id: 'Referring hospital', referral_reason: 'Referral reason', referral_remarks: 'Referral remarks' };
+const PAYER_WORDS = { self: 'Self pay', credit: 'Credit', insurance: 'Insurance / TPA', tpa: 'Insurance / TPA', aarogyasri: 'Aarogyasri', scheme: 'Aarogyasri', corporate: 'Corporate', trust: 'Trust' };
+function patientWords(field, v) {
+  if (field === 'payer_type') return PAYER_WORDS[v] || null;
+  if (field === 'pregnant') return [1, '1', true].includes(v) ? 'Yes' : 'No';
+  if (field === 'payer_id') return v ? get('SELECT name FROM payers WHERE id=?', num(v))?.name : 'None';
+  if (field === 'referral_doctor_id' || field === 'referral_hospital_id') return v ? get('SELECT name FROM referral_sources WHERE id=?', num(v))?.name : 'None';
+  return null;
+}
+
 patients.patch('/:id', requirePerm('patient.edit'), h((req) => {
   const id = +req.params.id;
   const body = req.body && typeof req.body === 'object' ? req.body : {};
@@ -295,6 +310,10 @@ patients.patch('/:id', requirePerm('patient.edit'), h((req) => {
     'email', 'blood_group', 'marital', 'occupation', 'address', 'city', 'district', 'state',
     'pincode', 'aadhaar_last4', 'abha', 'kin_name', 'kin_relation', 'kin_mobile',
     'payer_type', 'payer_name', 'policy_no', 'vip', 'notes'];
+  // two counters with this record open: what the other saved meanwhile is kept, and the save is refused only
+  // when both changed the same detail (the edit window then asks whose value stays)
+  mergeEdit(req, old, { entity: 'patients', entityId: id, action: 'patient.update', labels: PATIENT_LABELS, words: patientWords,
+    fields: [...allowed, 'payer_id', 'pregnant', 'referral_doctor_id', 'referral_hospital_id', 'referral_reason', 'referral_remarks'] });
   const patch = {};
   Object.assign(patch, referralFields(body));
   if ('pregnant' in body) {

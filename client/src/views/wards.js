@@ -4,6 +4,7 @@
  * tariff, which is what the IP bill charges. Moving a patient between beds is
  * done from the admission (Transfer bed), which bills each bed for its days.
  */
+import { saveEdit } from '../edit-merge.js';
 import { page, eyebrow, card, live, mountPage, api, can, esc, bind, money, pill, modal, toast, busy, apiError, confirmDialog } from './_kit.js';
 
 const KIND = { general: 'General ward', special: 'Special rooms', private: 'Private rooms', icu: 'ICU', nicu: 'NICU', maternity: 'Maternity',
@@ -59,7 +60,7 @@ function wardForm(w, kinds, after) {
         const v = Object.fromEntries([...el.querySelectorAll('[data-f]')].map((i) => [i.dataset.f, i.value.trim()]));
         busy(e.currentTarget, true);
         try {
-          if (w) await api.patch(`/ipd/wards/${w.id}`, { name: v.name, floor: v.floor, kind: v.kind });
+          if (w) await saveEdit('patch', `/ipd/wards/${w.id}`, { name: v.name, floor: v.floor, kind: v.kind }, w);
           else await api.post('/ipd/wards', { ...v, class: v.class || v.kind, beds: +v.beds || 0, tariff: +v.tariff || 0 });
           close(); toast('Ward saved', 'success'); after();
         } catch (err) { apiError(err, 'Ward not saved'); busy(e.currentTarget, false); }
@@ -96,7 +97,7 @@ function bedForm(b, after) {
     onMount(el, close) {
       el.querySelector('[data-save]').onclick = async (e) => {
         busy(e.currentTarget, true);
-        try { await api.patch(`/ipd/beds/${b.id}`, { bed_no: el.querySelector('[data-no]').value, class: el.querySelector('[data-class]').value, tariff: +el.querySelector('[data-tariff]').value });
+        try { await saveEdit('patch', `/ipd/beds/${b.id}`, { bed_no: el.querySelector('[data-no]').value, class: el.querySelector('[data-class]').value, tariff: +el.querySelector('[data-tariff]').value }, b);
           close(); toast('Bed saved', 'success'); after(); } catch (err) { apiError(err); busy(e.currentTarget, false); }
       };
       el.querySelector('[data-del]')?.addEventListener('click', async () => {

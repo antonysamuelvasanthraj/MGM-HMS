@@ -4,6 +4,7 @@
  * earned only on money actually received (patient receipts + payer settlements, less refunds); a statement
  * accrues it to Visiting Doctors Payable, and a payout clears it with TDS withheld.
  */
+import { saveEdit } from '../edit-merge.js';
 import { page, eyebrow, liveChip, card, live, mountPage, api, can, esc, toast, apiError, busy, bind, kpiRow, kpi, emptyState,
   money, fmtDate, fmtDateTime, modal, confirmDialog, pill, $, state, modeLabel, withConfirm,
 } from './_kit.js';
@@ -108,7 +109,7 @@ function editDoctor(d, after) {
         const b = Object.fromEntries(new FormData(form));
         b.active = form.active.checked; b.rates = rates;
         busy(ev.currentTarget, true);
-        try { d.id ? await api.patch(`/visiting-doctors/${d.id}`, b) : await api.post('/visiting-doctors', b); close(); toast('Saved', 'success'); after(); }
+        try { d.id ? await saveEdit('patch', `/visiting-doctors/${d.id}`, b, d) : await api.post('/visiting-doctors', b); close(); toast('Saved', 'success'); after(); }
         catch (e) { apiError(e); busy(ev.currentTarget, false); }
       };
     },

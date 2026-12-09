@@ -4,6 +4,7 @@ import {
   recalcBill, patientCard, tx, nowIso, priceFor, publish, setting, dateField, stampField, oneOf, checkVitals,
 } from '../lib.js';
 import { requireAuth, requirePerm, requireAnyPerm, can } from '../auth.js';
+import { mergeEdit } from '../edit-merge.js';
 import { ensurePayerCase, isApprovedStage } from '../payer-cases.js';
 import { billCaseToPayer, billNewToPayer } from '../payer-billing.js';
 import { activeAssignment, applyPackage, assignPackage, markPayerPackageExclusions, packageUsage } from '../packages.js';
@@ -190,6 +191,9 @@ ipd.patch('/beds/:id', requirePerm('ipd.manage'), h((req) => {
     patch.status = req.body.status;
   }
   // Tariff, class and number are set-up changes: administrators only. A new tariff applies to new bed charges.
+  // Two administrators with the same bed open: what the other saved meanwhile is kept (edit-merge.js).
+  if (can(req.user, 'admin.write')) mergeEdit(req, before, { entity: 'beds', entityId: before.id, action: 'bed.update', fields: ['tariff', 'class', 'bed_no'], labels: { tariff: 'Charge a day', bed_no: 'Bed number' } });
+  else if (req.body && typeof req.body === 'object') delete req.body._was;
   for (const k of ['tariff', 'class', 'bed_no']) if (k in req.body) {
     if (!can(req.user, 'admin.write')) fail(403, 'forbidden', { need: 'admin.write' });
     patch[k] = k === 'tariff' ? bedTariff(req.body.tariff, before.ward_id) : String(req.body[k]).trim().slice(0, 40);
@@ -261,6 +265,8 @@ ipd.post('/wards', requirePerm('admin.write'), h((req) => {
 ipd.patch('/wards/:id', requirePerm('admin.write'), h((req) => {
   const w = get('SELECT * FROM wards WHERE id=?', +req.params.id);
   if (!w) fail(404, 'ward_not_found');
+  // two administrators with this ward open: what the other saved meanwhile is kept (edit-merge.js)
+  mergeEdit(req, w, { entity: 'wards', entityId: w.id, action: 'ward.update', fields: ['name', 'floor', 'kind'] });
   const patch = {};
   for (const k of ['name', 'floor', 'kind']) if (k in req.body) patch[k] = req.body[k];
   if (patch.kind && !WARD_KINDS.includes(patch.kind)) fail(400, 'ward_kind_invalid');

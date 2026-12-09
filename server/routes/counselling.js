@@ -24,7 +24,12 @@ export const counselling = Router();
 const ROOT = path.join(DATA_DIR, 'counselling');
 // Settings → Messages & integrations: the whisper.cpp folder and model (the WHISPER_DIR variable still works as a fallback)
 const WHISPER = () => String(setting('whisper_dir', '') || '').trim() || process.env.WHISPER_DIR || path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'whisper');
-const CLI = () => path.join(WHISPER(), 'bin', 'Release', process.platform === 'win32' ? 'whisper-cli.exe' : 'whisper-cli');
+// the program: where the Windows build puts it, or where a build on the server itself (Linux) leaves it
+const CLI = () => {
+  const name = process.platform === 'win32' ? 'whisper-cli.exe' : 'whisper-cli';
+  const places = [['bin', 'Release'], ['bin'], ['build', 'bin', 'Release'], ['build', 'bin']].map((p) => path.join(WHISPER(), ...p, name));
+  return places.find((p) => fs.existsSync(p)) || places[0];
+};
 const MODEL = () => path.join(WHISPER(), 'models', /^[\w.-]+\.bin$/.test(String(setting('whisper_model', '') || '')) ? setting('whisper_model') : 'ggml-small.bin');
 export const transcriptionStatus = () => ({ folder: WHISPER(), program: CLI(), model: MODEL(), program_found: fs.existsSync(CLI()), model_found: fs.existsSync(MODEL()) });
 const TYPES = { 'audio/wav': 'wav', 'audio/x-wav': 'wav', 'audio/wave': 'wav', 'audio/mpeg': 'mp3', 'audio/mp3': 'mp3', 'audio/ogg': 'ogg', 'audio/flac': 'flac', 'audio/x-flac': 'flac' };

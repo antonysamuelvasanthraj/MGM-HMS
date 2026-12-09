@@ -9,7 +9,7 @@ import { state, loadMeta, can, setting } from './store.js';
 import { NAV, titleFor, sectionFor } from './shell/nav.js';
 import { markActive } from './shell/sidebar.js';
 import { resetTopics, announce } from './ws.js';
-import {paperScreenBlocked} from './paper-mode.js';
+import {paperScreenBlocked,modeKey} from './paper-mode.js';
 
 let started = false;
 let current = null;          // { route, dispose }
@@ -53,9 +53,10 @@ export async function render(path) {
   resetTopics();
 
   state.route = ctx.route;
+  state.screenMode = modeKey();   // the way of working this screen is drawn with: main.js draws it again when the hospital changes it
   markActive(ctx.route);
   if(paperScreenBlocked(ctx.route)){
-    $('#view').innerHTML='<div class="p-6"><h2>Paper mode</h2><p>This clinical record is maintained on paper. Electronic documentation is available in Hybrid or Paperless mode.</p><a href="/dashboard">Return to dashboard</a></div>';
+    $('#view').innerHTML=PAPER_RECORD;
     return;
   }
   const billingDesk=ctx.route==='/billing-desk';
@@ -111,6 +112,9 @@ export async function render(path) {
       // Staff and tariffs may have changed on another desk since sign-in.
       await loadMeta(true);
       if (my !== navToken) return;
+      // the hospital may have gone over to paper since this login last read the settings
+      state.screenMode = modeKey();
+      if (paperScreenBlocked(ctx.route)) { host.removeAttribute('aria-busy'); host.innerHTML = PAPER_RECORD; return; }
       host.innerHTML = `<div class="page-load-stage"><div class="view-root" inert aria-hidden="true"></div><div class="page-load-cover">${pageSkeleton(title)}</div></div>`;
       const dispose = await mod.mount({ ...ctx, host, root: host.querySelector('.view-root') || host });
       if (my !== navToken) { if (typeof dispose === 'function') dispose(); return; }
@@ -140,6 +144,8 @@ export async function render(path) {
     host.innerHTML = notFound(ctx.name);
   }
 }
+
+const PAPER_RECORD = '<div class="p-6"><h2>Paper mode</h2><p>This clinical record is maintained on paper. Electronic documentation is available in Hybrid or Paperless mode.</p><a href="/dashboard">Return to dashboard</a></div>';
 
 function notFound(name) {
   return `<div class="grid place-items-center py-24 text-center">

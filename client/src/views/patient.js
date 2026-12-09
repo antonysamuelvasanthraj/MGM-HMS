@@ -13,6 +13,7 @@ import { openPayerChange, canChangePayer } from '../payer-change.js';
 import {printBill,newBill,canRaiseReceptionBill,openBill} from './bills.js';
 import {printPatientPrescription,printStay} from '../patient-print.js';
 import { referralHTML, wireReferrals } from '../referrals.js';
+import { saveEdit, changedFields } from '../edit-merge.js';
 import { mountAttachments } from '../attachments.js';
 import { printWristband, printFileSticker } from '../labels.js';
 import { printsBarcodeLabels } from '../store.js';
@@ -402,16 +403,30 @@ function editPatient(p, after) {
     </form>`,
     footer: `<button class="btn-secondary" data-close>Cancel</button><button class="btn-primary" data-save>Save changes</button>`,
     onMount(root, close) {
-      wirePayerFields(root);
-      wireReferrals(root);
+      const form = root.querySelector('[data-ef]');
+      const read = () => ({ ...Object.fromEntries(new FormData(form)), pregnant: form.pregnant.checked ? 1 : 0 });
+      // only what is changed in this window is sent, so a detail another counter saves meanwhile is never put back
+      const opened = read();
+      // the payer and referral lists arrive a moment later: what they hold of the record is what this window opened with
+      const ready = Promise.allSettled([wirePayerFields(root), wireReferrals(root)]).then(() => {
+        for (const k of ['payer_id', 'referral_doctor_id', 'referral_hospital_id']) {
+          const el = form.elements[k], v = String(p[k] || '');
+          if (el) opened[k] = [...el.options].some((o) => o.value === v) ? v : '';
+        }
+      });
       root.querySelector('[data-save]').onclick = async (ev) => {
         const actionButton = ev.currentTarget;
         busy(actionButton, true);
         try {
-          const form = root.querySelector('[data-ef]');
           if (!form.reportValidity()) { busy(actionButton, false); return; }
-          const saved = await api.patch(`/patients/${p.id}`, {...Object.fromEntries(new FormData(form)), pregnant: form.pregnant.checked ? 1 : 0});
-          close(); toast('Patient record updated', 'success'); after();
+          await ready;
+          const now = read(), changed = changedFields(opened, now);
+          // the payer is one choice: its category, the payer and the payer's name are sent together
+          const PAYER = ['payer_type', 'payer_id', 'payer_name'];
+          if (PAYER.some((k) => k in changed)) for (const k of PAYER) changed[k] = now[k] ?? '';
+          if (!Object.keys(changed).length) { close(); toast('Nothing was changed', 'info'); return; }
+          const saved = await saveEdit('patch', `/patients/${p.id}`, changed, p);
+          close(); toast(saved?._kept_theirs ? 'Nothing of yours was left to save — the other change is kept' : 'Patient record updated', saved?._kept_theirs ? 'info' : 'success'); after();
           const open = saved?.payer_open_visits || [];
           if (open.length) payerFollowUp(open, saved.payer_type, after);
         } catch (e) { apiError(e); busy(actionButton, false); }

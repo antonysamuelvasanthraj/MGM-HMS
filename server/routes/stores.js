@@ -9,6 +9,7 @@
  */
 import { Router } from 'express';
 import { requireAuth, can } from '../auth.js';
+import { mergeEdit } from '../edit-merge.js';
 import { h, fail, all, get, one, insert, update, run, num, money, nowIso, tx, emit, nextNo, setting } from '../lib.js';
 import { postVoucher } from '../accounting.js';
 import os from 'node:os';
@@ -94,6 +95,8 @@ stores.post('/stores/items', requireAuth, h((req) => tx(() => {
 stores.patch('/stores/items/:id', requireAuth, h((req) => tx(() => {
   if (!canWrite(req.user)) fail(403, 'forbidden', { need: 'stores.write' });
   const before = get('SELECT * FROM store_items WHERE id=?', +req.params.id) || fail(404, 'item_not_found');
+  // two logins with this item open: what the other saved meanwhile is kept (edit-merge.js)
+  mergeEdit(req, before, { entity: 'store_items', entityId: before.id, action: 'store_item.update', fields: ITEM_FIELDS, labels: { location_bin: 'Shelf / bin', reorder_level: 'Reorder level', spec: 'Specification' } });
   const row = cleanItem(req.body || {}, true);
   if (Object.keys(row).length) update('store_items', before.id, row);
   emit(req, { topics: ['stores'], event: 'store.updated', data: { id: before.id }, action: 'store_item.update', entity: 'store_items', entityId: before.id,

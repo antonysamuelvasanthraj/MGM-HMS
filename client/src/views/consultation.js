@@ -268,6 +268,7 @@ function wire(root, e, templates, reload) {
     if (p.error === 'note_belongs_to_other_doctor') return `Not saved — this note belongs to ${p.doctor || 'another doctor'}`;
     if (p.error === 'call_blocked') return 'Not saved — the patient is not cleared for the doctor yet (fee or vitals)';
     if (p.error === 'visit_cancelled') return 'Not saved — this visit was cancelled';
+    if (p.error === 'doctor_desk_on_paper') return 'Not saved — the hospital is working on paper now: write this on the paper record';
     if (p.error === 'no_reply' || p.error === 'network_error') return 'Not saved — no reply from the server';
     return 'Draft not saved';
   };

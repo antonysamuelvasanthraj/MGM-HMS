@@ -607,7 +607,10 @@ export function runDefinition(user, r, query) {
   // a report may give a total of its own (a bill listed on two receipts is counted once); the rest are added up here
   const add = (t) => { const totals = { ...(t.totals || {}) }; for (const k of t.total || []) if (totals[k] === undefined) totals[k] = r2(t.rows.reduce((s, row) => s + (+row[k] || 0), 0)); return totals; };
   for (const b of out.blocks || []) b.totals = add(b);
-  const res = { id, title: r.title, group: r.group, filters: r.filters, ...(r.hidden ? { hidden: true } : {}), ...q, generated_at: localStamp(), printed_by: user?.name || '', filters_text: filtersText(r, q), ...out, totals: add(out) };
+  // a built report names the line its list was opened from in its own words (`narrowed`); it stands with the other filters
+  const { narrowed, ...shown } = out;
+  const filters_text = [filtersText(r, q), ...(Array.isArray(narrowed) ? narrowed : [])].filter(Boolean).join(' · ');
+  const res = { id, title: r.title, group: r.group, filters: r.filters, ...(r.hidden ? { hidden: true } : {}), ...q, generated_at: localStamp(), printed_by: user?.name || '', filters_text, ...shown, totals: add(out) };
   // the columns as tailored on the Report Builder screen: the figures are the same, only which columns show and how they are headed
   return r._columns ? shapeColumns(res, r._columns) : res;
 }

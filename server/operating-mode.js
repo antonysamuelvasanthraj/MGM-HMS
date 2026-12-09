@@ -11,7 +11,7 @@
  * Registration, billing, collections, stock, admissions and accounts work the same in every mode.
  * A change applies to new work only; nothing already recorded is converted or removed.
  */
-import { all, insert, localStamp } from './db.js';
+import { all, get, insert, localStamp } from './db.js';
 import { setting as cached, setSetting } from './lib.js';
 
 export const MODES = {
@@ -43,6 +43,24 @@ export const currentMode = () => {
 export const paperAllowed = (area) => ({ doctor: ['manual', 'both'], pharmacy: ['manual', 'both'], lab: ['reception', 'both'] })[area].includes(setting(`workflow_${area}`));
 /** Electronic workflow allowed for an area? */
 export const digitalAllowed = (area) => ({ doctor: ['portal', 'both'], pharmacy: ['eprescription', 'both'], lab: ['doctor', 'both'] })[area].includes(setting(`workflow_${area}`));
+
+/** Doctors write on paper — read exactly as the screens read it (`paperOnly()` in client/src/paper-mode.js), so the server closes what the screens close and nothing else. */
+const doctorOnPaper = () => { const mode = setting('hospital_mode'); return mode === 'paper' || (!['hybrid', 'paperless'].includes(mode) && setting('workflow_doctor') === 'manual'); };
+
+/**
+ * May an electronic entry of the doctor's desk — a consultation note, a prescription — be saved for this visit?
+ * Not while doctors write on paper: the screens are closed then, and a screen left open from before must not go on
+ * working the old way. One thing is spared: a consultation that was already begun on the screen before the hospital
+ * went over to paper — the patient was called in, or a note of the visit was already kept. That consultation may be
+ * finished, because a change of mode applies to new work only. A patient who was only waiting is seen on paper.
+ */
+export function doctorDeskOpenFor(encounter) {
+  if (!doctorOnPaper()) return true;
+  const since = setting('hospital_mode_since');
+  if (!since || !encounter || encounter.stage === 'closed') return false;
+  if (encounter.consult_start && encounter.consult_start < since) return true;
+  return !!get('SELECT 1 FROM consultations WHERE encounter_id=? AND created_at < ? LIMIT 1', encounter.id, since);
+}
 
 /** Switch the hospital to `mode`. Returns { before, after } for the audit row. */
 export function applyMode(mode, userId, reason) {

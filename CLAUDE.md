@@ -105,6 +105,28 @@ anyone (or anything) editing the code.
 - **MRI is not offered** — no active MRI service, rate or reactivation.
 - **Counselling transcription is local.** whisper.cpp lives in `whisper/` (or `WHISPER_DIR`):
   `bin/Release/whisper-cli.exe` + `models/ggml-small.bin`. Audio stays in `data/counselling`, never static.
+- **An edit window saves through `saveEdit()`** (`client/src/edit-merge.js`), never a bare `api.patch` of its form: it sends `_was`,
+  what each detail held in the record the window was drawn from. `mergeEdit()` in `server/edit-merge.js` keeps a detail another login
+  changed meanwhile and this window left alone, and refuses (`changed_meanwhile`, with both values and who saved) only a detail both
+  changed — the window then asks whose value stays. A route that takes such edits names its fields there and applies only the keys
+  present in the body; `_was` is never kept. A save without `_was` works as before. Guarded today: the patient record, staff, tariff
+  lines and doctor fees, medicines, payers, store items, wards and beds, visiting doctors, lab test details and lab parameters (ranges
+  compared as a list), referring doctors, the rights of a role (compared by what they give, star or not) and the Settings page — which
+  sends only the settings changed on it, and never compares or answers a secret. `tools/edit-merge-test.mjs` keeps it.
+- **An open screen follows the hospital mode.** `modeKey()` in `client/src/paper-mode.js` is what a screen was drawn with; `main.js`
+  compares it on `settings.changed` and on every reconnect and draws the screen again — a screen with typed work or an open window is
+  told instead, never redrawn. The server closes the doctor's desk in Paper itself: `doctorDeskOpenFor()` in `server/operating-mode.js`
+  reads the mode exactly as `paperOnly()` does and refuses a new note or prescription (`doctor_desk_on_paper`); a consultation begun on
+  the screen before the change may be finished.
+- **A bill of another desk is named as that** (`bill_of_another_desk`, 403, nothing of the bill in the answer); "not found" is only for a
+  bill that does not exist.
+- **A count in the menu is what its screen lists for that login** — the Patient Messages badge reads the same scope as `GET /messages`
+  and never counts a portal sign-in code.
+- **A backup leaves the server by `npm run backup:pull`** (`tools/pull-backup.mjs`, run on the owner's computer): the newest finished
+  backup is copied over SSH, verified file by file, the newest 14 are kept, and a note (`offsite-copy.json`) is left in the server's
+  backup folder — `backupStatus().offsite`, the go-live list and Settings read it. Never a download of the database from a screen.
+- **The scan reports that come ready** (register, waiting, by kind, within the promised time) are ordinary built reports written once
+  at start-up (`ready_scan_reports_2026_12`): a hospital changes or removes them on the Report Builder screen and they do not come back.
 - Times are local wall-clock everywhere: `localStamp()` in JS,
   `datetime('now','localtime')` in SQL. Never mix in a UTC timestamp.
 

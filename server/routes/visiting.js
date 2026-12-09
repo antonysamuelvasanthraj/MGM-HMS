@@ -10,6 +10,7 @@
  */
 import { Router } from 'express';
 import { requireAuth, can } from '../auth.js';
+import { mergeEdit } from '../edit-merge.js';
 import { h, fail, all, get, one, insert, update, run, num, money, nowIso, today, tx, emit, settingInt } from '../lib.js';
 import { postVoucher, MONEY_MODES, accountBalance } from '../accounting.js';
 import { feeSnapshot, PROFESSIONAL_CATEGORIES } from '../doctor-fees.js';
@@ -113,6 +114,8 @@ visiting.post('/visiting-doctors', requireAuth, h((req) => tx(() => {
 visiting.patch('/visiting-doctors/:id', requireAuth, h((req) => tx(() => {
   if (!canEdit(req.user)) fail(403, 'forbidden', { need: 'finance.write' });
   const before = get('SELECT * FROM visiting_doctors WHERE id=?', +req.params.id) || fail(404, 'visiting_doctor_not_found');
+  // two logins with this doctor open: what the other saved meanwhile is kept (edit-merge.js)
+  mergeEdit(req, before, { entity: 'visiting_doctors', entityId: before.id, action: 'visiting_doctor.update', fields: FIELDS, labels: { reg_no: 'Registration no.', pan: 'PAN', tds_pct: 'TDS %', share_type: 'Kind of share', share_value: 'Share' } });
   const row = clean(req.body || {}, true);
   if ((row.share_type || before.share_type) === 'percent' && Number(row.share_value ?? before.share_value) > 100) fail(400, 'share_value_invalid');
   if (Object.keys(row).length) update('visiting_doctors', before.id, row);

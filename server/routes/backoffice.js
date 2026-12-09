@@ -11,6 +11,7 @@ import { checkPassword, cleanUsername } from '../password-policy.js';
 import { syncClaimToBills, releaseApprovedOrders, isApprovedStage } from '../payer-cases.js';
 import { billCaseToPayer, reversePayerBilling } from '../payer-billing.js';
 import { ROLE_DEPARTMENTS, STAFF_TEAMS, requireAuth, requirePerm, hashPassword, publicUser, ROLE_PERMS, can, DEFAULT_ROLE_PERMS, ROLE_LABELS, PERMISSION_CATALOG, loadRolePermissions } from '../auth.js';
+import { mergeEdit } from '../edit-merge.js';
 import { postExpenseAccrual, postExpensePayment, reverseSource } from '../accounting.js';
 
 export const backoffice = Router();
@@ -574,6 +575,10 @@ backoffice.patch('/admin/users/:id', requireAuth, h((req) => {
   staffAccess(req, true, existing, req.body.role || existing.role);
   // an administrator login (its password, role, active state or anything else) is changed only by an administrator
   if (existing.role === 'admin' && req.user.role !== 'admin') fail(403, 'only_admin_changes_admin');
+  // two administrators with this staff record open: what the other saved meanwhile is kept (edit-merge.js)
+  mergeEdit(req, existing, { entity: 'users', entityId: id, action: 'user.update', labels: { op_fee: 'OP fee', followup_fee: 'Follow-up fee', followup_days: 'Follow-up days', reg_no: 'Registration no.', department_id: 'Department' },
+    words: (k, v) => (k === 'department_id' && v ? get('SELECT name FROM departments WHERE id=?', +v)?.name : k === 'active' ? ([0, '0', false, 'false'].includes(v) ? 'Switched off' : 'Active') : null),
+    fields: ['name', 'role', 'designation', 'qualification', 'department_id', 'reg_no', 'op_fee', 'followup_fee', 'followup_days', 'mobile', 'email', 'active'] });
   if ('role' in req.body || 'department_id' in req.body) req.body.department_id = validateStaffDepartment(req.body.role || existing.role, req.body.department_id ?? (req.body.role && req.body.role !== existing.role ? null : existing.department_id));
   const patch = {};
   for (const k of ['name', 'role', 'designation', 'qualification', 'department_id', 'reg_no',
@@ -622,8 +627,24 @@ backoffice.put('/admin/roles/:role', requirePerm('admin.write'), h((req) => {
   const role = req.params.role;
   if (role === 'admin') fail(409, 'admin_role_is_fixed');
   if (!ROLE_PERMS[role]) fail(404, 'role_unknown');
-  const perms = cleanPerms(req.body?.perms);
   const before = ROLE_PERMS[role];
+  // two administrators with the same role open: the second Save is not allowed to undo unseen what the first gave or took
+  // away (server/edit-merge.js). The lists are compared by the rights they give — however they are written down, with a
+  // star or right by right — and the window is asked whose list stays.
+  if (req.body && typeof req.body === 'object' && !Array.isArray(req.body)) {
+    const given = (list) => (Array.isArray(list) ? [...validPerms].filter((k) => list.includes(k) || list.includes(`${k.split('.')[0]}.*`)).sort() : list);
+    const sent = req.body.perms;
+    if ('perms' in req.body) req.body.perms = given(sent);
+    if (req.body._was && typeof req.body._was === 'object' && 'perms' in req.body._was) req.body._was.perms = given(req.body._was.perms);
+    const rightName = new Map(PERMISSION_CATALOG.flatMap(([, list]) => list.map(([k, l]) => [k, l])));
+    mergeEdit(req, { perms: given(before), label: ROLE_LABELS[role] || '' }, { fields: ['perms', 'label'], labels: { perms: 'Rights of the role', label: 'Role name shown' },
+      words: (k, v, other) => { if (k !== 'perms' || !Array.isArray(v)) return null; const more = v.filter((p) => !(Array.isArray(other) ? other : []).includes(p));
+        return `${v.length} right(s)${more.length ? ` — with ${more.slice(0, 12).map((p) => rightName.get(p) || p).join(', ')}${more.length > 12 ? ` and ${more.length - 12} more` : ''}, which the other list has not` : ', all of them in the other list too'}`; },
+      who: (clashes, me) => { const find = (others) => get(`SELECT user_name, at FROM audit_log WHERE entity='role_permissions' AND action IN ('role.update','role.reset') AND detail LIKE ?${others ? ' AND user_id IS NOT ?' : ''} ORDER BY id DESC LIMIT 1`, `%"role":"${role}"%`, ...(others ? [me] : []));
+        return find(true) || find(false); } });
+    if ('perms' in req.body) req.body.perms = sent;                // what is kept is the list as it was sent
+  }
+  const perms = req.body && 'perms' in req.body ? cleanPerms(req.body.perms) : [...before];   // a Save that changed only the name leaves the rights as they are
   const label = req.body?.label ? String(req.body.label).trim().slice(0, 40) : (ROLE_LABELS[role] || null);
   run(`INSERT INTO role_permissions (role, label, perms, custom, updated_by, updated_at) VALUES (?,?,?,?,?,datetime('now','localtime'))
        ON CONFLICT(role) DO UPDATE SET label=excluded.label, perms=excluded.perms, updated_by=excluded.updated_by, updated_at=excluded.updated_at`,

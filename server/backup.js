@@ -42,6 +42,18 @@ export async function dailyBackup() {
   } finally { running = false; }
 }
 
+/**
+ * When a copy of the backups was last taken off this computer: tools/pull-backup.mjs ("npm run backup:pull" on the
+ * owner's computer) writes this note into the backup folder after a copy that was checked file by file.
+ */
+export function offsiteCopy() {
+  try {
+    const j = JSON.parse(fs.readFileSync(path.join(backupDir(), 'offsite-copy.json'), 'utf8'));
+    if (!/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}/.test(String(j.at || ''))) return null;
+    return { at: String(j.at).slice(0, 19).replace('T', ' '), name: String(j.name || '').slice(0, 80), to: String(j.to || '').slice(0, 120) };
+  } catch { return null; }
+}
+
 // a folder backup's real size (its own stat size is 0 on Windows)
 function folderBytes(dir) {
   let n = 0;
@@ -54,7 +66,7 @@ export function backupStatus() {
   try {
     const files = fs.readdirSync(DIR).filter((f) => f.endsWith('.db') || (f.startsWith('hms-') && !f.endsWith('.partial') && fs.existsSync(path.join(DIR, f, 'manifest.json')))).map((f) => ({ name: f, st: fs.statSync(path.join(DIR, f)) }))
       .map(({ name, st }) => ({ name, size: st.isDirectory() ? folderBytes(path.join(DIR, name)) : st.size, at: localStamp(st.mtime) })).sort((a, b) => (a.at < b.at ? 1 : -1));
-    return { folder: DIR, count: files.length, latest: files[0] || null, auto_kept: KEEP, files: files.slice(0, 40) };
+    return { folder: DIR, count: files.length, latest: files[0] || null, auto_kept: KEEP, files: files.slice(0, 40), offsite: offsiteCopy() };
   } catch { return { folder: DIR, count: 0, latest: null, auto_kept: KEEP, files: [] }; }
 }
 

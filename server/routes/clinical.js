@@ -8,7 +8,7 @@ import { ipBill } from '../ipd-charges.js';
 import { activeAssignment, applyPackage } from '../packages.js';
 import { requireAuth, requirePerm, requireAnyPerm, can } from '../auth.js';
 import { encounterView } from './opd.js';
-import { orderSourceFor, SOURCE_LABEL, paperAllowed } from '../operating-mode.js';
+import { orderSourceFor, SOURCE_LABEL, paperAllowed, doctorDeskOpenFor } from '../operating-mode.js';
 import {visitBillingCategory} from '../payer-context.js';
 
 export const clinical = Router();
@@ -64,6 +64,8 @@ clinical.post('/consultations', requirePerm('consult.write'), h((req) => {
   if (!e) fail(400, 'encounter_required');
   // nothing new is written on a cancelled visit
   if (e.stage === 'cancelled') fail(409, 'visit_cancelled');
+  // while doctors write on paper the electronic note is closed, as its screen is (operating-mode.js)
+  if (!doctorDeskOpenFor(e)) fail(409, 'doctor_desk_on_paper');
   // An OP patient still in the queue is seen only once the desk has cleared them (fee / vitals) — the same
   // gate as calling from the queue. Emergency and inpatient care is never gated.
   const waiting = WAITING_STAGES.includes(e.stage);
@@ -452,6 +454,8 @@ clinical.post('/prescriptions', requirePerm('rx.write'), h((req) => {
   const e = get('SELECT * FROM encounters WHERE id=?', num(b.encounter_id));
   if (!e) fail(400, 'encounter_required');
   if (e.stage === 'cancelled') fail(409, 'visit_cancelled');
+  // while doctors write on paper there is no electronic prescription: a screen left open from before is told so
+  if (!doctorDeskOpenFor(e)) fail(409, 'doctor_desk_on_paper');
   // The pharmacy acts on a prescription, so it follows the same desk clearance (fee / vitals) as seeing the
   // patient. Emergency and inpatient care is never gated.
   if (e.kind === 'OP' && WAITING_STAGES.includes(e.stage)) {

@@ -5,6 +5,7 @@ import {
   recalcBill, syncEncounterPayment, tx, patientCard, nowIso, priceFor, oneOf,
 } from '../lib.js';
 import { requireAuth, requirePerm, requireAnyPerm, can } from '../auth.js';
+import { mergeEdit } from '../edit-merge.js';
 import {
   takePayment, settleBill, cancelPayment, cancelSettlement, receiveSettlement, refund,
   billSettlements, collectionReceipt, CATEGORIES, PAYERS, MODE_LABEL, tagPayments, tagReceiptRows,
@@ -283,7 +284,15 @@ billing.get('/bills/:id', requireAuth, h((req) => {
   // a bill is visible only to logins whose desk covers it (see billScope)
   const scope = billScope(req.user);
   if (scope === null) fail(403, 'forbidden', { need: 'billing desk' });
-  if (scope && !get(`SELECT 1 FROM bills b WHERE b.id=? AND ${scope}`, +req.params.id)) fail(404, 'bill_not_found');
+  if (scope && !get(`SELECT 1 FROM bills b WHERE b.id=? AND ${scope}`, +req.params.id)) {
+    // the bill is there but belongs to another desk: the login is told whose it is, not that it was removed
+    const other = get('SELECT bill_type FROM bills WHERE id=?', +req.params.id);
+    if (!other) fail(404, 'bill_not_found');
+    const pharm = other.bill_type === 'PHARM';
+    fail(403, 'bill_of_another_desk', { desk: pharm ? 'pharmacy' : 'reception',
+      detail: pharm ? 'This is a pharmacy bill. It is opened at the pharmacy counter, by accounts or by an administrator.'
+        : 'This is a reception bill. It is opened at the reception or billing desk, by accounts or by an administrator.' });
+  }
   accrueFor(+req.params.id);
   return billView(+req.params.id) || fail(404, 'bill_not_found');
 }));
@@ -1102,6 +1111,10 @@ billing.patch('/services/:id', requirePerm('tariff.write'), h((req) => {
   const id = +req.params.id;
   const before = get('SELECT * FROM services WHERE id=?', id);
   if (!before) fail(404, 'service_not_found');
+  // two logins with this tariff line open: what the other saved meanwhile is kept (edit-merge.js)
+  mergeEdit(req, before, { entity: 'services', entityId: id, action: ['service.update', 'lab.test.info'], labels: { gst_pct: 'GST %', tat_minutes: 'Turnaround (minutes)', department_id: 'Department', ipd_default: 'Charged by default on a stay', ward_kinds: 'Wards' },
+    words: (k, v) => (k === 'department_id' && v ? get('SELECT name FROM departments WHERE id=?', +v)?.name : ['active', 'ipd_default'].includes(k) ? ([1, '1', true, 'true'].includes(v) ? 'Yes' : 'No') : null),
+    fields: ['name', 'price', 'gst_pct', 'active', 'tat_minutes', 'sample_type', 'category', 'department_id', 'billing_unit', 'ipd_default', 'ward_kinds', 'description', 'lab_section'] });
   validateTariff(req.body);
   if ('active' in req.body && [true, 1, '1'].includes(req.body.active) && before.category === 'imaging' && /\bMRI\b/i.test(`${before.name} ${before.code}`)) fail(400, 'mri_not_offered');
   const patch = {};

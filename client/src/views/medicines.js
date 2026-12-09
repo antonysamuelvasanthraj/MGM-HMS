@@ -1,4 +1,5 @@
 /** Medicine master catalogue. */
+import { saveEdit } from '../edit-merge.js';
 import {
   page, eyebrow, liveChip, kpiRow, tableCard, filterBar, wireFilters, live, mountPage, card,
   apiError, busy, api, qs, can, downloadCSV,
@@ -193,7 +194,7 @@ function editMedicine(m, after) {
           const body = Object.fromEntries(new FormData(form));
           body.narcotic = form.narcotic.checked ? 1 : 0;
           body.composition = readComp();
-          if (m) await api.patch(`/pharmacy/medicines/${m.id}`, body);
+          if (m) await saveEdit('patch', `/pharmacy/medicines/${m.id}`, body, m);
           else await api.post('/pharmacy/medicines', body);
           close(); toast('Medicine saved', 'success'); after();
         } catch (e) { apiError(e); busy(actionButton, false); }

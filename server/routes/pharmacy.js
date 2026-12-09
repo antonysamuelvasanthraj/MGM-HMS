@@ -12,6 +12,7 @@ import { billNewToPayer } from '../payer-billing.js';
 import { activeAssignment, applyPackage, packageUsage } from '../packages.js';
 import { collectionPolicy } from '../collection-policy.js';
 import { requireAuth, requirePerm, requireAnyPerm, can } from '../auth.js';
+import { mergeEdit } from '../edit-merge.js';
 import { takePayment } from '../payments.js';
 import { newChargeGroup } from '../receipt-charges.js';
 import { postPurchase, postCostOfSale, postStockAdjustment, reverseSource } from '../accounting.js';
@@ -198,12 +199,18 @@ pharmacy.post('/medicines', requirePerm('inventory.write'), h((req) => {
 
 pharmacy.patch('/medicines/:id', requirePerm('inventory.write'), h((req) => {
   const id = +req.params.id;
-  const patch = {};
-  for (const k of ['name', 'generic', 'brand', 'form', 'strength', 'manufacturer', 'schedule', 'hsn', 'gst_pct', 'rack',
-    'reorder_level', 'active', 'narcotic', 'purchase_unit', 'dispensing_unit', 'package_type', 'pack_size', 'units_per_pack', 'kind']) if (k in req.body) patch[k] = req.body[k];
-  if (patch.name && get('SELECT id FROM medicines WHERE lower(trim(name))=lower(trim(?)) AND id<>?', patch.name, id)) fail(409, 'medicine_exists');
   const before = get('SELECT * FROM medicines WHERE id=?', id);
   if (!before) fail(404, 'medicine_not_found');
+  const MEDICINE_FIELDS = ['name', 'generic', 'brand', 'form', 'strength', 'manufacturer', 'schedule', 'hsn', 'gst_pct', 'rack',
+    'reorder_level', 'active', 'narcotic', 'purchase_unit', 'dispensing_unit', 'package_type', 'pack_size', 'units_per_pack', 'kind'];
+  // two logins with this medicine open: what the other saved meanwhile is kept (edit-merge.js). A composition typed
+  // as a list is one choice and is saved as it is sent.
+  mergeEdit(req, before, { entity: 'medicines', entityId: id, action: 'medicine.update', fields: Array.isArray(req.body?.composition) ? MEDICINE_FIELDS.filter((k) => !['generic', 'strength'].includes(k)) : MEDICINE_FIELDS,
+    labels: { generic: 'Composition', hsn: 'HSN', gst_pct: 'GST %', rack: 'Rack', reorder_level: 'Reorder level', units_per_pack: 'Units in a pack' },
+    words: (k, v) => (['active', 'narcotic'].includes(k) ? ([1, '1', true, 'true'].includes(v) ? 'Yes' : 'No') : null) });
+  const patch = {};
+  for (const k of MEDICINE_FIELDS) if (k in req.body) patch[k] = req.body[k];
+  if (patch.name && get('SELECT id FROM medicines WHERE lower(trim(name))=lower(trim(?)) AND id<>?', patch.name, id)) fail(409, 'medicine_exists');
   if ('composition' in req.body || 'generic' in req.body || 'strength' in req.body) {
     const comp = composition(req.body, before);
     Object.assign(patch, comp);

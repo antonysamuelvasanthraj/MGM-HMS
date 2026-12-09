@@ -3,7 +3,8 @@ import { Router } from 'express';
 import {
   h, fail, all, get, one, insert, update, run, today, setting, setSetting, emit, where, nowIso, visibleSettings, SECRET_SETTING, SECRET_MASK, settingInt, dateField,
 } from '../lib.js';
-import { validateSetting, settingsSchema } from '../settings-schema.js';
+import { validateSetting, settingsSchema, SETTING_BY_KEY } from '../settings-schema.js';
+import { mergeEdit } from '../edit-merge.js';
 import { folderWritable } from '../backup.js';
 import { resetAuthSettings } from '../auth.js';
 import { login, logout, publicUser, requireAuth, requirePerm, can, ROLE_PERMS, sessionCookie, verifyPassword, hashPassword } from '../auth.js';
@@ -13,6 +14,7 @@ import { unreadTotal } from './staff-work.js';
 import { billScope } from './billing.js';
 import { clientCount } from '../realtime.js';
 import { goLiveCheck } from '../go-live.js';
+import { gatewayConfigured } from '../messages.js';
 import { WORKFLOW_KEYS, deriveMode } from '../operating-mode.js';
 
 export const core = Router();
@@ -120,6 +122,19 @@ const hideSecrets = (o) => Object.fromEntries(Object.entries(o || {}).map(([k, v
 core.get('/settings/schema', requireAuth, h(() => settingsSchema()));
 
 core.patch('/settings', requirePerm('admin.write'), h((req) => {
+  // two administrators with Settings open at once: what the other saved meanwhile and this page left alone is kept, a
+  // setting both changed is asked about (server/edit-merge.js). A secret is never compared, so it is never answered.
+  if (req.body && typeof req.body === 'object' && !Array.isArray(req.body)) {
+    const was = req.body._was;
+    if (was && typeof was === 'object' && !Array.isArray(was)) for (const k of Object.keys(was)) if (SECRET_SETTING(k) || !SETTING_BY_KEY.has(k)) delete was[k];
+    const keys = Object.keys(req.body).filter((k) => SETTING_BY_KEY.has(k) && !SECRET_SETTING(k));
+    const stored = Object.fromEntries(keys.map((k) => [k, get('SELECT value FROM settings WHERE key=?', k)?.value ?? '']));
+    const shown = (k, v) => { const f = SETTING_BY_KEY.get(k); return f.type === 'bool' ? (['1', 'true', 'on'].includes(String(v)) ? 'On' : 'Off') : f.type === 'enum' ? (f.options.find(([o]) => o === String(v))?.[1] ?? null) : null; };
+    mergeEdit(req, stored, { fields: keys, labels: Object.fromEntries(keys.map((k) => [k, SETTING_BY_KEY.get(k).label])), words: shown,
+      // the audit row of a settings save keeps only what it changed, so the last save naming this setting is the one meant
+      who: (clashes, me) => { const find = (others) => get(`SELECT user_name, at FROM audit_log WHERE entity='settings' AND action='settings.update' AND detail LIKE ?${others ? ' AND user_id IS NOT ?' : ''} ORDER BY id DESC LIMIT 1`, `%"${clashes[0].field}":%`, ...(others ? [me] : []));
+        return find(true) || find(false); } });
+  }
   // every key must be a known setting with a value it can take; nothing half-saves
   const problems = [];
   for (const [k, v] of Object.entries(req.body || {})) {
@@ -277,6 +292,16 @@ core.get('/dashboard/badges', requireAuth, h((req) => {
     'transfers': one("SELECT count(*) FROM stock_transfers WHERE status IN ('requested','approved','issued','partially_received')") || 0,
     'staff-workspace': unreadTotal(req.user.id),
     'housekeeping': one("SELECT count(*) FROM beds WHERE status='cleaning'") || 0,
+    // patient messages that somebody has to send: without a gateway every waiting one (they go by WhatsApp from the
+    // Patient Messages screen), with a gateway only those it gave up on
+    // — counted as the Patient Messages screen lists them for this login (a desk sees the reminders of its own bills),
+    // and never a portal sign-in code, which nobody can send by hand
+    'messages': (() => {
+      if (!(can(req.user, 'payment.collect') || can(req.user, 'finance.view') || can(req.user, 'admin.view'))) return 0;
+      const sc = billScope(req.user);
+      return one(`SELECT count(*) FROM patient_messages m WHERE m.status IN (${gatewayConfigured() ? "'failed'" : "'queued','failed'"}) AND substr(coalesce(m.ref_type,''),1,7) <> 'portal_'
+        ${sc ? `AND m.ref_type='bill_due' AND m.ref_id IN (SELECT b.id FROM bills b WHERE ${sc})` : ''}`) || 0;
+    })(),
     // reviewers: summaries waiting for their signature; counsellors: transcripts waiting for a summary
     'counselling': can(req.user, 'counsel.review') ? one("SELECT count(*) FROM counselling_sessions WHERE status='summary_draft' AND doctor_id=?", req.user.id) || 0
       : can(req.user, 'counsel.write') ? one("SELECT count(*) FROM counselling_sessions WHERE status='transcribed' AND counsellor_id=?", req.user.id) || 0 : 0,

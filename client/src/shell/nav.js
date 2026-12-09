@@ -89,7 +89,7 @@ export const NAV = [
     { route: '/receipts', sidebarHidden:true,  label: 'Receipts & Refunds', icon: 'paid', perm: 'payment.view' },
     { route: '/insurance', label: 'Insurance & Payers', icon: 'health_and_safety', perm: 'insurance.view', badge: 'insurance' },
     { route: '/payers',    label: 'Payers & TPAs',      icon: 'handshake', perm: 'insurance.view' },
-    { route: '/messages',  label: 'Patient Messages',   icon: 'sms', perm: ['payment.collect', 'finance.view', 'admin.view'] },
+    { route: '/messages',  label: 'Patient Messages',   icon: 'sms', perm: ['payment.collect', 'finance.view', 'admin.view'], badge: 'messages' },
     { route: '/packages',  label: 'Packages',           icon: 'inventory', perm: ['op.register', 'insurance.view', 'admin.view'] },
   ]},
   { section: 'Finance', items: [

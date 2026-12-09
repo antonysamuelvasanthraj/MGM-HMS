@@ -6,6 +6,7 @@
 import { all, one } from './db.js';
 import { verifyPassword } from './auth.js';
 import { backupStatus } from './backup.js';
+import { gatewayConfigured } from './messages.js';
 
 const DEFAULT_PASSWORDS = ['surely', 'admin123'];
 // password checks are deliberately slow (scrypt); keep the result for 10 minutes, keyed on the stored hashes
@@ -56,7 +57,19 @@ export function goLiveCheck() {
   const latest = b.latest?.at ? new Date(String(b.latest.at).replace(' ', 'T')) : null;
   const hours = latest ? (Date.now() - latest.getTime()) / 36e5 : Infinity;
   add('backup', hours < 26, 'Backup taken in the last day', latest ? `Latest: ${b.latest.name} (${b.latest.at})` : 'No backup found yet', '/settings');
-  add('offsite', false, 'Backups copied off this computer', `Copy ${b.folder} to another drive or cloud storage at least weekly — a failed disk loses everything kept only here.`, null, 'info');
+  // a copy off this computer: known when the owner's computer pulls one ("npm run backup:pull"), otherwise a standing reminder
+  const off = b.offsite, offDays = off ? (Date.now() - new Date(off.at.replace(' ', 'T')).getTime()) / 864e5 : Infinity;
+  if (off) add('offsite', offDays <= 8, 'Backup copied off this computer in the last week',
+    `Last copy: ${off.name || 'a backup'} on ${off.at}${off.to ? ` to ${off.to}` : ''}${offDays > 8 ? ' — more than a week ago. Run "npm run backup:pull" on the owner\'s computer.' : ''}`, '/settings');
+  else add('offsite', false, 'Backups copied off this computer', `No copy has left this computer yet. Run "npm run backup:pull" on the owner's computer, or copy ${b.folder} to another drive at least weekly — a failed disk loses everything kept only here.`, null, 'info');
+
+  // 6b. messages to patients: with no SMS gateway they wait until somebody sends them by WhatsApp
+  if (!gatewayConfigured()) {
+    const waiting = one("SELECT count(*) FROM patient_messages WHERE status IN ('queued','failed') AND substr(coalesce(ref_type,''),1,7) <> 'portal_'") || 0;
+    add('messages', !waiting, 'No patient messages left waiting',
+      waiting ? `${waiting} message(s) to patients are waiting and no SMS gateway is set: send them by WhatsApp from Patient Messages, or set a gateway in Settings → Messages. The patient portal's sign-in code by SMS also needs the gateway.`
+        : 'Nothing is waiting. No SMS gateway is set: messages are sent by WhatsApp from Patient Messages.', '/messages');
+  }
 
   // 7. leftover demonstration records
   const demoRows = one("SELECT count(*) FROM patients WHERE name LIKE '%[DEMO%' OR name LIKE 'Manual Test%' OR name LIKE 'Workflow %'");

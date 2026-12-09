@@ -43,7 +43,8 @@ export function connect() {
     if (m.type === 'hello') { wsState.clients = m.clients; setStatus('live'); return; }
     if (m.type === 'event') {
       wsState.lastEvent = m.event;
-      if (m.event === 'presence') wsState.clients = m.data?.count ?? wsState.clients;
+      // someone signed in or left: the "N online" in the header follows at once, not at the next reconnect
+      if (m.event === 'presence') { const n = m.data?.count ?? wsState.clients; if (n !== wsState.clients) { wsState.clients = n; setStatus(wsState.status); } }
       dispatch(m.event, m.data, m);
       dispatch('*', m.data, m);
     }

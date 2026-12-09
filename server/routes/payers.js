@@ -11,6 +11,7 @@ import { Router } from 'express';
 import { COVER_CATEGORIES } from '../packages.js';
 import { h, fail, all, get, insert, update, run, emit, num, money, nowIso, tx } from '../lib.js';
 import { requireAuth, can } from '../auth.js';
+import { mergeEdit } from '../edit-merge.js';
 
 export const payers = Router();
 const TOPICS = ['insurance', 'billing', 'admin'];
@@ -64,6 +65,8 @@ payers.post('/payers', requireAuth, need(canEdit), h((req) => {
 
 payers.patch('/payers/:id', requireAuth, need(canEdit), h((req) => {
   const before = get('SELECT * FROM payers WHERE id=?', +req.params.id) || fail(404, 'payer_not_found');
+  // two logins with this payer open: what the other saved meanwhile is kept (edit-merge.js)
+  mergeEdit(req, before, { entity: 'payers', entityId: before.id, action: 'payer.update', fields: FIELDS, labels: { gstin: 'GSTIN', credit_days: 'Credit days', discount_pct: 'Discount %', payer_type: 'Kind of payer' } });
   const row = clean(req.body || {}, true);
   if (row.name && get('SELECT 1 FROM payers WHERE lower(name)=lower(?) AND id<>?', row.name, before.id)) fail(409, 'payer_exists');
   update('payers', before.id, { ...row, updated_at: nowIso() });

@@ -1,4 +1,5 @@
 /** Doctor fees & service tariff master. */
+import { saveEdit } from '../edit-merge.js';
 import { loadMeta } from '../store.js';
 import { loadLabUnits, labUnitField, wireLabUnits } from '../lab-units.js';
 import {
@@ -491,7 +492,7 @@ function editService(s, after) {
           if (form.sample_type) b.sample_type = form.sample_type.value.trim() || null;
           if (form.tat_minutes) b.tat_minutes = form.tat_minutes.value ? +form.tat_minutes.value : null;
 
-          if (s) await api.patch(`/services/${s.id}`, b);
+          if (s) await saveEdit('patch', `/services/${s.id}`, b, s);
           else await api.post('/services', b);
 
           await loadMeta(true);
@@ -521,7 +522,7 @@ function editDoctorFee(d, after) {
         const actionButton = ev.currentTarget;
         busy(actionButton, true);
         try {
-          await api.patch(`/admin/users/${d.id}`, Object.fromEntries(new FormData(root.querySelector('[data-df]'))));
+          await saveEdit('patch', `/admin/users/${d.id}`, Object.fromEntries(new FormData(root.querySelector('[data-df]'))), d);
           await loadMeta(true);
           close(); toast('Doctor tariff updated', 'success'); after();
         } catch (e) { apiError(e); busy(actionButton, false); }

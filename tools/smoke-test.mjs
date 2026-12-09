@@ -516,7 +516,9 @@ assert.ok(emergencyUsage.rows.every(r=>!r.move_type.startsWith('transfer') || r.
 // bills are scoped by desk: pharmacy sees pharmacy bills only, reception never pharmacy bills, lab/doctor none
 {await as('pharmacy');const pb=(await call('/bills?limit=500')).rows;assert.ok(pb.length&&pb.every(b=>b.bill_type==='PHARM'),'pharmacy sees only pharmacy bills');
  const anyOp=(await (async()=>{await as('admin');return (await call('/bills?type=OP&limit=1')).rows[0];})());
- await as('pharmacy');if(anyOp) await call('/bills/'+anyOp.id,undefined,'GET',404);
+ // a bill of another desk is refused and named as such (403 bill_of_another_desk), not reported as removed
+ await as('pharmacy');if(anyOp){const other=await call('/bills/'+anyOp.id,undefined,'GET',403);assert.equal(other.error,'bill_of_another_desk');assert.equal(other.desk,'reception');}
+ await call('/bills/99999999',undefined,'GET',404);
  await call('/bills',{patient_id:anyOp?.patient_id||1,bill_type:'OP',items:[{description:'x',qty:1,rate:1}]},'POST',403);
  await as('reception');const rb=(await call('/bills?limit=500')).rows;assert.ok(rb.length&&rb.every(b=>b.bill_type!=='PHARM'),'reception never sees pharmacy bills');
  await as('lab');await call('/bills',undefined,'GET',403);if(anyOp) await call('/bills/'+anyOp.id,undefined,'GET',403);

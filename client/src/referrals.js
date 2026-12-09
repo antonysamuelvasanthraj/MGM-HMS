@@ -1,4 +1,5 @@
 import { api } from './api.js';
+import { saveEdit } from './edit-merge.js';
 import { esc, modal, toast } from './ui.js';
 
 export const referralHTML = (p = {}) => `<fieldset class="md:col-span-3 rounded-lg border border-outline-variant p-3 space-y-2" data-referrals>
@@ -50,6 +51,6 @@ export async function openReferralMasters() {
     const id=e.target.closest('[data-edit-source]')?.dataset.editSource,kind=e.target.closest('[data-source-kind]')?.dataset.sourceKind;
     if(!id&&!kind)return;
     const r=rows.find(row=>row.id===+id)||{kind,active:1};
-    modal({title:`${r.id?'Edit':'Add'} referring ${r.kind}`,stack:true,body:`<form class="space-y-2">${['name','hospital','speciality','mobile','remarks'].map(k=>`<div><label class="field-label">${k}</label><input class="field" name="${k}" value="${esc(r[k]||'')}" ${k==='name'?'required':''}></div>`).join('')}<label class="flex gap-2"><input type="checkbox" name="active" ${r.active?'checked':''}>Active</label></form>`,footer:'<button class="btn-secondary" data-close>Cancel</button><button class="btn-primary" data-save>Save source</button>',onMount(dialog,done){dialog.querySelector('[data-save]').onclick=async()=>{const form=dialog.querySelector('form');if(!form.reportValidity())return;const body={...Object.fromEntries(new FormData(form)),active:form.active.checked,kind:r.kind};try{r.id?await api.patch(`/referral-sources/${r.id}`,body):await api.post('/referral-sources',body);done();close();await openReferralMasters();}catch{toast('Could not save referral source','warning');}};}});
+    modal({title:`${r.id?'Edit':'Add'} referring ${r.kind}`,stack:true,body:`<form class="space-y-2">${['name','hospital','speciality','mobile','remarks'].map(k=>`<div><label class="field-label">${k}</label><input class="field" name="${k}" value="${esc(r[k]||'')}" ${k==='name'?'required':''}></div>`).join('')}<label class="flex gap-2"><input type="checkbox" name="active" ${r.active?'checked':''}>Active</label></form>`,footer:'<button class="btn-secondary" data-close>Cancel</button><button class="btn-primary" data-save>Save source</button>',onMount(dialog,done){dialog.querySelector('[data-save]').onclick=async()=>{const form=dialog.querySelector('form');if(!form.reportValidity())return;const body={...Object.fromEntries(new FormData(form)),active:form.active.checked,kind:r.kind};try{r.id?await saveEdit('patch',`/referral-sources/${r.id}`,body,r):await api.post('/referral-sources',body);done();close();await openReferralMasters();}catch(e){if(!e?.cancelled)toast('Could not save referral source','warning');}};}});
   });}});
 }

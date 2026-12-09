@@ -29,11 +29,11 @@ let server, output = '', checks = 0, agreed = 0;
 const failures = [];
 const check = async (label, fn) => { checks++; try { await fn(); } catch (e) { failures.push(`${label}: ${e.message}`); } };
 const r2 = (v) => Math.round((+v || 0) * 100) / 100;
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const same = (a, b, what) => assert.ok(Math.abs(r2(a) - r2(b)) < 0.006, `${what}: ${a} is not ${b}`);
 
-try {
-  const fixture = spawnSync(process.execPath, ['tools/fixtures/hospital.mjs'], { cwd: root, env: { ...process.env, NODE_ENV: 'test', SURELY_DATA: dataDir }, windowsHide: true, encoding: 'utf8' });
-  assert.equal(fixture.status, 0, fixture.stderr);
+async function start() {
+  output = '';
   server = spawn(process.execPath, ['server/index.js'], { cwd: root, env: { ...process.env, SURELY_DATA: dataDir, PORT: port }, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   server.stdout.on('data', (d) => { output += d; });
   server.stderr.on('data', (d) => { output += d; });
@@ -42,6 +42,18 @@ try {
     server.stdout.on('data', () => { if (output.includes('sign in')) { clearTimeout(timer); resolve(); } });
     server.on('exit', (c) => { clearTimeout(timer); reject(Error('Test server exited: ' + c)); });
   });
+}
+async function stop() {
+  if (!server) return;
+  const gone = new Promise((r) => server.once('exit', r));
+  server.removeAllListeners('exit'); server.once('exit', () => {}); server.kill();
+  await Promise.race([gone, wait(4000)]); await wait(400); server = null;
+}
+
+try {
+  const fixture = spawnSync(process.execPath, ['tools/fixtures/hospital.mjs'], { cwd: root, env: { ...process.env, NODE_ENV: 'test', SURELY_DATA: dataDir }, windowsHide: true, encoding: 'utf8' });
+  assert.equal(fixture.status, 0, fixture.stderr);
+  await start();
   const base = `http://127.0.0.1:${port}`;
   const request = async (tk, p, body, method = body === undefined ? 'GET' : 'POST') => {
     const r = await fetch(`${base}/api${p}`, { method, headers: { 'Content-Type': 'application/json', ...(tk ? { 'X-Session': tk } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -308,7 +320,9 @@ try {
       assert.equal(list.rows.length, row.n, `${row.category}: as many lines as the figure says`);
       same(list.totals.amount, row.amount, `${row.category}: the list adds up to the figure`); agreed++;
       assert.ok(list.rows.every((r) => r.category === row.category), `${row.category}: only its own lines`);
-      assert.match(list.subtitle, new RegExp(`Showing only Category: ${row.category.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\.`), 'the list says what it shows');
+      // what the list was narrowed to stands with the filters of the print, as for every other list behind a figure
+      assert.ok(String(list.filters_text).split(' · ').includes(`Category: ${row.category}`), `the list says what it shows — ${list.filters_text}`);
+      assert.ok(!/Showing only/.test(list.subtitle) && !('narrowed' in list), 'and says it once');
       assert.ok(list.rows.every((r) => r._open?.bill > 0), 'and its lines open the bills');
     }
     // the reader's filter is carried into the list behind a line
@@ -420,6 +434,36 @@ try {
     const by = await pv('scans', { group: ['stage'], measures: ['amount'] });
     same(by.totals.amount, scans.totals.amount, 'the stages add up to the scans'); agreed++;
     assert.equal((await pv('scans', { columns: ['order_no'], filters: ['patient'] }, { ...today, patient: p2.uhid })).rows.length, 0, 'the patient box');
+  });
+
+  await check('the scan reports that come ready: there from the first start, opened by an imaging login, changed like any built report', async () => {
+    const READY = ['Scan register', 'Scan reports within the promised time', 'Scans by kind', 'Scans waiting for a report'];
+    const ready = (await api(A, '/report-builder/reports')).reports.filter((r) => r.dataset === 'scans' && READY.includes(r.title));
+    assert.deepEqual(ready.map((r) => r.title).sort(), READY, 'the four ready scan reports');
+    await api(A, '/admin/users', { username: 'build.scan', password: 'build-test-1', name: 'Builder Scans', role: 'radiology', department_id: (dept('RAD') || dept('IMG') || dept('RECP')).id, designation: 'Test' });
+    const S = await login('build.scan', 'build-test-1');
+    const menu = (await api(S, '/reports/catalog')).reports;
+    assert.deepEqual(menu.filter((r) => r.group === 'Scans & X-ray').map((r) => r.title).sort(), READY, 'Scan Reports is not an empty page for an imaging login');
+    assert.ok(!(await api(L, '/reports/catalog')).reports.some((r) => READY.includes(r.title)) && !(await api(R, '/reports/catalog')).reports.some((r) => READY.includes(r.title)), 'the lab and the reception do not get them');
+    const out = {};
+    for (const r of ready) {
+      assert.ok(r.perm === 'reports.imaging' && r.group_name === 'Scans & X-ray' && r.active === 1, `${r.title}: for logins with scan reports, in the scan menu, switched on`);
+      // written as the builder itself would keep it: saved unchanged, the definition stays word for word
+      const again = await request(A, `/report-builder/reports/${r.id}`, { title: r.title, group_name: r.group_name, dataset: r.dataset, spec: r.spec, perm: r.perm }, 'PUT');
+      assert.equal(again.status, 200, `${r.title} is a definition the builder accepts — ${JSON.stringify(again.body).slice(0, 200)}`);
+      assert.deepEqual(again.body.spec, r.spec, `${r.title}: saved unchanged, nothing in it changes`);
+      const res = await run(S, r.report_id);
+      assert.equal(res.status, 200, `${r.title} runs for an imaging login — ${JSON.stringify(res.body).slice(0, 200)}`);
+      out[r.title] = res.body;
+    }
+    const all = (await api(A, '/report-builder/preview', { definition: { dataset: 'scans', spec: { columns: ['order_no', 'stage', 'amount'] } }, query: today })).rows;
+    assert.ok(all.length > 0 && all.some((x) => x.stage === 'Released'), 'the day holds a released scan');
+    assert.equal(out['Scan register'].rows.length, all.length, 'the register lists every scan');
+    assert.equal(out['Scans waiting for a report'].rows.length, all.filter((x) => x.stage !== 'Released').length, 'the waiting list leaves out what is released');
+    assert.ok(out['Scans waiting for a report'].rows.every((x) => x.stage !== 'Released'), 'no released scan is called waiting');
+    assert.equal(out['Scans by kind'].rows.reduce((n, x) => n + x.n, 0), all.length, 'the kinds add up to the scans');
+    same(out['Scans by kind'].totals.amount, all.reduce((n, x) => n + (+x.amount || 0), 0), 'the billed amount by kind and the scans'); agreed++;
+    assert.equal(out['Scan reports within the promised time'].rows.reduce((n, x) => n + x.n, 0), all.length, 'in time or not, every scan is counted once');
   });
 
   await check('the stores and the books agree with their own reports', async () => {
@@ -757,12 +801,22 @@ try {
     assert.ok(JSON.stringify(upd).includes('Bills not paid in full') && JSON.stringify(upd).includes('OP dues (built)'), 'the change is kept with what it was and what it became');
     // the other built reports go the same way, so nothing of the test is left in a menu
     for (const n of made.filter((x) => x !== id)) assert.equal((await request(A, `/report-builder/reports/${n}`, undefined, 'DELETE')).status, 200);
+    // what is left are the scan reports that came ready: a hospital removes them like any other built report
+    const left = (await api(A, '/report-builder/reports')).reports;
+    assert.ok(left.length === 4 && left.every((r) => r.dataset === 'scans'), `only the ready scan reports are left — ${left.map((r) => r.title).join(', ')}`);
+    for (const r of left) assert.equal((await request(A, `/report-builder/reports/${r.id}`, undefined, 'DELETE')).status, 200);
     assert.equal((await api(A, '/report-builder/reports')).reports.length, 0);
     assert.ok(!(await api(A, '/reports/catalog')).reports.some((r) => r.custom), 'no built report is left in the menu');
   });
+
+  await check('a new start does not bring back the ready reports a hospital removed', async () => {
+    await stop(); await start();
+    const again = await login('admin', 'surely');
+    assert.equal((await api(again, '/report-builder/reports')).reports.length, 0, 'they are written once, at the first start after the upgrade');
+  });
 } catch (e) { failures.push('test run stopped: ' + (e.stack || e.message)); } finally {
-  server?.kill();
-  await new Promise((r) => setTimeout(r, 300));
+  await stop().catch(() => {});
+  await wait(300);
   try { fs.rmSync(dataDir, { recursive: true, force: true }); } catch { /* temp folder still locked */ }
 }
 if (failures.length) { console.log(failures.join('\n')); console.log(`FAIL report builder: ${checks - failures.length} of ${checks} checks`); process.exit(1); }

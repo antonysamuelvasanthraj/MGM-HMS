@@ -5,6 +5,7 @@ import {
   REQUESTED_BY_SQL, stampField,
 } from '../lib.js';
 import { requireAuth, requirePerm, can } from '../auth.js';
+import { mergeEdit } from '../edit-merge.js';
 import { closeEncounterIfDone } from './clinical.js';
 import { ensureAccession, consumeForOrder } from '../lab-ops.js';
 import {resultGuidance} from '../lab-result-guidance.js';
@@ -496,8 +497,10 @@ diagnostics.patch('/lab/tests/:id', requireAuth, h(req => {
   templatePermission(req);
   const before = get("SELECT * FROM services WHERE id=? AND category='lab'", +req.params.id);
   if (!before) fail(404, 'lab_service_not_found');
-  const patch = {};
   const LIMIT = { description: 5000, lab_section: 100, report_comment: 10000, report_comment_title: 80 };
+  // two logins with this test open: what the other saved meanwhile is kept (edit-merge.js)
+  mergeEdit(req, before, { entity: 'services', entityId: before.id, action: ['lab.test.info', 'service.update'], fields: Object.keys(LIMIT), labels: { lab_section: 'Section', report_comment: 'Report comment', report_comment_title: 'Comment heading' } });
+  const patch = {};
   for (const key of Object.keys(LIMIT)) if (key in req.body) {
     if (typeof req.body[key] !== 'string' || req.body[key].length > LIMIT[key]) fail(400, key + '_invalid');
     patch[key] = req.body[key].trim();
@@ -575,6 +578,20 @@ diagnostics.post('/lab/params/reorder', requireAuth, h((req) => tx(() => {
 diagnostics.patch('/lab/params/:id', requireAuth, h(req => {
   templatePermission(req);
   const before = get('SELECT * FROM lab_params WHERE id=?', +req.params.id) || fail(404, 'lab_param_not_found');
+  // two lab logins with one parameter open: a range the other saved meanwhile is not undone unseen (server/edit-merge.js).
+  // The age / sex ranges are compared as a list, however they were written down.
+  if (req.body && typeof req.body === 'object' && !Array.isArray(req.body)) {
+    const rulesOf = (v) => { if (Array.isArray(v)) return v; try { const r = JSON.parse(v || '[]'); return Array.isArray(r) ? r : v; } catch { return v; } };
+    if ('reference_rules' in req.body) req.body.reference_rules = rulesOf(req.body.reference_rules);
+    if (req.body._was && typeof req.body._was === 'object' && 'reference_rules' in req.body._was) req.body._was.reference_rules = rulesOf(req.body._was.reference_rules);
+    mergeEdit(req, { ...before, reference_rules: rulesOf(before.reference_rules) }, { entity: 'lab_params', entityId: before.id, action: 'lab.param.edit',
+      fields: ['name', 'unit', 'ref_text', 'method', 'interpretation', 'result_type', 'ref_low', 'ref_high', 'ref_low_m', 'ref_high_m', 'ref_low_f', 'ref_high_f', 'ref_low_child', 'ref_high_child', 'child_max_age', 'crit_low', 'crit_high', 'seq', 'reference_rules', 'active'],
+      labels: { name: 'Parameter name', unit: 'Unit', ref_text: 'General reference text', method: 'Test method', interpretation: 'Interpretation / report note', result_type: 'Result type', ref_low: 'General low', ref_high: 'General high',
+        ref_low_m: 'Male low', ref_high_m: 'Male high', ref_low_f: 'Female low', ref_high_f: 'Female high', ref_low_child: 'Child low', ref_high_child: 'Child high', child_max_age: 'Child age limit', crit_low: 'Critical low', crit_high: 'Critical high',
+        seq: 'Display order', reference_rules: 'Age / sex / pregnancy ranges', active: 'Active' },
+      words: (k, v) => (k === 'reference_rules' ? (Array.isArray(v) && v.length ? v.map((r) => [r.label, r.sex, r.min_age != null || r.max_age != null ? `age ${r.min_age ?? 0}–${r.max_age ?? ''}` : '', r.low != null || r.high != null ? `${r.low ?? ''}–${r.high ?? ''}` : r.text].filter(Boolean).join(' ')).join('; ') : 'No ranges')
+        : k === 'active' ? ([true, 1, '1', 'on', 'true'].includes(v) ? 'Yes' : 'No') : k === 'result_type' ? ({ numeric: 'Number', text: 'Text / qualitative', heading: 'Sub-heading' }[v] || null) : null) });
+  }
   const row = parameterFields(req.body || {}, before);
   update('lab_params', before.id, row);
   emit(req, { topics: ['lab'], event: 'lab.params', data: { id: before.id }, action: 'lab.param.edit', entity: 'lab_params', entityId: before.id, detail: { before, after: row, reason: req.body?.reason || 'Validated lab template updated' } });

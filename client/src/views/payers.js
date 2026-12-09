@@ -3,6 +3,7 @@
  * the patients themselves — insurers, TPAs, Aarogyasri, corporates, trusts and
  * credit accounts — with each payer's packages and agreed service rates.
  */
+import { saveEdit } from '../edit-merge.js';
 import {
   page, eyebrow, liveChip, card, live, mountPage, api, can, esc, bind, toast, modal, drawer, money, compactMoney,
   fmtDate, kpi, pill, apiError, busy, emptyState,
@@ -76,7 +77,7 @@ export function payerForm(p, after) {
         const body = Object.fromEntries(new FormData(f));
         if (p) body.active = f.active?.checked ? 1 : 0;
         busy(ev.currentTarget, true);
-        try { const r = p ? await api.patch(`/payers/${p.id}`, body) : await api.post('/payers', body); close(); toast(`${r.name} saved`, 'success'); after?.(r); }
+        try { const r = p ? await saveEdit('patch', `/payers/${p.id}`, body, p) : await api.post('/payers', body); close(); toast(`${r.name} saved`, 'success'); after?.(r); }
         catch (e) { apiError(e, 'Payer not saved'); busy(ev.currentTarget, false); }
       };
     },
