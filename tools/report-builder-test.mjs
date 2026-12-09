@@ -191,6 +191,10 @@ try {
     // a part of a word is found whichever way it is written; words that mean something to a program are only words
     assert.ok((await pv('visits', { columns: ['encounter_no', 'stage'], where: [{ field: 'stage', op: 'contains', value: 'regist' }] })).rows.length <= visits.rows.length);
     assert.equal((await only(['__proto__', 'constructor', 'toString'])).rows.length, 0, 'no receipt was paid by such a mode');
+    // the sentence under the title of a summary: small letters, a short form in capitals as it is
+    assert.ok((await pv('charges', { group: ['category', 'visit'], measures: ['amount'] })).subtitle.endsWith('One line for each category and OP / IP.'), 'category and OP / IP');
+    assert.ok(by.subtitle.endsWith('One line for each payment mode.'), by.subtitle);
+    assert.ok((await pv('admissions', { group: ['ip_no'], measures: ['billed'] })).subtitle.endsWith('One line for each IP no.'), 'IP no');
   });
 
   let dues;

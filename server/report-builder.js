@@ -337,6 +337,8 @@ export function conditionsText(dataset, where = []) {
 }
 
 const column = (f) => ({ key: f.key, label: f.label, type: f.type });
+/** The label of a field inside a sentence: small letters, but a short form in capitals stays as it is ("OP / IP", "IP no", "GST %"). */
+const inSentence = (label) => label.split(' ').map((w) => (w === w.toUpperCase() ? w : w.toLowerCase())).join(' ');
 const kpi = (label, value, type = 'money') => ({ label, value, type });
 function order(rows, sort, typeOf) {
   if (!sort) return rows;
@@ -398,7 +400,7 @@ export function runCustom(def, q) {
   rows = order(rows, spec.sort || { field: group[0], dir: 'asc' }, typeOf);
   const whole = rows;
   if (spec.limit) rows = rows.slice(0, spec.limit);
-  return { subtitle: [about, `One line for each ${group.map((k) => byKey.get(k).label.toLowerCase()).join(' and ')}.`, spec.limit && whole.length > rows.length ? `The first ${rows.length} of ${whole.length} lines.` : ''].filter(Boolean).join(' '),
+  return { subtitle: [about, `One line for each ${group.map((k) => inSentence(byKey.get(k).label)).join(' and ')}.`, spec.limit && whole.length > rows.length ? `The first ${rows.length} of ${whole.length} lines.` : ''].filter(Boolean).join(' '),
     kpis: [kpi(ds.unit, rows.reduce((s, r) => s + r.n, 0), 'number'), kpi('Lines', rows.length, 'number'), ...measures.filter((m) => byKey.get(m).type === 'money').slice(0, 2).map((m) => kpi(byKey.get(m).label, r2(rows.reduce((s, r) => s + r[m], 0))))],
     columns: [...group.map((k) => column(byKey.get(k))), { key: 'n', label: ds.unit, type: 'number' }, ...measures.map((m) => column(byKey.get(m)))], rows, total: ['n', ...measures], ...noPeriod };
 }
