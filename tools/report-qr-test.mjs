@@ -87,5 +87,6 @@ try {
   console.log('PASS report QR: link, public page, expiry, cloud address, downloads switch');
 } finally {
   server.kill();
-  try { fs.rmSync(dataDir, { recursive: true, force: true }); } catch { /* temp folder still locked */ }
+  await Promise.race([new Promise((resolve) => (server.exitCode !== null ? resolve() : server.once('exit', resolve))), new Promise((resolve) => setTimeout(resolve, 5000))]);   // the folder is free only once the server has gone
+  try { fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* temp folder still locked */ }
 }

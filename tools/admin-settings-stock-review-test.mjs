@@ -2,17 +2,17 @@ import assert from 'node:assert/strict';import {DatabaseSync,backup} from 'node:
 const directory=fs.mkdtempSync(path.join(os.tmpdir(),'surelyhms-test-admin-review-')),filename=path.join(directory,'surelyhms.db');const fixture=spawnSync(process.execPath,['tools/fixtures/hospital.mjs'],{env:{...process.env,SURELY_DATA:directory,NODE_ENV:'test'},encoding:'utf8',windowsHide:true});assert.equal(fixture.status,0,fixture.stderr);
 const db=new DatabaseSync(filename);const admin={token:'isolated-admin-settings-review'};db.prepare('INSERT INTO sessions(token,user_id) VALUES (?,?)').run(admin.token,db.prepare("SELECT id FROM users WHERE role='admin'").get().id);
 
-const server=spawn(process.execPath,['server/index.js'],{env:{...process.env,SURELY_DATA:directory,PORT:'4392',HMS_HOST:'127.0.0.1',HMS_ENV:'test'},windowsHide:true,stdio:'ignore'});
+const server=spawn(process.execPath,['server/index.js'],{env:{...process.env,SURELY_DATA:directory,PORT:'4427',HMS_HOST:'127.0.0.1',HMS_ENV:'test'},windowsHide:true,stdio:'ignore'});
 let checks=0;
-async function call(route,body,method=body===undefined?'GET':'POST',status=200){const response=await fetch('http://127.0.0.1:4392/api'+route,{method,headers:{'Content-Type':'application/json','X-Session':admin.token},body:body===undefined?undefined:JSON.stringify(body)});const value=await response.json();assert.equal(response.status,status,route+': '+JSON.stringify(value));checks++;return value;}
+async function call(route,body,method=body===undefined?'GET':'POST',status=200){const response=await fetch('http://127.0.0.1:4427/api'+route,{method,headers:{'Content-Type':'application/json','X-Session':admin.token},body:body===undefined?undefined:JSON.stringify(body)});const value=await response.json();assert.equal(response.status,status,route+': '+JSON.stringify(value));checks++;return value;}
 try{
 for(let i=0;i<60;i++){try{await call('/health');break;}catch(e){if(i===59)throw e;await new Promise(r=>setTimeout(r,250));}}
-const before=await call('/settings');const sourceText=fs.readFileSync('client/src/views/settings.js','utf8');
-const keys=[...new Set([...sourceText.matchAll(/(?:text|toggle)\('([^']+)'/g)].map(m=>m[1]))].filter(k=>!k.includes('sms')&&!k.includes('whatsapp')&&!k.includes('token')&&!k.includes('secret'));
+const before=await call('/settings');const schema=(await call('/settings/schema')).settings;   // the server's own list (server/settings-schema.js), as the Settings screen draws it
+const keys=schema.map(x=>x.key).filter(k=>!k.includes('sms')&&!k.includes('whatsapp')&&!k.includes('token')&&!k.includes('secret')&&!k.includes('password'));
 const roundtrip=Object.fromEntries(keys.filter(k=>before[k]!==undefined).map(k=>[k,before[k]]));await call('/settings',roundtrip,'PATCH');const after=await call('/settings');for(const [key,value]of Object.entries(roundtrip))assert.equal(after[key],value,key);
 for(const theme of ['maroon','calm']){await call('/settings',{ui_theme:theme},'PATCH');assert.equal((await call('/meta')).settings.ui_theme,theme);}
-const toggleKeys=[...new Set([...sourceText.matchAll(/toggle\('([^']+)'/g)].map(m=>m[1]))].filter(k=>k!=='reminders_enabled');
-for(const key of toggleKeys){for(const value of ['0','1']){await call('/settings',{[key]:value},'PATCH');assert.equal((await call('/meta')).settings[key],value);}await call('/settings',{[key]:before[key]??'1'},'PATCH');}
+const toggleKeys=schema.filter(x=>x.type==='bool'&&x.key!=='reminders_enabled').map(x=>x.key);const seen=async key=>(await call('/meta')).settings[key]??(await call('/settings'))[key];
+for(const key of toggleKeys){for(const value of ['0','1']){await call('/settings',{[key]:value},'PATCH');assert.equal(await seen(key),value,key);}await call('/settings',{[key]:before[key]??schema.find(x=>x.key===key).def},'PATCH');}
 
 const doctor=db.prepare("SELECT id FROM users WHERE role='doctor' AND active=1 LIMIT 1").get();
 const first=await call('/patients',{name:'Token review old patient',gender:'Male',age_years:30});

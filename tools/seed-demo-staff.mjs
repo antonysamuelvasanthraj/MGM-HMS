@@ -18,7 +18,10 @@ import { all, get, insert, update, run } from '../server/db.js';
 import { hashPassword, DEFAULT_ROLE_PERMS } from '../server/auth.js';
 
 const root = path.resolve(import.meta.dirname, '..');
-const sheet = path.join(root, 'DEMO-LOGINS.local.md');
+// a test builds its own disposable hospital (tools/fixtures/demo-hospital.mjs): its sheet stays in the test's folder, never the
+// project's private one, and every login there has the one test password
+const TEST = process.env.NODE_ENV === 'test' && /^surelyhms-test-/.test(path.basename(process.env.SURELY_DATA || ''));
+const sheet = TEST ? path.join(process.env.SURELY_DATA, 'DEMO-LOGINS.local.md') : path.join(root, 'DEMO-LOGINS.local.md');
 const fresh = process.argv.includes('--new-passwords');
 
 // [login ID, name, role, department code, designation, access summary, doctor fields]
@@ -66,7 +69,7 @@ export const STAFF = [
   ['maintenance', 'Mr. Suresh Naidu', 'maintenance', 'ADMIN', 'Biomedical & Maintenance Engineer', 'Asset register, maintenance tickets, AMC / service schedule'],
 ];
 
-const pw = () => `Mgm@${crypto.randomBytes(3).toString('hex').toUpperCase()}${crypto.randomInt(10, 99)}`;
+const pw = () => (TEST ? 'surely' : `Mgm@${crypto.randomBytes(3).toString('hex').toUpperCase()}${crypto.randomInt(10, 99)}`);
 const known = fs.existsSync(sheet) ? Object.fromEntries([...fs.readFileSync(sheet, 'utf8').matchAll(/^\| [^|]+ \| [^|]+ \| `([^`]+)` \| `([^`]+)` \|/gm)].map((m) => [m[1], m[2]])) : {};
 
 const out = [];

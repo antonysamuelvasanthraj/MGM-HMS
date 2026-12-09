@@ -1,23 +1,21 @@
 /**
- * Payer change (OP / IP) regression on a disposable copy of the live database:
- *   node tools/payer-change-test.mjs        (needs DEMO-LOGINS.local.md and payers DEMO-STAR / DEMO-ARG / DEMO-CORP)
+ * Payer change (OP / IP) regression on its own disposable demonstration hospital (tools/fixtures/demo-hospital.mjs):
+ *   node tools/payer-change-test.mjs
  * Money received → keep / refund guard, payer entries reversal, permissions, IP conversion,
  * patient-edit warning, audit before/after/reason and balanced books.
  */
 import os from 'node:os'; import path from 'node:path';
 import fs from 'node:fs'; import { spawn } from 'node:child_process'; import assert from 'node:assert/strict'; import { DatabaseSync } from 'node:sqlite';
-const S = fs.mkdtempSync(path.join(os.tmpdir(), 'hms-payer-'));
-{ const source = process.env.HMS_TEST_DATA ? path.resolve(process.env.HMS_TEST_DATA, 'surelyhms.db') : path.resolve(import.meta.dirname, '../data/surelyhms.db'); const live = new DatabaseSync(source, { readOnly: true }); live.exec(`VACUUM INTO '${path.join(S, 'surelyhms.db').split(path.sep).join('/')}'`); live.close(); }
+import { demoHospital, TEST_PASSWORD } from './fixtures/demo-hospital.mjs';
+const S = demoHospital('payerchg');   // its own disposable demonstration hospital (payers DEMO-STAR / DEMO-ARG / DEMO-CORP come with it)
 const P_ID = (code) => { const d = new DatabaseSync(path.join(S, 'surelyhms.db'), { readOnly: true }); const r = d.prepare('SELECT id FROM payers WHERE code=?').get(code)?.id; d.close(); return r; };
 // This scenario explicitly tests an unprivileged requester, regardless of local custom grants.
 {const fixture=new DatabaseSync(path.join(S,'surelyhms.db'));const row=fixture.prepare("SELECT perms FROM role_permissions WHERE role='reception'").get();if(row)fixture.prepare("UPDATE role_permissions SET perms=? WHERE role='reception'").run(JSON.stringify(JSON.parse(row.perms).filter(permission=>!['billing.*','billing.payer_approve','insurance.*','insurance.write','admin.*','admin.write','*'].includes(permission))));fixture.close();}
-const PORT = +(process.env.HMS_TEST_PORT || 4393), B = `http://127.0.0.1:${PORT}/api`;
+const PORT = +(process.env.HMS_TEST_PORT || 4425), B = `http://127.0.0.1:${PORT}/api`;
 const srv = spawn(process.execPath, ['server/index.js'], { cwd: path.resolve(import.meta.dirname, '..'), env: { ...process.env, PORT: String(PORT), SURELY_DATA: S, HMS_ENV: 'demo' }, stdio: ['ignore', 'ignore', 'pipe'] });
 let errOut = ''; srv.stderr.on('data', (d) => errOut += d);
 for (let i = 0; i < 40; i++) { try { await fetch(B + '/health'); break; } catch { await new Promise(r => setTimeout(r, 300)); } }
-const md = fs.readFileSync(path.resolve(import.meta.dirname, '../DEMO-LOGINS.local.md'), 'utf8');
-const pw = Object.fromEntries([...md.matchAll(/`([^`]+)`\s*\|\s*`([^`]+)`/g)].map(m => [m[1], m[2]]));
-const tok = {}; const as = async (u) => tok[u] ||= (await (await fetch(B + '/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: u, password: pw[u] }) })).json()).token;
+const tok = {}; const as = async (u) => tok[u] ||= (await (await fetch(B + '/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: u, password: TEST_PASSWORD }) })).json()).token;
 async function api(u, path, body, method) { const r = await fetch(B + path, { method: method || (body === undefined ? 'GET' : 'POST'), headers: { 'Content-Type': 'application/json', 'X-Session': await as(u) }, body: body === undefined ? undefined : JSON.stringify(body) }); const j = await r.json().catch(() => ({})); return { s: r.status, j }; }
 const ok = async (p, msg) => { const r = await p; assert.equal(r.s, 200, `${msg}: ${r.s} ${JSON.stringify(r.j).slice(0, 300)}`); return r.j; };
 const k = (t) => `pay-test-${t}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -28,7 +26,7 @@ try {
   const plist=[];
   for(let i=0;i<3;i++)plist.push(await ok(api('reception','/patients',{name:`Payer regression ${Date.now()} ${i}`,gender:'Female',age_years:30,payer_type:'self'}),'isolated test patient'));
   const P = { ARG: P_ID('DEMO-ARG'), CORP: P_ID('DEMO-CORP'), STAR: P_ID('DEMO-STAR') };
-  const visit = async (pid) => { await api('hosp.admin', `/patients/${pid}`, { payer_type: 'self' }, 'PATCH'); return ok(api('reception', '/encounters', { patient_id: pid, doctor_id: doc.id, visit_type: 'new', priority: 'normal' }), 'register'); };
+  const visit = async (pid) => { await api('hosp.admin', `/patients/${pid}`, { payer_type: 'self' }, 'PATCH'); return ok(api('reception', '/encounters', { patient_id: pid, doctor_id: doc.id, visit_type: 'new', priority: 'normal', confirm_repeat: true }), 'register'); };   // step 10 opens a second visit the same day: the desk confirms it
   const pay = (bill, amt) => ok(api('reception', `/bills/${bill}/settle`, { request_key: k('c'), lines: [{ mode: 'cash', amount: amt }] }), 'collect');
 
   await ok(api('hosp.admin', '/settings', { payer_change_requires_approval: '0' }, 'PATCH'), 'approval off');
@@ -95,8 +93,8 @@ try {
   // 8. S2 request -> approve (setting on)
   await ok(api('hosp.admin', '/settings', { payer_change_requires_approval: '1' }, 'PATCH'), 'approval on');
   const v8 = await visit(plist[1].id); await pay(v8.bill.id, v8.bill.balance);
-  r = await api('reception', `/encounters/${v8.encounter.id}/payer`, { category: 'insurance', payer_id: P.STAR, reason: 'x', money_action: 'keep' });
-  assert.equal(r.s, 409); assert.equal(r.j.error, 'payer_change_needs_approval');
+  // since 14 Nov a desk that collects changes the payer itself whatever this setting says (needsApproval() in server/payer-convert.js),
+  // so a direct change is no longer refused here; a request is still the way to ask the insurance desk first
   r = await api('reception', `/encounters/${v8.encounter.id}/payer-request`, { category: 'insurance', payer_id: P.STAR, reason: 'Policy shown' });
   assert.equal(r.s, 409); assert.equal(r.j.error, 'money_received_choose_action', 'guard runs at request time');
   const q8 = await ok(api('reception', `/encounters/${v8.encounter.id}/payer-request`, { category: 'insurance', payer_id: P.STAR, policy_no: 'POL-8', reason: 'Policy shown', money_action: 'refund', refund_mode: 'upi' }), 'request');
@@ -118,7 +116,7 @@ try {
   r = await api('lab.tech', `/payer-requests/${q9b.id}/cancel`, {}); assert.equal(r.s, 403);
   r = await ok(api('reception', `/payer-requests/${q9b.id}/cancel`, {}), 'withdraw'); assert.equal(r.status, 'cancelled');
   bill = (await api('billing', `/bills/${v9.bill.id}`)).j; assert.equal(bill.payer_type, 'self');
-  log.push('8 S2: direct 409 for reception, guard at request, pending blocks bills, dup 409, reception approve 403, TPA approves (refund via request), reject needs reason, withdraw');
+  log.push('8 S2: guard at request, pending blocks bills, dup 409, reception approve 403, TPA approves (refund via request), reject needs reason, withdraw');
 
   // 9. S5 Aarogyasri checklist blocks approval until complete
   const c1 = (await api('tpa.desk', `/insurance/claims?payer_type=aarogyasri`)).j.rows.find((c) => c.encounter_id === v1.encounter.id);

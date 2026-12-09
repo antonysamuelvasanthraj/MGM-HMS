@@ -1,10 +1,12 @@
-import assert from 'node:assert/strict';import {DatabaseSync,backup} from 'node:sqlite';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {spawn} from 'node:child_process';
-const directory=fs.mkdtempSync(path.join(os.tmpdir(),'hms-stock-locations-'));const source=new DatabaseSync('data/surelyhms.db',{readOnly:true});await backup(source,path.join(directory,'surelyhms.db'));source.close();
+/** Runs on its own disposable demonstration hospital (tools/fixtures/demo-hospital.mjs): never the database in data/. */
+import {demoHospital,testSession} from './fixtures/demo-hospital.mjs';
+import assert from 'node:assert/strict';import {DatabaseSync} from 'node:sqlite';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {spawn} from 'node:child_process';
+const directory=demoHospital('stockloc');
 const db=new DatabaseSync(path.join(directory,'surelyhms.db'));
 const users=['pharmacy','pharmacy_admin','store'].map(role=>db.prepare('SELECT id,role FROM users WHERE role=? AND active=1 LIMIT 1').get(role));
 for(const user of users){assert.ok(user);db.prepare('INSERT INTO sessions(token,user_id) VALUES(?,?)').run('location-test-'+user.role,user.id);}
-const server=spawn(process.execPath,['server/index.js'],{env:{...process.env,SURELY_DATA:directory,PORT:'4395',HMS_HOST:'127.0.0.1',HMS_ENV:'test'},windowsHide:true,stdio:'ignore'});
-async function call(route,role='pharmacy'){const r=await fetch('http://127.0.0.1:4395/api/pharmacy'+route,{headers:{'X-Session':'location-test-'+role}});assert.equal(r.status,200);return r.json();}
+const server=spawn(process.execPath,['server/index.js'],{env:{...process.env,SURELY_DATA:directory,PORT:'4431',HMS_HOST:'127.0.0.1',HMS_ENV:'test'},windowsHide:true,stdio:'ignore'});
+async function call(route,role='pharmacy'){const r=await fetch('http://127.0.0.1:4431/api/pharmacy'+route,{headers:{'X-Session':'location-test-'+role}});assert.equal(r.status,200);return r.json();}
 try{
   for(let i=0;i<60;i++){try{await call('/locations');break;}catch(e){if(i===59)throw e;await new Promise(r=>setTimeout(r,250));}}
   for(const user of users)for(const location of ['Central','OP','IP']){

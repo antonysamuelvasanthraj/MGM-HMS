@@ -21,7 +21,8 @@ for(const [category,payer] of [['aarogyasri',scheme],['insurance',tpa]]){
  assert.equal((await call('/bills/'+ip.id)).paid,50);assert.equal((await call('/bills/'+op.bill.id)).payer_type,originalOp.payer_type);assert.equal((await call('/bills/'+op.bill.id)).paid,originalOp.paid);
  const medicine=await call('/bills',{patient_id:p.id,encounter_id:a.encounter_id,bill_type:'PHARM',items:[{description:'Synthetic excluded medicine',category:'pharmacy',qty:1,rate:100}]});
  const lines=await call('/insurance/claims/'+claimId+'/lines');await call('/insurance/claims/'+claimId+'/exclusions',{allocations:lines.map(l=>({item_id:l.id,patient_amount:l.bill_type==='PHARM'?50:0})),reason:'Approved non-covered medicine share'},'PUT');
- let approval={status:'preauth_approved',approved:10000,copay_amount:category==='insurance'?50:0};
+ // the approval is above the estimate: the desk confirms it, as the screen asks
+ let approval={status:'preauth_approved',approved:10000,confirm_over_estimate:true,copay_amount:category==='insurance'?50:0};
  if(category==='aarogyasri'){
   await call('/insurance/claims/'+claimId,approval,'PATCH',409);
   const pkg=await call('/packages',{code:'QA-GOV-PACK',name:'Synthetic government package',price:1500,cover_categories:['bed'],items:[]});

@@ -1,4 +1,10 @@
-/** Role/menu/API integration review on a disposable copy of the actual demo database. */
+/**
+ * Role / menu / API integration review: every role signs in, every entry of its menu has a screen and data it may read,
+ * and what a role may not read is refused.
+ *   node tools/integration-profile-audit.mjs               on its own disposable demonstration hospital (tools/fixtures/demo-hospital.mjs)
+ *   node tools/integration-profile-audit.mjs --live-copy   on a disposable copy of the database in data/ (its administrator must still
+ *                                                          have the first-run password); the copy is removed afterwards
+ */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -7,12 +13,17 @@ import { once } from 'node:events';
 import { spawn } from 'node:child_process';
 import { DatabaseSync, backup } from 'node:sqlite';
 import { NAV, HIDDEN_ROUTES } from '../client/src/shell/nav.js';
+import { demoHospital } from './fixtures/demo-hospital.mjs';
 
 const root=path.resolve(import.meta.dirname,'..');
 process.chdir(root);
-const dataDir=fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()),'surelyhms-test-profile-'));
-const live=new DatabaseSync(path.join(root,'data/surelyhms.db'),{readOnly:true});
-await backup(live,path.join(dataDir,'surelyhms.db')); live.close();
+const liveCopy=process.argv.includes('--live-copy');
+let dataDir;
+if(liveCopy){
+ dataDir=fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()),'surelyhms-test-profile-'));
+ const live=new DatabaseSync(path.join(root,'data/surelyhms.db'),{readOnly:true});
+ await backup(live,path.join(dataDir,'surelyhms.db')); live.close();
+}else dataDir=demoHospital('profile');
 const probe=net.createServer(); probe.listen(0,'127.0.0.1'); await once(probe,'listening');
 const port=probe.address().port; await new Promise(resolve=>probe.close(resolve));
 const server=spawn(process.execPath,['server/index.js'],{cwd:root,windowsHide:true,env:{...process.env,PORT:String(port),SURELY_DATA:dataDir,NODE_ENV:'test',HMS_INSTANCE:'isolated-profile-audit'},stdio:['ignore','pipe','pipe']});
@@ -33,6 +44,7 @@ const endpoints={
  accounts:['/accounts/position'],expenses:['/finance/expenses','/finance/expense-accounts'],'counter-reconciliation':['/counters/sessions'],reports:['/reports/catalog'],
  users:['/admin/users','/admin/roles'],settings:['/settings','/system/backups'],tariff:['/services','/admin/users'],wards:['/ipd/wards'],attendance:['/admin/roster'],audit:['/audit'],quality:['/quality'],
  'local-sync':['/sync','/system/health'],'my-access':['/admin/access/me','/system/health'],
+ 'patient-record':['/patients?limit=12'],'report-builder':['/report-builder/meta','/report-builder/reports','/report-builder/system'],
 };
 const denyChecks=[['/patients','patient.view'],['/patients/stats','patient.view'],['/encounters','patient.view'],['/queue','patient.view'],['/lab/worklist','lab.view'],['/imaging/worklist','imaging.view'],['/orders','order.view'],['/certificates','certificate.view'],['/ipd/beds','ipd.view'],['/ipd/emergency','emergency.view'],['/ipd/ot','ot.view'],['/ipd/maternity','maternity.view'],['/admin/users',['admin.view','staff.manage']],['/audit','audit.view'],['/finance/expenses','expense.view'],['/accounts/position','finance.view']];
 let token,checks=0;const failures=[],profiles=[],screens=[];
@@ -82,7 +94,7 @@ try {
   for(const report of catalog.reports)await call('/reports/run/'+report.id);
   profiles.push(profile);
  }
- const result={checkedLocal:new Date().toLocaleString('en-IN',{timeZone:'Asia/Calcutta'}),passed:!failures.length,apiChecks:checks,source:'isolated copy of actual demo database; temporary audit accounts only in the copy',sections:NAV.length,menuEntries:screens.length,uniqueControllers:new Set(screens.map(s=>s.route.split('?')[0])).size,hiddenRoutes:HIDDEN_ROUTES,screens,profiles,failures};
+ const result={checkedLocal:new Date().toLocaleString('en-IN',{timeZone:'Asia/Calcutta'}),passed:!failures.length,apiChecks:checks,source:liveCopy?'disposable copy of the database in data/; temporary audit accounts only in the copy':'its own disposable demonstration hospital',sections:NAV.length,menuEntries:screens.length,uniqueControllers:new Set(screens.map(s=>s.route.split('?')[0])).size,hiddenRoutes:HIDDEN_ROUTES,screens,profiles,failures};
  fs.writeFileSync('data/integration-profile-audit.json',JSON.stringify(result,null,2));
  console.log(JSON.stringify({passed:result.passed,apiChecks:checks,roles:profiles.length,menuEntries:screens.length,failures},null,2));
  if(failures.length)process.exitCode=1;

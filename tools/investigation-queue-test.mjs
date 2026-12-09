@@ -1,21 +1,19 @@
 /**
  * Phase 2 regression — the reception investigation queue and release rules, on a disposable copy:
- *   node tools/investigation-queue-test.mjs   (needs DEMO-LOGINS.local.md)
+ *   node tools/investigation-queue-test.mjs
  * Doctor order paid at reception, approved due, IPD ledger, ICU urgent before payment, ER deferred,
  * payer authorisation, generate-bill without double billing, destination change, cancel, release rule.
  */
 import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path';
 import { spawn } from 'node:child_process'; import assert from 'node:assert/strict'; import { DatabaseSync } from 'node:sqlite';
+import { demoHospital, TEST_PASSWORD } from './fixtures/demo-hospital.mjs';
 const root = path.resolve(import.meta.dirname, '..');
-const S = fs.mkdtempSync(path.join(os.tmpdir(), 'hms-queue-'));
-{ const live = new DatabaseSync(path.join(root, 'data/surelyhms.db'), { readOnly: true }); live.exec(`VACUUM INTO '${path.join(S, 'surelyhms.db').split(path.sep).join('/')}'`); live.close(); }
-const PORT = +(process.env.HMS_TEST_PORT || 4392), B = `http://127.0.0.1:${PORT}/api`;
+const S = demoHospital('invq');   // its own disposable demonstration hospital: never the database in data/, never the project's login sheet
+const PORT = +(process.env.HMS_TEST_PORT || 4421), B = `http://127.0.0.1:${PORT}/api`;
 const srv = spawn(process.execPath, ['server/index.js'], { cwd: root, env: { ...process.env, PORT: String(PORT), SURELY_DATA: S, HMS_ENV: 'demo' }, stdio: ['ignore', 'ignore', 'pipe'] });
 let errOut = ''; srv.stderr.on('data', (d) => errOut += d);
 for (let i = 0; i < 40; i++) { try { await fetch(B + '/health'); break; } catch { await new Promise((r) => setTimeout(r, 300)); } }
-const md = fs.readFileSync(path.join(root, 'DEMO-LOGINS.local.md'), 'utf8');
-const pw = Object.fromEntries([...md.matchAll(/`([^`]+)`\s*\|\s*`([^`]+)`/g)].map((m) => [m[1], m[2]]));
-const tok = {}; const as = async (u) => tok[u] ||= (await (await fetch(B + '/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: u, password: pw[u] }) })).json()).token;
+const tok = {}; const as = async (u) => tok[u] ||= (await (await fetch(B + '/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: u, password: TEST_PASSWORD }) })).json()).token;
 async function api(u, p, body, method) { const r = await fetch(B + p, { method: method || (body === undefined ? 'GET' : 'POST'), headers: { 'Content-Type': 'application/json', 'X-Session': await as(u) }, body: body === undefined ? undefined : JSON.stringify(body) }); return { s: r.status, j: await r.json().catch(() => ({})) }; }
 const ok = async (p, msg) => { const r = await p; assert.equal(r.s, 200, `${msg}: ${r.s} ${JSON.stringify(r.j).slice(0, 300)}`); return r.j; };
 const err = async (p, status, code, msg) => { const r = await p; assert.equal(r.s, status, `${msg}: ${r.s} ${JSON.stringify(r.j).slice(0, 200)}`); if (code) assert.equal(r.j.error, code, msg); return r.j; };
@@ -90,8 +88,10 @@ try {
   log.push('6 Emergency: STAT test released at once (emergency override), collected, money = ER — bill later');
 
   // 7 payer authorisation follows the bill
-  const p7 = await newPatient('TPA'); const e7 = await visit(p7); await payVisit(e7);
+  // the payer of a visit is the one its first bill was raised under, so the patient is an insurance patient before the visit opens
+  const p7 = await newPatient('TPA');
   { const d = db(); d.prepare("UPDATE patients SET payer_type='insurance' WHERE id=?").run(p7.id); d.close(); }
+  const e7 = await visit(p7);   // its fee is the payer's: nothing is due from the patient, nothing is collected
   const o7 = (await ok(api('doctor', '/orders', { encounter_id: e7.id, items: [{ service_id: labs[2].id }] }), 'tpa order')).orders[0];
   assert.equal(o7.auth_status, 'pending');
   { const d = db(); const bid = d.prepare('SELECT bill_id FROM bill_items WHERE order_id=?').get(o7.id).bill_id;

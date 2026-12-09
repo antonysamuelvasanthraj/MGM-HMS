@@ -1,20 +1,18 @@
 /**
  * Phase 4 regression — accession numbers, labels and scan-to-open, the critical-result call log,
  * and test-wise lab consumables (GRN → Central → LAB → used per test), on a disposable copy:
- *   node tools/lab-operations-test.mjs   (needs DEMO-LOGINS.local.md)
+ *   node tools/lab-operations-test.mjs
  */
 import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path';
 import { spawn } from 'node:child_process'; import assert from 'node:assert/strict'; import { DatabaseSync } from 'node:sqlite';
+import { demoHospital, TEST_PASSWORD } from './fixtures/demo-hospital.mjs';
 const root = path.resolve(import.meta.dirname, '..');
-const S = fs.mkdtempSync(path.join(os.tmpdir(), 'hms-labops-'));
-{ const live = new DatabaseSync(path.join(root, 'data/surelyhms.db'), { readOnly: true }); live.exec(`VACUUM INTO '${path.join(S, 'surelyhms.db').split(path.sep).join('/')}'`); live.close(); }
-const PORT = +(process.env.HMS_TEST_PORT || 4390), B = `http://127.0.0.1:${PORT}/api`;
+const S = demoHospital('labops');   // its own disposable demonstration hospital: never the database in data/, never the project's login sheet
+const PORT = +(process.env.HMS_TEST_PORT || 4422), B = `http://127.0.0.1:${PORT}/api`;
 const srv = spawn(process.execPath, ['server/index.js'], { cwd: root, env: { ...process.env, PORT: String(PORT), SURELY_DATA: S, HMS_ENV: 'demo' }, stdio: ['ignore', 'ignore', 'pipe'] });
 let errOut = ''; srv.stderr.on('data', (d) => errOut += d);
 for (let i = 0; i < 40; i++) { try { await fetch(B + '/health'); break; } catch { await new Promise((r) => setTimeout(r, 300)); } }
-const md = fs.readFileSync(path.join(root, 'DEMO-LOGINS.local.md'), 'utf8');
-const pw = Object.fromEntries([...md.matchAll(/`([^`]+)`\s*\|\s*`([^`]+)`/g)].map((m) => [m[1], m[2]]));
-const tok = {}; const as = async (u) => tok[u] ||= (await (await fetch(B + '/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: u, password: pw[u] }) })).json()).token;
+const tok = {}; const as = async (u) => tok[u] ||= (await (await fetch(B + '/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: u, password: TEST_PASSWORD }) })).json()).token;
 async function api(u, p, body, method) { const r = await fetch(B + p, { method: method || (body === undefined ? 'GET' : 'POST'), headers: { 'Content-Type': 'application/json', 'X-Session': await as(u) }, body: body === undefined ? undefined : JSON.stringify(body) }); return { s: r.status, j: await r.json().catch(() => ({})) }; }
 const ok = async (p, msg) => { const r = await p; assert.equal(r.s, 200, `${msg}: ${r.s} ${JSON.stringify(r.j).slice(0, 300)}`); return r.j; };
 const err = async (p, status, code, msg) => { const r = await p; assert.equal(r.s, status, `${msg}: ${r.s} ${JSON.stringify(r.j).slice(0, 200)}`); if (code) assert.equal(r.j.error, code, msg); return r.j; };
@@ -91,7 +89,8 @@ try {
   assert.equal(q1("SELECT count(*) n FROM lab_consumption WHERE order_id=? AND stage='processing' AND status='short'", o.id).n, 1);
   const store = await ok(api('lab.manager', '/lab/store'), 'store');
   assert.ok(store.short.some((s) => s.order_no === o.order_no)); assert.ok(store.stock.some((s) => s.code === 'LC-PLAIN5' && s.qty === 18));
-  await ok(api('lab.manager', `/lab/orders/${o.id}/results`, { results: [{ param_id: params[0].id, value: '6.9' }] }), 'results again');
+  // the first save released the report, so a second one is an amendment: the in-charge's right and a reason
+  await ok(api('lab.manager', `/lab/orders/${o.id}/results`, { results: [{ param_id: params[0].id, value: '6.9' }], amend_reason: 'Value typed again to check the reagents' }), 'results again');
   assert.equal(q1("SELECT count(*) n FROM lab_consumption WHERE order_id=? AND stage='processing'", o.id).n, 1, 'processing items once only');
   log.push('7 results: tips not in the LAB store → shortfall recorded, test not held; editing results does not use reagents again');
 

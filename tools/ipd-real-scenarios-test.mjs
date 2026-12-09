@@ -1,5 +1,7 @@
-import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {DatabaseSync,backup} from 'node:sqlite';
-const dir=fs.mkdtempSync(path.join(os.tmpdir(),'hms-ipd-real-scenarios-'));const source=new DatabaseSync('data/surelyhms.db',{readOnly:true});await backup(source,path.join(dir,'surelyhms.db'));source.close();process.env.SURELY_DATA=dir;process.env.HMS_ENV='test';
+/** Runs on its own disposable hospital (tools/fixtures/demo-hospital.mjs): never the database in data/. */
+import {demoHospital} from './fixtures/demo-hospital.mjs';
+import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {DatabaseSync} from 'node:sqlite';
+const dir=demoHospital('ipdreal',{masters:false,staff:false});process.env.SURELY_DATA=dir;process.env.HMS_ENV='test';
 const {db,insert,get,all,update}=await import('../server/db.js');const {ipBill,addCharge,stopCharge,accrueAdmission}=await import('../server/ipd-charges.js');const {assignPackage,packageUsage}=await import('../server/packages.js');const {recalcBill}=await import('../server/lib.js');
 const user=get("SELECT id FROM users WHERE role='admin' LIMIT 1").id,start='2026-01-01 08:00:00';const patient=insert('patients',{uhid:'QA-IP-'+Date.now(),name:'Isolated IP scenario',gender:'Male',age_years:40});const encounter=insert('encounters',{encounter_no:'QA-ENC-'+Date.now(),patient_id:patient,kind:'IP',visit_date:'2026-01-01',stage:'services_pending'});const admission=insert('admissions',{ip_no:'QA-ADM-'+Date.now(),patient_id:patient,encounter_id:encounter,admitted_at:start,status:'admitted',created_by:user});const a=get('SELECT * FROM admissions WHERE id=?',admission),bill=ipBill(a);
 insert('admission_charges',{admission_id:admission,kind:'bed',category:'bed',description:'Bed',unit:'day',rate:1000,started_at:start,added_by:user});

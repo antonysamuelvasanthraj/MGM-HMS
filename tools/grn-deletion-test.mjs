@@ -1,20 +1,20 @@
+/** Runs on its own disposable demonstration hospital (tools/fixtures/demo-hospital.mjs): never the database in data/. */
 import assert from 'node:assert/strict';
-import {DatabaseSync,backup} from 'node:sqlite';
+import {demoHospital} from './fixtures/demo-hospital.mjs';
+import {DatabaseSync} from 'node:sqlite';
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
 import {spawn} from 'node:child_process';
-const directory=fs.mkdtempSync(path.join(os.tmpdir(),'hms-grn-delete-'));
-const source=new DatabaseSync('data/surelyhms.db',{readOnly:true});
-await backup(source,path.join(directory,'surelyhms.db'));source.close();
+const directory=demoHospital('grndel');
 const db=new DatabaseSync(path.join(directory,'surelyhms.db'));
 const users=db.prepare('SELECT id FROM users ORDER BY id LIMIT 3').all();assert.equal(users.length,3);
 for(const [index,role] of ['admin','pharmacy_admin','manager'].entries()){
   db.prepare('UPDATE users SET role=?,active=1 WHERE id=?').run(role,users[index].id);
   db.prepare('INSERT INTO sessions(token,user_id) VALUES(?,?)').run('grn-delete-test-'+index,users[index].id);
 }
-const child=spawn(process.execPath,['server/index.js'],{env:{...process.env,SURELY_DATA:directory,PORT:'4397',HMS_HOST:'127.0.0.1',HMS_ENV:'test'},windowsHide:true,stdio:['ignore','pipe','pipe']});
+const child=spawn(process.execPath,['server/index.js'],{env:{...process.env,SURELY_DATA:directory,PORT:'4435',HMS_HOST:'127.0.0.1',HMS_ENV:'test'},windowsHide:true,stdio:['ignore','pipe','pipe']});
 let output='';child.stdout.on('data',d=>output+=d);child.stderr.on('data',d=>output+=d);
 let token='grn-delete-test-0';
-async function call(route,body,status=200){const response=await fetch('http://127.0.0.1:4397/api/pharmacy'+route,{method:body===undefined?'GET':'POST',headers:{'Content-Type':'application/json','X-Session':token},body:body===undefined?undefined:JSON.stringify(body)});const value=await response.json();assert.equal(response.status,status,JSON.stringify(value));return value;}
+async function call(route,body,status=200){const response=await fetch('http://127.0.0.1:4435/api/pharmacy'+route,{method:body===undefined?'GET':'POST',headers:{'Content-Type':'application/json','X-Session':token},body:body===undefined?undefined:JSON.stringify(body)});const value=await response.json();assert.equal(response.status,status,JSON.stringify(value));return value;}
 try{
   for(let i=0;i<60;i++){try{await call('/suppliers');break;}catch(error){if(i===59)throw Error(output+error);await new Promise(r=>setTimeout(r,250));}}
   const supplier=(await call('/suppliers'))[0],med=(await call('/medicines?limit=1')).rows[0];

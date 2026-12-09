@@ -23,4 +23,5 @@ assert.equal(one('SELECT count(*) FROM bills'),before);
 assert.equal(one('SELECT qty FROM medicine_batches WHERE id=?',batch_id),5);
 assert.equal(one('SELECT count(*) FROM stock_moves'),0);
 db.close();
+try{fs.rmSync(process.env.SURELY_DATA,{recursive:true,force:true,maxRetries:5,retryDelay:200});}catch{/* still open somewhere: left behind */}   // a test that passed leaves nothing in the temporary directory
 console.log('PASS: name/generic/composition allergy matching; unrelated names allowed; backend blocks with no bill or stock mutation.');

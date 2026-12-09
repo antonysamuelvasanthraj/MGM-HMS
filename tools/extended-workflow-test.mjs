@@ -1,4 +1,4 @@
-/** Additional cross-role workflow assertions. Never opens the live database for writing. */
+/** Additional cross-role workflow assertions, on its own disposable demonstration hospital (tools/fixtures/demo-hospital.mjs). */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -6,11 +6,13 @@ import path from 'node:path';
 import net from 'node:net';
 import {once} from 'node:events';
 import {spawn} from 'node:child_process';
-import {DatabaseSync,backup} from 'node:sqlite';
+import {DatabaseSync} from 'node:sqlite';
+import {demoHospital,TEST_PASSWORD} from './fixtures/demo-hospital.mjs';
 const root=path.resolve(import.meta.dirname,'..');
-const dir=fs.mkdtempSync(path.join(os.tmpdir(),'surelyhms-test-extended-'));
-const source=new DatabaseSync(path.join(root,'data/surelyhms.db'),{readOnly:true});
-await backup(source,path.join(dir,'surelyhms.db'));source.close();
+// an appointment is booked at most a year ahead: a Wednesday about a month from today
+const ahead=new Date();ahead.setDate(ahead.getDate()+28);ahead.setDate(ahead.getDate()+((3-ahead.getDay()+7)%7));
+const DAY=`${ahead.getFullYear()}-${String(ahead.getMonth()+1).padStart(2,'0')}-${String(ahead.getDate()).padStart(2,'0')}`;
+const dir=demoHospital('extended');   // its own disposable demonstration hospital: never the database in data/, never the project's login sheet
 const probe=net.createServer();probe.listen(0,'127.0.0.1');await once(probe,'listening');
 const port=probe.address().port;await new Promise(r=>probe.close(r));
 const child=spawn(process.execPath,['server/index.js'],{cwd:root,windowsHide:true,env:{...process.env,SURELY_DATA:dir,PORT:String(port),HMS_HOST:'127.0.0.1',NODE_ENV:'test'},stdio:['ignore','pipe','pipe']});
@@ -22,8 +24,7 @@ async function api(token,url,method='GET',body,expected=200){
 }
 try{
  await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error(output)),30000);child.stdout.on('data',()=>{if(output.includes('sign in')){clearTimeout(timer);resolve();}});child.on('exit',()=>{clearTimeout(timer);reject(Error(output));});});
- const logins=Object.fromEntries([...fs.readFileSync(path.join(root,'DEMO-LOGINS.local.md'),'utf8').matchAll(/`([^`]+)`\s*\|\s*`([^`]+)`/g)].map(m=>[m[1],m[2]]));
- const login=async username=>(await api(null,'/auth/login','POST',{username,password:username==='admin'?'surely':logins[username]})).token;
+ const login=async username=>(await api(null,'/auth/login','POST',{username,password:TEST_PASSWORD})).token;
  const admin=await login('admin'), reception=await login('reception'), nurse=await login('nurse'), pharmacy=await login('pharmacist');
  const me=async token=>(await api(token,'/auth/me')).user;
  const recUser=await me(reception),nurseUser=await me(nurse),pharmUser=await me(pharmacy);
@@ -53,7 +54,7 @@ try{
  evidence.push('Task assignment → recipient progress → completion → admin review; unrelated staff denied; self-review and reopening reviewed work rejected.');
  const shift=await api(reception,'/desk/shifts?desk=reception','POST',{to_user:pharmUser.id,from_shift:'morning',to_shift:'evening',cash_count:0,notes:'Wrong desk'},400);
  const users=await api(admin,'/admin/users');
- const incoming=(await api(reception,'/desk/shifts?desk=reception')).receivers.find(x=>['reception_admin','cashier','reception'].includes(x.role)&&logins[users.find(u=>u.id===x.id)?.username]);assert.ok(incoming,'a reception-desk colleague to hand over to');
+ const incoming=(await api(reception,'/desk/shifts?desk=reception')).receivers.find(x=>['reception_admin','cashier','reception'].includes(x.role)&&users.find(u=>u.id===x.id));assert.ok(incoming,'a reception-desk colleague to hand over to');
  const incName=users.find(x=>x.id===incoming.id).username;
  const incToken=await login(incName);
  const handover=await api(reception,'/desk/shifts?desk=reception','POST',{to_user:incoming.id,from_shift:'morning',to_shift:'evening',cash_count:0,notes:'TEST queue handover'});
@@ -87,16 +88,16 @@ try{
  await api(reception,'/admin/clinic-sessions','POST',clinicBody,403);
  await api(admin,'/admin/clinic-sessions/'+clinic.id,'PATCH',{...clinicBody,end_time:'23:45'});
  assert.equal((await api(reception,'/appointments?date='+day)).slots.find(s=>s.id===clinic.id).end_time,'23:45');
- const appointment=await api(reception,'/appointments','POST',{patient_id:mother.id,doctor_id:doctorUser.id,slot_start:'2030-12-12 14:00',slot_minutes:15});
- await api(reception,'/appointments/'+appointment.id,'PATCH',{slot_start:'2030-12-12T14:30',notes:'TEST patient requested reschedule'});
+ const appointment=await api(reception,'/appointments','POST',{patient_id:mother.id,doctor_id:doctorUser.id,slot_start:`${DAY} 14:00`,slot_minutes:15});
+ await api(reception,'/appointments/'+appointment.id,'PATCH',{slot_start:`${DAY}T14:30`,notes:'TEST patient requested reschedule'});
  await api(reception,'/appointments/'+appointment.id,'PATCH',{status:'arrived'});
- const arrived=await api(reception,'/appointments/'+appointment.id);assert.equal(arrived.slot_start,'2030-12-12 14:30');assert.equal(arrived.status,'arrived');
+ const arrived=await api(reception,'/appointments/'+appointment.id);assert.equal(arrived.slot_start,`${DAY} 14:30`);assert.equal(arrived.status,'arrived');
  await api(reception,'/appointments/'+appointment.id,'PATCH',{slot_start:'2030-02-30T14:30'},400);
- const clash=await api(reception,'/appointments','POST',{patient_id:mother.id,doctor_id:doctorUser.id,slot_start:'2030-12-12 15:00',slot_minutes:15});
+ const clash=await api(reception,'/appointments','POST',{patient_id:mother.id,doctor_id:doctorUser.id,slot_start:`${DAY} 15:00`,slot_minutes:15});
  await api(reception,'/appointments/'+appointment.id,'PATCH',{slot_start:clash.slot_start},409);
  await api(reception,'/appointments/999999999','PATCH',{status:'arrived'},404);
  await api(reception,'/encounters','POST',{patient_id:mother.id,doctor_id:doctorUser.id,appointment_id:appointment.id});
- await api(reception,'/appointments/'+appointment.id,'PATCH',{slot_start:'2030-12-12T16:00'},409);
+ await api(reception,'/appointments/'+appointment.id,'PATCH',{slot_start:`${DAY}T16:00`},409);
  evidence.push('Clinic session create/edit → appointment hours; overlaps/invalid times/unauthorized changes denied. Appointment reschedule → arrived → visit conversion; invalid calendar, collision, missing record and converted reschedule rejected.');
  const counselling=await api(doctorToken,'/counselling/meta');
  evidence.push(`Local counselling transcription engine reported ${counselling.engine?'available':'unavailable'}; physical microphone/camera capture is not verified by this API test.`);
@@ -104,8 +105,8 @@ try{
  const clinicAudit=db.prepare("SELECT detail FROM audit_log WHERE entity='doctor_schedules' AND entity_id=? AND action='clinic.session.save' ORDER BY id DESC LIMIT 1").get(clinic.id);
  assert.ok(clinicAudit);const clinicChange=JSON.parse(clinicAudit.detail);assert.equal(clinicChange.before.end_time,'23:30');assert.equal(clinicChange.after.end_time,'23:45');
  const rescheduleAudit=db.prepare("SELECT detail FROM audit_log WHERE entity='appointments' AND entity_id=? AND action='appointment.update' ORDER BY id LIMIT 1").get(appointment.id);
- const appointmentChange=JSON.parse(rescheduleAudit.detail);assert.equal(appointmentChange.before.slot_start,'2030-12-12 14:00');assert.equal(appointmentChange.after.slot_start,'2030-12-12 14:30');
+ const appointmentChange=JSON.parse(rescheduleAudit.detail);assert.equal(appointmentChange.before.slot_start,`${DAY} 14:00`);assert.equal(appointmentChange.after.slot_start,`${DAY} 14:30`);
  assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check,'ok');assert.equal(db.prepare('PRAGMA foreign_key_check').all().length,0);db.close();
  const result={passed:true,checkedAt:new Date().toISOString(),apiChecks:checks,evidence,scope:'Disposable copy; API workflow assertions, not a browser walkthrough'};
- fs.writeFileSync(path.join(root,'reports/extended-workflow-results-20261005.json'),JSON.stringify(result,null,2));console.log(JSON.stringify(result,null,2));
+ fs.writeFileSync(path.join(dir,'extended-workflow-results.json'),JSON.stringify(result,null,2));   // kept beside the test's own database, not in the projectconsole.log(JSON.stringify(result,null,2));
 }finally{child.kill();await once(child,'exit').catch(()=>{});const actual=fs.realpathSync(dir);if(path.dirname(actual)===fs.realpathSync(os.tmpdir())&&path.basename(actual).startsWith('surelyhms-test-extended-'))fs.rmSync(actual,{recursive:true,force:true});}

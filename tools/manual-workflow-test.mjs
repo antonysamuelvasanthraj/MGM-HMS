@@ -1,21 +1,19 @@
 /**
  * Manual workflow + billing window regression on a disposable copy of the live database:
- *   node tools/manual-workflow-test.mjs   (needs DEMO-LOGINS.local.md)
+ *   node tools/manual-workflow-test.mjs
  * Reception lab billing (walk-in and on a visit), paper-prescription pharmacy sale, line and bill
  * discounts (raise / lower / limits / permissions), self-pay OP package, lab report fields, settings off.
  */
 import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path';
 import { spawn } from 'node:child_process'; import assert from 'node:assert/strict'; import { DatabaseSync } from 'node:sqlite';
+import { demoHospital, TEST_PASSWORD } from './fixtures/demo-hospital.mjs';
 const root = path.resolve(import.meta.dirname, '..');
-const S = fs.mkdtempSync(path.join(os.tmpdir(), 'hms-manual-'));
-{ const live = new DatabaseSync(path.join(root, 'data/surelyhms.db'), { readOnly: true }); live.exec(`VACUUM INTO '${path.join(S, 'surelyhms.db').split(path.sep).join('/')}'`); live.close(); }
-const PORT = +(process.env.HMS_TEST_PORT || 4394), B = `http://127.0.0.1:${PORT}/api`;
+const S = demoHospital('manual');   // its own disposable demonstration hospital: never the database in data/, never the project's login sheet
+const PORT = +(process.env.HMS_TEST_PORT || 4423), B = `http://127.0.0.1:${PORT}/api`;
 const srv = spawn(process.execPath, ['server/index.js'], { cwd: root, env: { ...process.env, PORT: String(PORT), SURELY_DATA: S, HMS_ENV: 'demo' }, stdio: ['ignore', 'ignore', 'pipe'] });
 let errOut = ''; srv.stderr.on('data', (d) => errOut += d);
 for (let i = 0; i < 40; i++) { try { await fetch(B + '/health'); break; } catch { await new Promise((r) => setTimeout(r, 300)); } }
-const md = fs.readFileSync(path.join(root, 'DEMO-LOGINS.local.md'), 'utf8');
-const pw = Object.fromEntries([...md.matchAll(/`([^`]+)`\s*\|\s*`([^`]+)`/g)].map((m) => [m[1], m[2]]));
-const tok = {}; const as = async (u) => tok[u] ||= (await (await fetch(B + '/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: u, password: pw[u] }) })).json()).token;
+const tok = {}; const as = async (u) => tok[u] ||= (await (await fetch(B + '/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: u, password: TEST_PASSWORD }) })).json()).token;
 async function api(u, p, body, method) { const r = await fetch(B + p, { method: method || (body === undefined ? 'GET' : 'POST'), headers: { 'Content-Type': 'application/json', 'X-Session': await as(u) }, body: body === undefined ? undefined : JSON.stringify(body) }); return { s: r.status, j: await r.json().catch(() => ({})) }; }
 const ok = async (p, msg) => { const r = await p; assert.equal(r.s, 200, `${msg}: ${r.s} ${JSON.stringify(r.j).slice(0, 300)}`); return r.j; };
 const log = [];

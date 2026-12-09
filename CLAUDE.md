@@ -127,6 +127,14 @@ anyone (or anything) editing the code.
   backup folder — `backupStatus().offsite`, the go-live list and Settings read it. Never a download of the database from a screen.
 - **The scan reports that come ready** (register, waiting, by kind, within the promised time) are ordinary built reports written once
   at start-up (`ready_scan_reports_2026_12`): a hospital changes or removes them on the Report Builder screen and they do not come back.
+- **A test builds its own hospital.** No test reads the database in `data/` or `DEMO-LOGINS.local.md`: `demoHospital()` in
+  `tools/fixtures/demo-hospital.mjs` makes a disposable demonstration hospital in the temporary directory (the fixture of
+  `tools/fixtures/hospital.mjs`, the demo masters, the department logins, every password the test one) and removes the folders of
+  its own earlier runs. The flows outside the main suite (hospital mode, lab operations, outsourcing, payer change, insurance desks,
+  every role's menu …) run as `npm run test:more` (`tools/more-tests.mjs`), the last step of `npm test`; a new test of that kind is
+  added to its list. Each test has a port of its own; 4392 and 4393 are left to hand-testing copies. A test that passed leaves
+  nothing in the temporary directory: it removes its folder once its server has gone, and the runner gives each test of the second
+  set a temporary directory of its own (kept and named when the test failed).
 - Times are local wall-clock everywhere: `localStamp()` in JS,
   `datetime('now','localtime')` in SQL. Never mix in a UTC timestamp.
 

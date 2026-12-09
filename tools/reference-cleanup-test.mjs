@@ -1,6 +1,8 @@
+/** Runs on its own disposable demonstration hospital (tools/fixtures/demo-hospital.mjs): never the database in data/. */
+import {demoHospital} from './fixtures/demo-hospital.mjs';
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import assert from 'node:assert/strict';import {DatabaseSync,backup} from 'node:sqlite';import {spawnSync} from 'node:child_process';import {clearDemoData} from './clear-demo-data.mjs';
 const base=fs.mkdtempSync(path.join(os.tmpdir(),'hms-reference-cleanup-')),dir=path.join(base,'data');fs.mkdirSync(dir);
-const src=new DatabaseSync('data/surelyhms.db',{readOnly:true});const before=JSON.stringify(src.prepare('SELECT * FROM users ORDER BY id').all());await backup(src,path.join(dir,'surelyhms.db'));src.close();
+const src=new DatabaseSync(path.join(demoHospital('refclean'),'surelyhms.db'),{readOnly:true});const before=JSON.stringify(src.prepare('SELECT * FROM users ORDER BY id').all());await backup(src,path.join(dir,'surelyhms.db'));src.close();
 try{
  const cleaned=await clearDemoData(dir,path.join(base,'backups'),{preserveLogins:true,preserveMasters:true});
  const seed=()=>{const r=spawnSync(process.execPath,['tools/seed-reference-masters.mjs'],{env:{...process.env,SURELY_DATA:dir},encoding:'utf8',windowsHide:true});assert.equal(r.status,0,r.stderr);return JSON.parse(r.stdout);};

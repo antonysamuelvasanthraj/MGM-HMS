@@ -26,4 +26,5 @@ assert.equal(payer.rows.length,2);assert.equal(payer.rows.reduce((s,r)=>s+r.rece
 assert.ok(patient.rows.some(r=>r.category==='aarogyasri'&&r.desk==='pharmacy'));
 assert.ok(!payer.rows.some(r=>r.receipt_no.startsWith('P')));
 db.close();
+try{fs.rmSync(process.env.SURELY_DATA,{recursive:true,force:true,maxRetries:5,retryDelay:200});}catch{/* still open somewhere: left behind */}   // a test that passed leaves nothing in the temporary directory
 console.log('PASS: patient 300 minus refunds 30 = 270; payer receipts 800, disallowances excluded; cancelled/out-of-range/OP excluded; IP pharmacy included.');

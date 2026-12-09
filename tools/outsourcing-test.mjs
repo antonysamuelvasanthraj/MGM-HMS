@@ -1,22 +1,20 @@
 /**
  * Phase 3 regression — outsourced lab and imaging, on a disposable copy of the live database:
- *   node tools/outsourcing-test.mjs   (needs DEMO-LOGINS.local.md)
+ *   node tools/outsourcing-test.mjs
  * Rates + preferred centre, dispatch manifest, acknowledgement, report versions, identity-checked
  * acceptance, corrected report, imaging referral with study / image link, rejection, centre bill,
  * payable and payment through the books, no second patient charge, reports.
  */
 import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path';
 import { spawn } from 'node:child_process'; import assert from 'node:assert/strict'; import { DatabaseSync } from 'node:sqlite';
+import { demoHospital, TEST_PASSWORD } from './fixtures/demo-hospital.mjs';
 const root = path.resolve(import.meta.dirname, '..');
-const S = fs.mkdtempSync(path.join(os.tmpdir(), 'hms-out-'));
-{ const live = new DatabaseSync(path.join(root, 'data/surelyhms.db'), { readOnly: true }); live.exec(`VACUUM INTO '${path.join(S, 'surelyhms.db').split(path.sep).join('/')}'`); live.close(); }
-const PORT = +(process.env.HMS_TEST_PORT || 4391), B = `http://127.0.0.1:${PORT}/api`;
+const S = demoHospital('outsrc');   // its own disposable demonstration hospital: never the database in data/, never the project's login sheet
+const PORT = +(process.env.HMS_TEST_PORT || 4424), B = `http://127.0.0.1:${PORT}/api`;
 const srv = spawn(process.execPath, ['server/index.js'], { cwd: root, env: { ...process.env, PORT: String(PORT), SURELY_DATA: S, HMS_ENV: 'demo' }, stdio: ['ignore', 'ignore', 'pipe'] });
 let errOut = ''; srv.stderr.on('data', (d) => errOut += d);
 for (let i = 0; i < 40; i++) { try { await fetch(B + '/health'); break; } catch { await new Promise((r) => setTimeout(r, 300)); } }
-const md = fs.readFileSync(path.join(root, 'DEMO-LOGINS.local.md'), 'utf8');
-const pw = Object.fromEntries([...md.matchAll(/`([^`]+)`\s*\|\s*`([^`]+)`/g)].map((m) => [m[1], m[2]]));
-const tok = {}; const as = async (u) => tok[u] ||= (await (await fetch(B + '/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: u, password: pw[u] }) })).json()).token;
+const tok = {}; const as = async (u) => tok[u] ||= (await (await fetch(B + '/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: u, password: TEST_PASSWORD }) })).json()).token;
 async function api(u, p, body, method) { const r = await fetch(B + p, { method: method || (body === undefined ? 'GET' : 'POST'), headers: { 'Content-Type': 'application/json', 'X-Session': await as(u) }, body: body === undefined ? undefined : JSON.stringify(body) }); return { s: r.status, j: await r.json().catch(() => ({})) }; }
 const ok = async (p, msg) => { const r = await p; assert.equal(r.s, 200, `${msg}: ${r.s} ${JSON.stringify(r.j).slice(0, 300)}`); return r.j; };
 const err = async (p, status, code, msg) => { const r = await p; assert.equal(r.s, status, `${msg}: ${r.s} ${JSON.stringify(r.j).slice(0, 200)}`); if (code) assert.equal(r.j.error, code, msg); return r.j; };
@@ -122,7 +120,10 @@ try {
   await err(api('lab.tech', '/outsource/invoices', { provider_id: lab.id, invoice_no: 'RL-INV-1', items: [{ order_id: o.id, cost: 210 }] }), 403, null, 'lab cannot enter bills');
   const unb = await ok(api('accounts', `/outsource/providers/${lab.id}/uninvoiced`), 'uninvoiced');
   assert.ok(unb.some((r) => r.id === o.id && r.expected_cost === 200));
-  const inv = await ok(api('accounts', '/outsource/invoices', { provider_id: lab.id, invoice_no: 'RL-INV-1', invoice_date: '2026-10-27', items: [{ order_id: o.id, cost: 210 }] }), 'invoice');
+  // the centre bills 210 where 200 was agreed: accounts are told so, and enter it only after confirming
+  const dearer = await err(api('accounts', '/outsource/invoices', { provider_id: lab.id, invoice_no: 'RL-INV-1', invoice_date: '2026-10-27', items: [{ order_id: o.id, cost: 210 }] }), 409, 'cost_above_agreed_rate', 'above the agreed rate');
+  assert.ok(dearer.may_confirm && dearer.orders[0].agreed === 200 && dearer.orders[0].billed === 210);
+  const inv = await ok(api('accounts', '/outsource/invoices', { provider_id: lab.id, invoice_no: 'RL-INV-1', invoice_date: '2026-10-27', confirm_cost_above_rate: true, items: [{ order_id: o.id, cost: 210 }] }), 'invoice');
   await err(api('accounts', '/outsource/invoices', { provider_id: lab.id, invoice_no: 'RL-INV-2', items: [{ order_id: o.id, cost: 210 }] }), 409, 'order_already_invoiced', 'once');
   await err(api('accounts', '/outsource/invoices', { provider_id: lab.id, invoice_no: 'RL-INV-1', items: [] }), 409, 'invoice_already_entered', 'same bill no');
   let pay = await ok(api('accounts', '/outsource/payables'), 'payables');

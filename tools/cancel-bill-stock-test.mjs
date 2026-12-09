@@ -16,4 +16,6 @@ for(const location of ['Central','OP','IP']){
  assert.equal(one('SELECT qty FROM medicine_batches WHERE id=?',batch_id),2);
 }
 assert.equal(one("SELECT count(*) FROM journal_vouchers WHERE source='bill_cancel_stock'"),3);
-db.close();console.log('PASS: Central/OP/IP return to original batch; prior returns excluded; retries do not duplicate stock or accounting.');
+db.close();
+try{fs.rmSync(process.env.SURELY_DATA,{recursive:true,force:true,maxRetries:5,retryDelay:200});}catch{/* still open somewhere: left behind */}   // a test that passed leaves nothing in the temporary directory
+console.log('PASS: Central/OP/IP return to original batch; prior returns excluded; retries do not duplicate stock or accounting.');

@@ -40,4 +40,8 @@ try{
  const otherStillActive=await call('/portal/me',undefined,'GET',200,b.token);assert.equal(otherStillActive.patient.uhid,second.uhid);
  const report={passed:true,checks,isolated:true,ot:{missingConsentBlocked:true,incompleteChecklistCannotSkipToCompletion:true,invalidValuesRejected:true,notApplicableRequiresReason:true,completeWithReasonAccepted:true,timestampsStable:true,billedOnce:true,closedCaseCannotReopen:true,pharmacyCannotManage:true},portal:{patientIsolation:true,portalTokenCannotReadStaffEndpoints:true,invalidTokenRejected:true,revocationImmediate:true,otherPatientUnaffected:true}};
  fs.writeFileSync('data/logs/acceptance-gaps-test.json',JSON.stringify(report,null,2));console.log(JSON.stringify(report));
-}finally{server.kill();}
+}finally{
+ server.kill();
+ await Promise.race([new Promise((resolve) => (server.exitCode !== null ? resolve() : server.once('exit', resolve))), new Promise((resolve) => setTimeout(resolve, 5000))]);   // the folder is free only once the server has gone
+ try{fs.rmSync(dir,{recursive:true,force:true,maxRetries:5,retryDelay:200});}catch{/* temp folder still locked */}
+}

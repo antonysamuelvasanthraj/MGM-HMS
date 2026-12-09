@@ -1,6 +1,6 @@
 /**
- * Phase 5 regression — insurance policy terms and paper clinical documents, on a disposable copy:
- *   node tools/payer-policy-test.mjs   (needs DEMO-LOGINS.local.md)
+ * Phase 5 regression — insurance policy terms and paper clinical documents, on its own disposable hospital (tools/fixtures/hospital.mjs):
+ *   node tools/payer-policy-test.mjs
  * ₹50,000 bill → ₹40,000 payer / ₹10,000 patient via room-rent limit + proportional deduction +
  * pharmacy sub-limit; deductible + co-pay % through payer billing and the collection desk;
  * statements; validation; paper forms in Paperless (downtime reason) and Paper mode.

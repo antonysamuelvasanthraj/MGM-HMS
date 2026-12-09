@@ -1,10 +1,12 @@
-import assert from 'node:assert/strict';import {DatabaseSync,backup} from 'node:sqlite';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {spawn,spawnSync} from 'node:child_process';
-const directory=fs.mkdtempSync(path.join(os.tmpdir(),'hms-admin-review-')),filename=path.join(directory,'surelyhms.db');const source=new DatabaseSync('data/surelyhms.db',{readOnly:true});await backup(source,filename);source.close();
-const db=new DatabaseSync(filename);const admin=db.prepare("SELECT s.token FROM sessions s JOIN users u ON u.id=s.user_id WHERE u.role='admin' ORDER BY s.last_seen DESC LIMIT 1").get();
+/** Runs on its own disposable demonstration hospital (tools/fixtures/demo-hospital.mjs): never the database in data/. */
+import {demoHospital,testSession} from './fixtures/demo-hospital.mjs';
+import assert from 'node:assert/strict';import {DatabaseSync} from 'node:sqlite';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {spawn,spawnSync} from 'node:child_process';
+const directory=demoHospital('ipdplan'),filename=path.join(directory,'surelyhms.db');
+const db=new DatabaseSync(filename);const admin=testSession(db,'admin');
 
-const server=spawn(process.execPath,['server/index.js'],{env:{...process.env,SURELY_DATA:directory,PORT:'4392',HMS_HOST:'127.0.0.1',HMS_ENV:'test'},windowsHide:true,stdio:'ignore'});
+const server=spawn(process.execPath,['server/index.js'],{env:{...process.env,SURELY_DATA:directory,PORT:'4428',HMS_HOST:'127.0.0.1',HMS_ENV:'test'},windowsHide:true,stdio:'ignore'});
 let checks=0;
-async function call(route,body,method=body===undefined?'GET':'POST',status=200){const response=await fetch('http://127.0.0.1:4392/api'+route,{method,headers:{'Content-Type':'application/json','X-Session':admin.token},body:body===undefined?undefined:JSON.stringify(body)});const value=await response.json();assert.equal(response.status,status,route+': '+JSON.stringify(value));checks++;return value;}
+async function call(route,body,method=body===undefined?'GET':'POST',status=200){const response=await fetch('http://127.0.0.1:4428/api'+route,{method,headers:{'Content-Type':'application/json','X-Session':admin.token},body:body===undefined?undefined:JSON.stringify(body)});const value=await response.json();assert.equal(response.status,status,route+': '+JSON.stringify(value));checks++;return value;}
 
 
 try{for(let i=0;i<60;i++){try{await call('/health');break;}catch(e){if(i===59)throw e;await new Promise(r=>setTimeout(r,250));}}

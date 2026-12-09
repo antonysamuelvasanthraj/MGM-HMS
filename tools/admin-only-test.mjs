@@ -69,6 +69,8 @@ try {
       // the lab catalogue's packages are master definitions, unpriced (unusable) until the hospital prices them
       if (name === 'packages' && database.prepare("SELECT count(*) AS n FROM packages WHERE category<>'Lab package' OR price<>0").get().n === 0) continue;
       if (name === 'package_items' && database.prepare("SELECT count(*) AS n FROM package_items i JOIN packages p ON p.id=i.package_id WHERE p.category<>'Lab package' OR p.price<>0").get().n === 0) continue;
+      // the scan reports that come ready are report definitions of the application, nobody's work: changed or removed on the Report Builder screen
+      if (name === 'custom_reports' && database.prepare("SELECT count(*) AS n FROM custom_reports WHERE dataset<>'scans' OR created_by IS NOT NULL").get().n === 0) continue;
       assert.equal(database.prepare(`SELECT count(*) AS n FROM "${name}"`).get().n, 0, `${name} must have no first-run records`);
       emptyTables++;
     }
@@ -90,7 +92,12 @@ try {
       if (match[1].startsWith('/') && !match[1].includes(':') && match[1] !== '/portal/me') routes.add(prefix + match[1]);   // /portal/me answers patient sessions only
     }
   }
-  for (const route of routes) { await call(route); listEndpoints++; }
+  // a question that needs something named is not a list: asked on its own it answers 400, never a crash
+  const needsInput = new Set(['/pharmacy/allergy-check']);
+  for (const route of routes) {
+    if (needsInput.has(route)) { await call(route, undefined, 'GET', 400); continue; }
+    await call(route); listEndpoints++;
+  }
   const reportCatalog = await call('/reports/catalog');
   for (const report of reportCatalog.reports) await call('/reports/run/' + report.id);
   const dashboards = await call('/dashboard/role');
