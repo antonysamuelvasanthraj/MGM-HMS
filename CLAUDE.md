@@ -94,6 +94,11 @@ anyone (or anything) editing the code.
   cases, daily and added charges, each bill line by day, receipts), drawn in the patient record by `client/src/stay-account.js`.
   It is a screen, not a paper. A bed left before its first bed-day began is never billed (`NOT_BEGUN` in `server/ipd-charges.js`);
   a theatre case is billed on the running bill of the patient's open stay.
+- **A daily charge is corrected as one line:** in Edit bill a charge of the stay shows its days, rate and discount;
+  `PATCH /bills/:id/charges/:chargeId` keeps the first days, waives the later ones (never deleted), ends a running charge after the
+  last day kept (`endChargeAfterDays()`), sets one rate for the days kept and the days to come, and shares the discount over the days.
+  An advance or payment on account of a running stay never locks its lines (`moneyLocksLine()` in `server/routes/billing.js`); a payer /
+  due / free entry, a discharged stay, or money taken for the line itself (its `charge_group`) still does. `tools/billing-corrections-test.mjs` keeps it.
 - **"Add charge" on a stay is the normal billing page** (`newBill()` in `client/src/views/bills.js`, bill type IP) for any login that may
   raise a bill: what is paid there is a payment of the bill, the rest stays due. Only ward logins get the small window (`addChargeForm()`).
   Reception forms of a stay (admission form, estimate, consent, feedback) are built in `client/src/admission-forms.js`; the form types are

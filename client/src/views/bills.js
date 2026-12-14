@@ -422,24 +422,34 @@ function serviceEntry(host, onAdd, { disabled = false } = {}) {
 /**
  * Edit a mistaken bill line by line (billing.edit — admin by default): quantity, rate and discount (₹ or %) of every
  * line, remove lines (daily charge-plan lines are waived), add new ones, one reason for the whole correction —
+ * a daily charge of a stay is one line: the days it was used, its rate and a discount (fewer days waives the later ones) —
  * and the payment status: cancel a receipt or a due / free / payer entry, or record a payment or approved due.
  */
 export async function editBill(id, after) {
   let b;
   try { b = await api.get(`/bills/${id}`); } catch (e) { apiError(e, 'Could not open the bill'); return; }
   const paid = Number(b.paid) > 0.005 || Number(b.covered_amount) > 0.005;
+  // an advance or a payment on account of a running stay never locks its lines; a payer / due / free entry, or money taken for the line itself, does
+  const openStay = b.bill_type === 'IP' && b.admission && !['discharged', 'requested', 'cancelled'].includes(b.admission.status);
+  const paidGroups = new Set((b.payments || []).filter((x) => !x.cancelled && Number(x.amount) > 0 && x.charge_group).map((x) => x.charge_group));
+  const moneyLock = (i) => Number(b.covered_amount) > 0.005 || (Number(b.paid) > 0.005 && (!openStay || !!(i?.charge_group && paidGroups.has(i.charge_group))));
   const isMed = (i) => b.bill_type === 'PHARM' || !!i.batch_id || ['pharmacy', 'medicine', 'drug'].includes(String(i.category || '').toLowerCase());
   const waivedIds = new Set(b.items.filter((i) => i.waiver_of).map((i) => i.waiver_of));
-  // daily charge-plan lines: one row per charge and rate, removable as a whole (waived), never edited
+  // a daily charge of the stay is one row: the days it was used, its rate and a discount; fewer days waives the later days
   const plans = new Map();
   for (const i of b.items) if (i.admission_charge_id && Number(i.amount) > 0 && !i.waiver_of && !waivedIds.has(i.id)) {
-    const k = `${i.admission_charge_id}:${i.rate}`; if (!plans.has(k)) plans.set(k, { name: i.description.replace(/\s+—\s+day\s+\d+.*$/i, ''), rate: i.rate, ids: [], qty: 0, amount: 0, from: '', to: '' });
-    const g = plans.get(k); g.ids.push(i.id); g.qty += Number(i.qty); g.amount += Number(i.amount);
+    const k = String(i.admission_charge_id); if (!plans.has(k)) plans.set(k, { chargeId: i.admission_charge_id, name: i.description.replace(/\s+—\s+day\s+\d+.*$/i, ''), unit: i.charge_unit || 'day', lines: [], ids: [], qty: 0, amount: 0, discount: 0, from: '', to: '' });
+    const g = plans.get(k); g.lines.push(i); g.ids.push(i.id); g.qty += Number(i.qty); g.amount += Number(i.amount); g.discount += Number(i.discount || 0);
     const d = (i.description.match(/\((\d{4}-\d{2}-\d{2})\)/) || [])[1] || String(i.created_at || '').slice(0, 10); if (!g.from || d < g.from) g.from = d; if (!g.to || d > g.to) g.to = d;
   }
+  for (const g of plans.values()) {
+    g.lines.sort((x, y) => (Number(x.charge_cycle) || 0) - (Number(y.charge_cycle) || 0) || x.id - y.id);
+    g.rate = Number(g.lines.at(-1).rate); g.mixed = g.lines.some((l) => Number(l.rate) !== g.rate); g.discount = Math.round(g.discount * 100) / 100;
+  }
+  const planLock = moneyLock(null);
   const normal = b.items.filter((i) => !i.admission_charge_id && Number(i.amount) > 0 && !i.waiver_of && !waivedIds.has(i.id));
-  const lockOf = (i) => isMed(i) ? 'Medicine — use a sales return' : paid ? 'Money received — tick Remove to waive it, or cancel the receipt below to change qty / rate' : '';
-  const waivable = (i) => paid && !isMed(i);
+  const lockOf = (i) => isMed(i) ? 'Medicine — use a sales return' : moneyLock(i) ? 'Money received — tick Remove to waive it, or cancel the receipt below to change qty / rate' : '';
+  const waivable = (i) => moneyLock(i) && !isMed(i);
   const dmy = (d) => String(d || '').split('-').reverse().join('-');
   const lineRow = (i) => { const lock = lockOf(i); return `<tr data-line-id="${i.id}" data-locked="${lock ? 1 : 0}"${waivable(i) ? ' data-waive="1"' : ''}>
       <td class="text-body-md">${esc(i.description)}${lock ? `<div class="text-label-sm text-on-surface-variant">${esc(lock)}</div>` : ''}</td>
@@ -448,11 +458,19 @@ export async function editBill(id, after) {
       <td><input class="field field-sm" type="number" min="0" step="0.01" data-ed value="${i.discount || 0}" ${lock || isMed(i) ? 'disabled' : ''}></td>
       <td class="num font-semibold" data-ea>${money(i.amount, 2)}</td>
       <td class="text-center">${lock && !waivable(i) ? '' : `<input type="checkbox" data-erm title="${waivable(i) ? 'Remove (waive) this charge' : 'Remove this line'}">`}</td></tr>`; };
-  const planRow = ([k, g]) => `<tr data-plan="${k}" data-locked="1">
-      <td class="text-body-md">${esc(g.name)} <span class="text-on-surface-variant">× ${g.ids.length} day${g.ids.length > 1 ? 's' : ''}</span><div class="text-label-sm text-on-surface-variant">${dmy(g.from)}${g.to !== g.from ? ` – ${dmy(g.to)}` : ''} · daily charge plan (stop it on the admission)</div></td>
-      <td class="num">${Math.round(g.qty * 100) / 100}</td><td class="num">${money(g.rate, 2)}</td><td class="num text-on-surface-variant">—</td>
+  const planRow = ([k, g]) => { const n = g.ids.length, hourly = g.unit === 'hour', dates = `${dmy(g.from)}${g.to !== g.from ? ` – ${dmy(g.to)}` : ''}`;
+    if (planLock) return `<tr data-plan="${k}" data-locked="1">
+      <td class="text-body-md">${esc(g.name)} <span class="text-on-surface-variant">× ${n} day${n > 1 ? 's' : ''}</span><div class="text-label-sm text-on-surface-variant">${dates} · daily charge — money received: tick Remove to waive it, or cancel the receipt below to change days / rate</div></td>
+      <td class="num">${Math.round(g.qty * 100) / 100}</td><td class="num">${money(g.rate, 2)}</td><td class="num text-on-surface-variant">${g.discount > 0 ? money(g.discount, 2) : '—'}</td>
       <td class="num font-semibold" data-ea>${money(g.amount, 2)}</td>
       <td class="text-center"><input type="checkbox" data-erm title="Remove (waive) these daily charges"></td></tr>`;
+    return `<tr data-plan="${k}" data-locked="0">
+      <td class="text-body-md">${esc(g.name)}<div class="text-label-sm text-on-surface-variant">${dates} · ${hourly ? `hourly charge, ${Math.round(g.qty * 100) / 100} h over ${n} day${n > 1 ? 's' : ''} · Qty is the days, rate per hour` : 'daily charge · Qty is the days'} · fewer days waives the later days${g.mixed ? ' · rates differ by day; a new rate is used for every day' : ''}</div></td>
+      <td><input class="field field-sm text-center" type="number" min="1" max="${n}" step="1" data-eq value="${n}" title="Days used (at most ${n})"></td>
+      <td><input class="field field-sm" type="number" min="0" step="0.01" data-er value="${g.rate}" title="${hourly ? 'Rate per hour' : 'Rate per day'}"></td>
+      <td><input class="field field-sm" type="number" min="0" step="0.01" data-ed value="${g.discount}" title="Discount on this charge, shared over its days"></td>
+      <td class="num font-semibold" data-ea>${money(g.amount, 2)}</td>
+      <td class="text-center"><input type="checkbox" data-erm title="Remove (waive) these daily charges"></td></tr>`; };
   const settle = (b.settlements || []).filter((x) => x.status !== 'cancelled');
   const receipts = (b.payments || []).filter((x) => !x.cancelled && Number(x.amount) > 0);
   modal({
@@ -484,7 +502,15 @@ export async function editBill(id, after) {
       const q = (x) => root.querySelector(x), rows = () => [...root.querySelectorAll('[data-erows] tr')];
       const r2 = (n) => Math.round(n * 100) / 100, pct = () => q('[data-ed-pct]').checked;
       const reopen = () => { close(); editBill(id, after); after?.(); };
-      const discOf = (tr) => { const qty = +tr.querySelector('[data-eq]').value || 0, rate = +tr.querySelector('[data-er]').value || 0, v = Math.max(0, +tr.querySelector('[data-ed]').value || 0); return pct() ? r2(qty * rate * Math.min(100, v) / 100) : v; };
+      // a daily charge: the days kept are the first ones; its value is the units of those days at the rate typed (each day's own rate while it is unchanged)
+      const daysOf = (tr) => { const g = plans.get(tr.dataset.plan); return Math.min(g.lines.length, Math.max(1, Math.floor(+tr.querySelector('[data-eq]').value || 0))); };
+      const grossOf = (tr) => {
+        const rate = +tr.querySelector('[data-er]').value || 0;
+        if (!tr.dataset.plan) return (+tr.querySelector('[data-eq]').value || 0) * rate;
+        const g = plans.get(tr.dataset.plan), kept = g.lines.slice(0, daysOf(tr)), same = Math.abs(rate - g.rate) < 0.005;
+        return r2(kept.reduce((t, l) => t + Number(l.qty) * (same ? Number(l.rate) : rate), 0));
+      };
+      const discOf = (tr) => { const v = Math.max(0, +tr.querySelector('[data-ed]').value || 0); return pct() ? r2(grossOf(tr) * Math.min(100, v) / 100) : v; };
       const lockedAmount = (tr) => tr.dataset.plan ? plans.get(tr.dataset.plan).amount : Number(b.items.find((i) => i.id === +tr.dataset.lineId)?.amount || 0);
       const recalc = () => {
         // other minus lines already on the bill (credit notes, package adjustments); a waiver and the line it waives are both left out
@@ -492,14 +518,14 @@ export async function editBill(id, after) {
         for (const tr of rows()) {
           const removed = tr.querySelector('[data-erm]')?.checked; tr.style.opacity = removed ? .45 : 1;
           if (tr.dataset.locked === '1') { if (!removed) t += lockedAmount(tr); continue; }
-          const amt = r2((+tr.querySelector('[data-eq]').value || 0) * (+tr.querySelector('[data-er]').value || 0) - discOf(tr));
+          const amt = r2(grossOf(tr) - discOf(tr));
           tr.querySelector('[data-ea]').textContent = money(amt, 2); if (!removed) t += amt;
         }
         q('[data-enew]').textContent = money(Math.max(0, r2(t - Number(b.discount || 0))), 2);
       };
       root.addEventListener('input', recalc); root.addEventListener('change', recalc);
       q('[data-ed-pct]').onchange = () => {
-        for (const tr of rows()) { const d = tr.querySelector('[data-ed]'); if (!d || d.disabled) continue; const gross = (+tr.querySelector('[data-eq]').value || 0) * (+tr.querySelector('[data-er]').value || 0), v = +d.value || 0;
+        for (const tr of rows()) { const d = tr.querySelector('[data-ed]'); if (!d || d.disabled) continue; const gross = grossOf(tr), v = +d.value || 0;
           d.value = v ? (pct() ? (gross ? r2(v / gross * 100) : 0) : r2(gross * v / 100)) : 0; }
         q('[data-ed-head]').textContent = pct() ? 'Discount (%)' : 'Discount (₹)'; recalc();
       };
@@ -536,7 +562,17 @@ export async function editBill(id, after) {
         const jobs = [];
         for (const tr of rows()) {
           const removed = tr.querySelector('[data-erm]')?.checked;
-          if (tr.dataset.plan) { if (removed) for (const itemId of plans.get(tr.dataset.plan).ids) jobs.push(['waive', { id: itemId }]); continue; }
+          if (tr.dataset.plan) {
+            const g = plans.get(tr.dataset.plan);
+            if (removed) { for (const itemId of g.ids) jobs.push(['waive', { id: itemId }]); continue; }
+            if (tr.dataset.locked === '1') continue;
+            const days = daysOf(tr), rate = +tr.querySelector('[data-er]').value || 0, discount = r2(discOf(tr)), change = {};
+            if (days !== g.lines.length) change.days = days;
+            if (Math.abs(rate - g.rate) > 0.005) change.rate = rate;
+            if (Math.abs(discount - g.discount) > 0.05) change.discount = discount;
+            if (Object.keys(change).length) jobs.push(['plan', { chargeId: g.chargeId, ...change }]);
+            continue;
+          }
           if (tr.dataset.waive) { if (removed) jobs.push(['waive', { id: +tr.dataset.lineId }]); continue; }
           if (tr.dataset.locked === '1') continue;
           const qty = +tr.querySelector('[data-eq]').value || 0, rate = +tr.querySelector('[data-er]').value || 0, discount = discOf(tr);
@@ -551,8 +587,9 @@ export async function editBill(id, after) {
         let done = 0;
         try {
           // additions first, removals last, so the bill never drops below its overall discount part-way through
-          for (const [kind, x] of [...jobs.filter((j) => j[0] === 'add'), ...jobs.filter((j) => j[0] === 'edit'), ...jobs.filter((j) => ['del', 'waive'].includes(j[0]))]) {
+          for (const [kind, x] of [...jobs.filter((j) => j[0] === 'add'), ...jobs.filter((j) => ['edit', 'plan'].includes(j[0])), ...jobs.filter((j) => ['del', 'waive'].includes(j[0]))]) {
             if (kind === 'add') await api.post(`/bills/${id}/items`, x);
+            else if (kind === 'plan') { const { chargeId, ...change } = x; await api.patch(`/bills/${id}/charges/${chargeId}`, { ...change, reason }); }
             else if (kind === 'edit') await api.patch(`/bills/${id}/items/${x.id}`, { qty: x.qty, rate: x.rate, discount: x.discount, reason });
             else if (kind === 'waive') await api.post(`/bills/${id}/items/${x.id}/waive`, { reason });
             else await api.del(`/bills/${id}/items/${x.id}?reason=${encodeURIComponent(reason)}`);

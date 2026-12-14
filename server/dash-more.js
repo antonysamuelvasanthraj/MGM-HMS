@@ -83,7 +83,7 @@ export function qualityDash(q) {
     by_kind: ['incident', 'near_miss', 'complaint', 'audit_finding'].map((k) => ({ label: k.replace('_', ' '), value: open.filter((i) => i.kind === k).length })),
     open: open.slice(0, 60), overdue,
     sensitive: all(`SELECT at, action, entity, entity_id, user_name, reason FROM audit_log
-      WHERE (detail LIKE '%"post_close_edit":true%' OR action IN ('day.reopen','bill.cancel','payment.cancel','refund.create','bill.discount','bill.item.waive'))
+      WHERE (detail LIKE '%"post_close_edit":true%' OR action IN ('day.reopen','bill.cancel','payment.cancel','refund.create','bill.discount','bill.item.waive','bill.charge.edit'))
         AND date(at) >= date(?, '-7 day') ORDER BY id DESC LIMIT 40`, d),
   };
 }

@@ -805,7 +805,7 @@ EXTRA_REPORTS.push({id:'discount_register',group:'Revenue',title:'Discount regis
 
 // Bill corrections, waivers, cancellations, cancelled receipts and payment roll backs — straight from the audit trail
 EXTRA_REPORTS.push({id:'bill_corrections',group:'Finance',title:'Bill corrections & cancellations — edits, removed / waived lines, cancelled bills and receipts, roll backs',perm:F,filters:['range'],run:q=>{
- const LABEL={'bill.item.edit':'Line corrected','bill.item.remove':'Line removed','bill.item.waive':'Charge waived','bill.item.discount':'Line discount changed','bill.cancel':'Bill cancelled',
+ const LABEL={'bill.item.edit':'Line corrected','bill.item.remove':'Line removed','bill.item.waive':'Charge waived','bill.charge.edit':'Daily charge corrected','bill.item.discount':'Line discount changed','bill.cancel':'Bill cancelled',
   'bill.doctor':'Billing doctor changed','payment.cancel':'Receipt cancelled','settlement.cancel':'Due / free / payer entry cancelled','bill.payment_rollback':'Payment status rolled back'};
  const raw=all(`SELECT a.at,a.action,a.entity,a.entity_id,a.user_name,a.detail FROM audit_log a
    WHERE a.action IN (${Object.keys(LABEL).map(()=>'?').join(',')}) AND date(a.at) BETWEEN ? AND ? ORDER BY a.id`,...Object.keys(LABEL),q.from,q.to);
@@ -813,7 +813,7 @@ EXTRA_REPORTS.push({id:'bill_corrections',group:'Finance',title:'Bill correction
  const rows=raw.map(r=>{let d={};try{d=JSON.parse(r.detail||'{}');}catch{}
   const bid=billOf(r,d),b=bid?get('SELECT b.bill_no,p.name patient,p.uhid FROM bills b JOIN patients p ON p.id=b.patient_id WHERE b.id=?',bid):null;
   const before=Number(d.before?.total),after=Number(d.after?.total);
-  const item=d.before?.item?.description||d.before?.item||d.item?.description||'';
+  const item=d.before?.item?.description||d.before?.item||d.item?.description||d.before?.charge?.description||'';
   const money_=r.action==='payment.cancel'?Number(d.before?.amount||0):r.action==='bill.payment_rollback'?(d.receipts||[]).reduce((t,x)=>t+Number(x.amount||0),0):0;
   return {at:r.at,change:LABEL[r.action]||r.action,bill_no:b?.bill_no||'',patient:b?.patient||'',uhid:b?.uhid||'',item:typeof item==='string'?item:'',
    total_before:Number.isFinite(before)?before:null,total_after:r.action==='bill.cancel'?0:Number.isFinite(after)?after:null,money_reversed:r2(money_),reason:d.reason||'',by:r.user_name||'',after_close:d.post_close_edit?'Yes':''};});

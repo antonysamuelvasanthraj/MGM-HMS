@@ -90,7 +90,9 @@ function accrueHourly(bill, c, end, dueCycles) {
         amount: Math.round(hours * c.rate * 100) / 100, admission_charge_id: c.id, charge_cycle: n, created_at: nowIso(), doctor_id: c.doctor_id || null });
       changed++;
     } else if (line.qty !== hours && !get('SELECT 1 FROM bill_items WHERE waiver_of=?', line.id)) {
-      update('bill_items', line.id, { qty: hours, amount: Math.round(hours * c.rate * 100) / 100, description });
+      // the line keeps the rate and discount it was corrected to
+      const rate = Number(line.rate), discount = Math.min(Number(line.discount || 0), hours * rate);
+      update('bill_items', line.id, { qty: hours, discount, amount: Math.round((hours * rate - discount) * 100) / 100, description });
       changed++;
     }
   }
@@ -152,6 +154,13 @@ export function addCharge(admission, { service_id, description, rate, unit, star
     unit: chargeUnit, description: description || svc?.name || 'Charge', rate: r,
     started_at: start, added_by: userId, doctor_id: doctor_id || null,
   });
+}
+
+/** A running charge used only for its first `days` days ends where that last day ended, so no later day accrues. */
+export function endChargeAfterDays(c, days, reason, userId) {
+  if (c.status !== 'active' || c.unit === 'once') return false;
+  update('admission_charges', c.id, { status: 'stopped', ended_at: stamp(t(c.started_at) + days * DAY), stop_reason: reason, stopped_by: userId });
+  return true;
 }
 
 /** Stop a charge from now on. Cycles already started stay billed (waive them separately). */

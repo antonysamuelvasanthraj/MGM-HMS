@@ -11,7 +11,7 @@ import {
   billSettlements, collectionReceipt, CATEGORIES, PAYERS, MODE_LABEL, tagPayments, tagReceiptRows,
 } from '../payments.js';
 
-import { accrueAdmission, ipBill } from '../ipd-charges.js';
+import { accrueAdmission, ipBill, endChargeAfterDays } from '../ipd-charges.js';
 import { isClosed, itemMoney } from '../accounting.js';
 import { billNewToPayer } from '../payer-billing.js';
 import { activeAssignment, applyPackage, assignPackage, packageUsage } from '../packages.js';
@@ -589,6 +589,20 @@ billing.post('/bills/:id/items', requirePerm('billing.create'), h((req) => tx(()
   return view;
 })));
 
+/** The stay a running in-patient bill belongs to, while the patient is still in (not discharged). */
+function openStayOf(bill) {
+  if (bill?.bill_type !== 'IP') return null;
+  return get("SELECT * FROM admissions WHERE encounter_id=? AND status NOT IN ('discharged','requested','cancelled') ORDER BY id DESC LIMIT 1", bill.encounter_id) || null;
+}
+/** Money on the bill keeps a line as it is — except an advance or payment on account of a running stay: only a line paid for by itself
+ *  (its charge_group taken at the counter) or a payer / due / free entry keeps it. */
+function moneyLocksLine(bill, item) {
+  if (Number(bill.covered_amount) > 0.005) return true;
+  if (!(Number(bill.paid) > 0.005)) return false;
+  if (!openStayOf(bill)) return true;
+  return !!(item?.charge_group && get('SELECT 1 FROM payments WHERE bill_id=? AND charge_group=? AND cancelled=0 AND amount>0', bill.id, item.charge_group));
+}
+
 /** Correct a mistaken line (quantity or rate). Same guards as removing it: no money received yet, service not yet done. */
 billing.patch('/bills/:id/items/:itemId', requirePerm('billing.edit'), h((req) => tx(() => {
   const bid = +req.params.id;
@@ -599,7 +613,7 @@ billing.patch('/bills/:id/items/:itemId', requirePerm('billing.edit'), h((req) =
   if (item.admission_charge_id) fail(409, 'recurring_charge_use_stop_or_waiver');
   if (item.batch_id || pharmacyLine(item, before)) fail(409, 'pharmacy_line_use_return');
   if (item.waiver_of) fail(409, 'waiver_line_locked');
-  if (before.paid > 0 || before.covered_amount > 0) fail(409, 'bill_has_collections_use_credit_note');
+  if (moneyLocksLine(before, item)) fail(409, 'bill_has_collections_use_credit_note');
   const reason = String(req.body?.reason || '').trim();
   if (!reason) fail(400, 'reason_required');
   const lock = closedDayGuard(req, billDay(before), reason);
@@ -621,6 +635,61 @@ billing.patch('/bills/:id/items/:itemId', requirePerm('billing.edit'), h((req) =
   return after;
 })));
 
+/**
+ * Correct a daily charge of a stay on its bill: the days it was really used (the days after them are waived, never deleted, and a
+ * running charge ends there), one rate for every day kept and for the days to come, and a discount spread over the days kept.
+ * Nothing about the stay's other charges changes. One reason; audited with before and after.
+ */
+billing.patch('/bills/:id/charges/:chargeId', requirePerm('billing.edit'), h((req) => tx(() => {
+  const bid = +req.params.id;
+  const before = get('SELECT * FROM bills WHERE id=?', bid);
+  if (!before || before.status === 'cancelled') fail(409, 'bill_unavailable');
+  if (before.bill_type !== 'IP') fail(409, 'daily_charge_on_stay_only');
+  const c = get('SELECT ac.* FROM admission_charges ac JOIN admissions a ON a.id=ac.admission_id WHERE ac.id=? AND a.encounter_id=?', +req.params.chargeId, before.encounter_id);
+  if (!c) fail(404, 'charge_not_found');
+  const reason = String(req.body?.reason || '').trim();
+  if (!reason) fail(400, 'reason_required');
+  const lock = closedDayGuard(req, billDay(before), reason);
+  if (moneyLocksLine(before, null)) fail(409, 'bill_has_collections_use_credit_note');
+  const lines = all(`SELECT * FROM bill_items i WHERE i.bill_id=? AND i.admission_charge_id=? AND i.amount>0 AND i.waiver_of IS NULL
+    AND NOT EXISTS (SELECT 1 FROM bill_items w WHERE w.waiver_of=i.id) ORDER BY coalesce(i.charge_cycle,0), i.id`, bid, c.id);
+  if (!lines.length) fail(409, 'charge_has_no_days');
+  const body = req.body || {}, given = (k) => body[k] !== undefined && body[k] !== null && body[k] !== '';
+  const days = given('days') ? Number(body.days) : lines.length;
+  if (!Number.isInteger(days) || days < 1 || days > lines.length) fail(400, 'charge_days_invalid', { max: lines.length });
+  const rate = given('rate') ? money(num(body.rate, NaN)) : null;
+  if (rate !== null && (!Number.isFinite(rate) || rate < 0)) fail(400, 'item_price_invalid');
+  const kept = lines.slice(0, days), dropped = lines.slice(days);
+  const rateOf = (l) => rate ?? Number(l.rate);
+  const gross = money(kept.reduce((t, l) => t + Number(l.qty) * rateOf(l), 0));
+  const had = money(lines.reduce((t, l) => t + Number(l.discount || 0), 0));
+  const asked = given('discount') ? money(num(body.discount, NaN)) : null;
+  if (asked !== null && (!Number.isFinite(asked) || asked < 0)) fail(400, 'discount_invalid');
+  const discount = asked === null || Math.abs(asked - had) < 0.005 ? money(Math.min(asked ?? had, gross)) : approveDiscount(req, asked, reason, gross, false);
+  const was = { days: lines.length, rate: [...new Set(lines.map((l) => Number(l.rate)))], discount: had, amount: money(lines.reduce((t, l) => t + Number(l.amount), 0)), status: c.status };
+  for (const l of dropped) insert('bill_items', { bill_id: bid, service_id: l.service_id, description: `Waived — ${l.description}`, category: l.category,
+    revenue_head: l.revenue_head, qty: -l.qty, rate: l.rate, gst_pct: l.gst_pct, tax_inclusive: l.tax_inclusive, amount: -l.amount, waiver_of: l.id,
+    admission_charge_id: l.admission_charge_id, created_by: req.user.id, created_at: nowIso() });
+  // the discount is shared over the days kept by their value; the last day takes what rounding leaves
+  let left = discount;
+  kept.forEach((l, n) => {
+    const g = Number(l.qty) * rateOf(l), share = n === kept.length - 1 ? money(left) : gross > 0 ? money(discount * g / gross) : 0;
+    left = money(left - share);
+    const d = money(Math.min(Math.max(0, share), g));
+    update('bill_items', l.id, { rate: rateOf(l), discount: d, amount: money(g - d),
+      ...(Math.abs(d - Number(l.discount || 0)) > 0.005 ? { discount_reason: d > 0 ? reason : null, discount_by: d > 0 ? req.user.id : null } : {}) });
+  });
+  const ended = dropped.length ? endChargeAfterDays(c, days, reason, req.user.id) : false;
+  if (rate !== null && rate !== Number(c.rate)) update('admission_charges', c.id, { rate });
+  recalcBill(bid);
+  const after = billView(bid);
+  if (after.discount > eligibleDiscount(all('SELECT * FROM bill_items WHERE bill_id=?', bid), after) + 0.005) fail(409, 'reduce_discount_before_removing_charge');
+  emit(req, { topics: [...TOPICS, 'ipd'], event: 'bill.updated', data: after, action: 'bill.charge.edit', entity: 'bills', entityId: bid,
+    detail: { before: { ...pickBill(before), charge: { id: c.id, description: c.description, ...was } },
+      after: { ...pickBill(after), charge: { id: c.id, days, rate: rate ?? was.rate, discount, amount: money(gross - discount), waived_days: dropped.length, ended } }, reason, ...lock } });
+  return after;
+})));
+
 billing.delete('/bills/:id/items/:itemId', requirePerm('billing.edit'), h((req) => tx(() => {
   const bid = +req.params.id;
   const before = get('SELECT * FROM bills WHERE id=?', bid);
@@ -628,7 +697,7 @@ billing.delete('/bills/:id/items/:itemId', requirePerm('billing.edit'), h((req) 
   if (!item) fail(404, 'item_not_found');
   if(item.admission_charge_id)fail(409,'recurring_charge_use_stop_or_waiver');
   if(get('SELECT id FROM ward_replacement_supply WHERE bill_item_id=?',item.id))fail(409,'replacement_requires_ward_review');
-  if (before.paid > 0 || before.covered_amount > 0) fail(409, 'bill_has_collections_use_credit_note');
+  if (moneyLocksLine(before, item)) fail(409, 'bill_has_collections_use_credit_note');
   const lock = closedDayGuard(req, billDay(before), req.query.reason || req.body?.reason);
   if (item.order_id && get("SELECT 1 FROM orders WHERE id=? AND status IN ('collected','in_progress','reported','verified')", item.order_id)) {
     fail(409, 'service_already_performed');

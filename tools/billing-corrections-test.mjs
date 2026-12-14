@@ -142,6 +142,56 @@ try {
     } else failures.push(`IP admission ${adm.id}: no daily charge line accrued to test`);
   }
 
+  /* ---------------- 7b. a daily charge of a running stay is corrected by days, rate and discount, an advance does not lock it */
+  const bed2 = (await api('/ipd/beds')).beds.find((b) => b.status === 'vacant');
+  if (bed2) {
+    const p3 = await api('/patients', { name: 'Daily charge correction patient', gender: 'Female', age_years: 50 });
+    const doc = (await api('/meta')).doctors[0];
+    const adm3 = await api('/ipd/admissions', { patient_id: p3.id, bed_id: bed2.id, consultant_id: doc.id, diagnosis: 'Test' });
+    const admId = adm3.id || adm3.admission?.id;
+    const w = new DatabaseSync(path.join(dataDir, 'surelyhms.db'));
+    try {   // the stay began five days and an hour ago
+      w.prepare("UPDATE admissions SET admitted_at=datetime(admitted_at,'-5 days','-1 hour') WHERE id=?").run(admId);
+      w.prepare("UPDATE admission_charges SET started_at=datetime(started_at,'-5 days','-1 hour') WHERE admission_id=?").run(admId);
+    } finally { w.close(); }
+    const ipRow = (await api(`/bills?patient_id=${p3.id}`)).rows.find((b) => b.bill_type === 'IP');
+    let ip3 = await api(`/bills/${ipRow.id}`);
+    const live = (x) => x.items.filter((i) => Number(i.amount) > 0 && !i.waiver_of && !x.items.some((v) => v.waiver_of === i.id));
+    const days = new Map(); for (const i of live(ip3)) if (i.admission_charge_id && i.charge_unit !== 'hour') days.set(i.admission_charge_id, [...(days.get(i.admission_charge_id) || []), i]);
+    const [cid, lines] = [...days.entries()].find(([, l]) => l.length === 6) || [];
+    await check('a stay of five days and an hour carries six days of each daily charge', () => assert.ok(cid, JSON.stringify([...days.values()].map((l) => l.length))));
+    if (cid) {
+      ip3 = (await api(`/bills/${ip3.id}/settle`, { request_key: `${k1}-adv`, lines: [{ mode: 'cash', amount: 500 }] })).bill || await api(`/bills/${ip3.id}`);
+      await check('₹500 received on the running bill', () => near(ip3.paid, 500, 'paid'));
+      const extra = await api(`/bills/${ip3.id}/items`, { description: 'ECG', category: 'procedure', qty: 100, rate: 250 });
+      const ecg = extra.items.at(-1);
+      await check('money on a running stay does not lock its lines: ECG 100 → 1', async () => {
+        const r = await api(`/bills/${ip3.id}/items/${ecg.id}`, { qty: 1, rate: 250, reason: 'Typed 100 for 1' }, 'PATCH');
+        near(r.items.find((i) => i.id === ecg.id).amount, 250, 'ECG');
+      });
+      const was = await api(`/bills/${ip3.id}`), oldSum = lines.reduce((t, l) => t + Number(l.amount), 0);
+      await check('a correction needs a reason', async () => assert.equal((await request(`/bills/${ip3.id}/charges/${cid}`, { days: 2 }, 'PATCH')).status, 400));
+      await check('days above those billed are refused', async () => { const r = await request(`/bills/${ip3.id}/charges/${cid}`, { days: 7, reason: 'x' }, 'PATCH'); assert.equal(r.status, 400); assert.equal(r.body.error, 'charge_days_invalid'); });
+      await check('a daily charge is corrected only on a stay bill', async () => { const r = await request(`/bills/${bill.id}/charges/${cid}`, { days: 1, reason: 'x' }, 'PATCH'); assert.equal(r.status, 409); assert.equal(r.body.error, 'daily_charge_on_stay_only'); });
+      const after = await api(`/bills/${ip3.id}/charges/${cid}`, { days: 2, rate: 1000, discount: 150, reason: 'Used two days at the ward rate' }, 'PATCH');
+      await check('two days kept at ₹1,000 less ₹150, four days waived', () => {
+        const kept = live(after).filter((i) => i.admission_charge_id === cid);
+        assert.equal(kept.length, 2); near(kept.reduce((t, i) => t + Number(i.amount), 0), 1850, 'kept');
+        near(kept.reduce((t, i) => t + Number(i.discount), 0), 150, 'discount');
+        assert.equal(after.items.filter((i) => i.waiver_of && i.admission_charge_id === cid).length, 4);
+        near(after.total, Number(was.total) - oldSum + 1850, 'bill total');
+      });
+      await check('the running charge ends after its second day and accrues no more', async () => {
+        const again = await api(`/bills/${ip3.id}`);
+        assert.equal(live(again).filter((i) => i.admission_charge_id === cid).length, 2);
+        const d = db(); try { const c = d.prepare('SELECT * FROM admission_charges WHERE id=?').get(cid); assert.equal(c.status, 'stopped'); near(c.rate, 1000, 'rate');
+          assert.equal(Math.round((new Date(c.ended_at.replace(' ', 'T')) - new Date(c.started_at.replace(' ', 'T'))) / 86400000), 2); } finally { d.close(); }
+      });
+      await check('the correction is audited with before and after', () => { const a = auditOf('bill.charge.edit', ip3.id); assert.ok(a); const d = JSON.parse(a.detail); assert.equal(d.before.charge.days, 6); assert.equal(d.after.charge.days, 2); assert.ok(d.reason); });
+      await check('books balanced after the daily charge correction', () => near(booksBalanced(), 0, 'debit − credit'));
+    }
+  } else failures.push('no second vacant bed for the daily charge correction');
+
   /* ---------------- 8. bill cancel is admin-only and needs a reason */
   const b3 = await api('/bills', { patient_id: p.id, bill_type: 'OP', items: [{ description: 'Mistaken bill', category: 'procedure', qty: 1, rate: 100 }] });
   await check('cancel needs a reason', async () => assert.notEqual((await request(`/bills/${b3.id}/cancel`, {})).status, 200));
@@ -159,7 +209,7 @@ try {
   });
   await check('corrections report lists edit, waive, remove, roll back and cancel', async () => {
     const r = await api(`/reports/run/bill_corrections?from=${ymd}&to=${ymd}`);
-    for (const c of ['Line corrected', 'Charge waived', 'Line removed', 'Payment status rolled back', 'Bill cancelled']) assert.ok(r.rows.some((x) => x.change === c), c);
+    for (const c of ['Line corrected', 'Daily charge corrected', 'Charge waived', 'Line removed', 'Payment status rolled back', 'Bill cancelled']) assert.ok(r.rows.some((x) => x.change === c), c);
     const rb = r.rows.find((x) => x.change === 'Payment status rolled back'); near(rb.money_reversed, 300, 'money reversed'); assert.ok(rb.reason && rb.by);
   });
   token = reception;
