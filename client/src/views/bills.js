@@ -181,12 +181,13 @@ export async function openBill(id, after) {
         <th class="text-right">Rate</th><th class="text-right">Discount</th><th class="text-right">Amount</th>
         ${can('billing.create') && b.status !== 'cancelled' ? '<th style="width:44px"></th>' : ''}</tr></thead>
         <tbody>${b.items.map((i) => `<tr>
-          <td>${esc(i.description)}${i.visiting_doctor_name ? `<div class="text-label-sm text-on-surface-variant">Visiting: ${esc(i.visiting_doctor_name)}${i.visiting_role ? ` (${esc(i.visiting_role)})` : ''}</div>` : ''}</td><td class="capitalize text-body-md">${esc(i.category || '')}</td>
+          <td>${esc(i.description)}${i.line_doctor_name ? `<div class="text-label-sm text-on-surface-variant">Ordered by ${esc(i.line_doctor_name)}</div>` : ''}${i.visiting_doctor_name ? `<div class="text-label-sm text-on-surface-variant">Visiting: ${esc(i.visiting_doctor_name)}${i.visiting_role ? ` (${esc(i.visiting_role)})` : ''}</div>` : ''}</td><td class="capitalize text-body-md">${esc(i.category || '')}</td>
           <td class="num">${i.qty}</td><td class="num">${money(i.rate, 2)}</td>
           <td class="num">${i.discount ? money(i.discount, 2) : '—'}</td>
           <td class="num font-semibold">${money(i.amount, 2)}</td>
           ${can('billing.create') && b.status !== 'cancelled' ? `<td class="text-right whitespace-nowrap">
             ${['procedure', 'emergency'].includes(i.category) && i.amount > 0 && !i.waiver_of ? `<button class="btn-ghost btn-xs" data-cons="${i.id}" title="Consumables used in this procedure">Consumables</button>` : ''}
+            ${b.bill_type === 'IP' && can('billing.edit') && !i.batch_id && i.revenue_head !== 'PHARMACY' && !i.waiver_of ? `<button class="btn-ghost btn-xs" data-line-doctor="${i.id}" title="The doctor this charge counts under">Doctor</button>` : ''}
             ${['procedure', 'consultation', 'surgery', 'anaesthesia', 'professional'].includes(i.category) && !i.batch_id && i.amount > 0 && !i.waiver_of ? `<button class="btn-ghost btn-xs" data-vd="${i.id}" title="Assign this clinical fee to a treating doctor">Treating dr</button>` : ''}
             ${(can('billing.discount') || can('payment.authorize')) && b.bill_type !== 'PHARM' && !i.batch_id && !['pharmacy', 'medicine', 'drug'].includes(String(i.category || '').toLowerCase()) && i.amount > 0 && !i.waiver_of ? `<button class="btn-ghost btn-xs" data-line-disc="${i.id}" title="Discount on this line, in ₹ or %">Discount</button>` : ''}
             ${i.admission_charge_id?'<span class="text-body-sm">Charge plan</span>':can('billing.edit')?`<button class="btn-ghost btn-xs" data-edit-line="${i.id}" title="Correct the quantity or rate (admin)"><span class="material-symbols-outlined text-[15px]">edit</span></button><button class="btn-ghost btn-xs" data-del="${i.id}" title="Remove this charge (admin)"><span class="material-symbols-outlined text-[15px]">delete</span></button>`:''}</td>` : ''}
@@ -240,6 +241,21 @@ export async function openBill(id, after) {
           onMount(r2, close2) { r2.querySelector('[data-ok]').onclick = async () => {
             try { await api.patch(`/bills/${id}/items/${line.id}/visiting`, { visiting_doctor_id: r2.querySelector('[data-doc]').value || null, role: r2.querySelector('[data-role]').value }); close2(); toast('Saved', 'success'); close(); openBill(id, after); }
             catch (e) { apiError(e); } }; } });
+      }));
+      root.querySelectorAll('[data-line-doctor]').forEach((x) => (x.onclick = () => {
+        const line = b.items.find((i) => i.id === +x.dataset.lineDoctor);
+        const docs = (state.meta.doctors || []).filter((d) => d.role === 'doctor');
+        modal({ title: 'Doctor for this charge', subtitle: line.description, size: 'sm', stack: true,
+          body: `<label class="field-label">Counts under</label><select class="field" data-doc><option value="">The stay's doctor${b.doctor_name ? ` — ${esc(b.doctor_name)}` : ''}</option>${docs.map((d) => `<option value="${d.id}" ${d.id === line.doctor_id ? 'selected' : ''}>${esc(d.name)}${d.dept_name ? ` · ${esc(d.dept_name)}` : ''}</option>`).join('')}</select>
+            <label class="field-label mt-3">Reason</label><input class="field" data-reason maxlength="200" placeholder="e.g. ordered by the duty doctor at night">
+            <p class="text-body-sm text-on-surface-variant mt-2">A daily or hourly charge keeps this doctor for the days still to come.</p>`,
+          footer: '<button class="btn-secondary" data-close>Cancel</button><button class="btn-primary" data-ok>Save</button>',
+          onMount(r2, close2) { r2.querySelector('[data-ok]').onclick = async (e) => {
+            const reason = r2.querySelector('[data-reason]').value.trim();
+            if (!reason) { toast('Give the reason', 'warning'); r2.querySelector('[data-reason]').focus(); return; }
+            busy(e.currentTarget, true);
+            try { await api.patch(`/bills/${id}/items/${line.id}/doctor`, { doctor_id: r2.querySelector('[data-doc]').value || null, reason }); close2(); toast('Saved', 'success'); close(); openBill(id, after); }
+            catch (err) { apiError(err); busy(e.currentTarget, false); } }; } });
       }));
       root.querySelectorAll('[data-cons]').forEach((x) => (x.onclick = async () => {
         const { openConsumables } = await import('../consumables.js');
@@ -584,7 +600,7 @@ export async function newBill(after, opd = false, {patientId=null,encounterId=nu
           <option value="IMAGING">Imaging</option><option value="PKG">Package</option></select></div>
       </div>
       <div ${state.meta.settings.hospital_mode==='paper'||state.meta.settings.workflow_doctor==='manual'?'hidden':''}><label class="field-label">Patient visit (optional)</label><select class="field" name="encounter_id"><option value="">Choose the patient first</option></select><p class="text-body-sm text-on-surface-variant mt-1">Choose a visit for clinical context. The billing doctor is selected below.</p></div>
-      <div><label class="field-label">Billing doctor</label><select class="field" name="doctor_id"><option value="">Choose billing doctor / unassigned</option>${(state.meta.doctors || []).filter(d => d.role === 'doctor').map(d => `<option value="${d.id}">${esc(d.name)}${d.dept_name ? ` · ${esc(d.dept_name)}` : ''}</option>`).join('')}</select><p class="text-body-sm text-on-surface-variant mt-1">Choose any active doctor to attribute this bill's revenue. This does not change the patient's consultation or visit.</p></div>
+      <div><label class="field-label" data-doctor-label>Billing doctor</label><select class="field" name="doctor_id"><option value="" data-doctor-none>Choose billing doctor / unassigned</option>${(state.meta.doctors || []).filter(d => d.role === 'doctor').map(d => `<option value="${d.id}">${esc(d.name)}${d.dept_name ? ` · ${esc(d.dept_name)}` : ''}</option>`).join('')}</select><p class="text-body-sm text-on-surface-variant mt-1" data-doctor-hint>Choose any active doctor to attribute this bill's revenue. This does not change the patient's consultation or visit.</p></div>
       <div class="hidden space-y-3" data-packages>
         <div><label class="field-label">Package category</label><select class="field" data-package-kind><option value="hospital">Hospital packages — patient billing</option><option value="payer">TPA / insurance / scheme packages</option></select></div>
         <div><label class="field-label">Choose package</label><select class="field" name="package_id"></select></div>
@@ -877,7 +893,11 @@ export async function newBill(after, opd = false, {patientId=null,encounterId=nu
           form.doctor_id.value=outpatient?.doctor_id || '';
           showBillingContext(root.querySelector('[data-billing-context]'),picked.id,form.encounter_id.value,billingContextOptions);
         }
-        form.doctor_id.disabled=form.bill_type.value==='IP';
+        // on a stay the doctor is that of these charges: the consultant, or the duty / emergency doctor who ordered them
+        const onStay=form.bill_type.value==='IP'&&activeAdmission;
+        root.querySelector('[data-doctor-label]').textContent=onStay?'Doctor for these charges':'Billing doctor';
+        root.querySelector('[data-doctor-none]').textContent=onStay?`The stay's consultant${activeAdmission.consultant_name?` — ${activeAdmission.consultant_name}`:''}`:'Choose billing doctor / unassigned';
+        root.querySelector('[data-doctor-hint]').textContent=onStay?'Leave the consultant, or choose the duty or emergency doctor who ordered these charges: they count under that doctor in the doctor-wise reports.':"Choose any active doctor to attribute this bill's revenue. This does not change the patient's consultation or visit.";
         root.querySelector('[data-total-label]').textContent=form.bill_type.value==='IP'?'New charges':'Total';
         if(activeAdmission&&form.bill_type.value==='IP'){form.encounter_id.value=activeAdmission.encounter_id;showBillingContext(root.querySelector('[data-billing-context]'),picked.id,activeAdmission.encounter_id,billingContextOptions);}
         root.querySelector('[data-save]').textContent=form.bill_type.value==='IP'?'Add charges to IP bill':'Create bill';
@@ -916,7 +936,7 @@ export async function newBill(after, opd = false, {patientId=null,encounterId=nu
           form.encounter_id.innerHTML = '<option value="">Standalone bill — no visit link</option>' + visits.map(e => `<option value="${e.id}">${esc(e.encounter_no)} · ${fmtDate(e.visit_date)}${e.kind === 'IP' ? ' · present stay' : e.stage === 'closed' ? ' · closed' : ''}</option>`).join('');
           const preferred=visits.find(visit=>String(visit.id)===String(encounterId)) || presentVisit();
           if (preferred) { form.encounter_id.value = preferred.id; form.doctor_id.value = preferred.doctor_id || ''; }
-          if(activeAdmission){form.bill_type.value='IP';form.bill_type.onchange();form.doctor_id.value=activeAdmission.consultant_id || '';}
+          if(activeAdmission){form.bill_type.value='IP';form.bill_type.onchange();form.doctor_id.value=activeAdmission.consultant_id || '';if(form.doctor_id.selectedIndex<0)form.doctor_id.value='';}
           showBillingContext(root.querySelector('[data-billing-context]'),p.id,form.encounter_id.value,billingContextOptions);
         } catch (err) { apiError(err, 'Could not load patient visits'); }
       };

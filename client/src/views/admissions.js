@@ -384,6 +384,8 @@ export async function addChargeForm(a, after, { repeating = false } = {}) {
       <p class="text-body-sm text-on-surface-variant mt-1" data-charge-count></p>
       <div class="grid grid-cols-2 gap-3 mt-3"><div><label class="field-label">Rate for the selected unit (₹)</label><input class="field text-right" type="number" min="0" step="0.01" data-charge-rate></div>
       <div><label class="field-label">Billed</label><select class="field" data-charge-unit>${units.map(([value, label]) => `<option value="${value}">${label}</option>`).join('')}</select></div></div>
+      <label class="field-label mt-3">Ordered by</label><select class="field" data-charge-doctor><option value="">The stay's consultant${a.consultant_name ? ` — ${esc(a.consultant_name)}` : ''}</option>${(state.meta.doctors || []).filter((d) => d.role === 'doctor' && d.id !== a.consultant_id).map((d) => `<option value="${d.id}">${esc(d.name)}${d.dept_name ? ` · ${esc(d.dept_name)}` : ''}</option>`).join('')}</select>
+      <p class="text-body-sm text-on-surface-variant mt-1">A duty or emergency doctor who ordered this charge: it counts under that doctor in the doctor-wise reports.</p>
       <label class="field-label mt-3">Actual start (optional — defaults to now)</label><input class="field" type="datetime-local" data-charge-start min="${esc(String(a.admitted_at || '').replace(' ', 'T').slice(0, 16))}">
       <p class="text-body-sm mt-2">The rate uses the selected unit. Started hours and 24-hour days have a one-minute grace. ${repeating ? 'The charge runs until you press Stop against it in Running charges.' : 'Stop a daily service before changing to individual visits. Hourly services stop when you record Stop.'}</p>`,
     footer: `<button class="btn-secondary" data-close>Cancel</button><button class="btn-primary" data-save>${repeating ? 'Start charge' : 'Add to bill'}</button>`,
@@ -410,7 +412,7 @@ export async function addChargeForm(a, after, { repeating = false } = {}) {
         if (rate.value.trim() === '' || !Number.isFinite(r) || r < 0) { toast('Enter the rate (0 or more)', 'warning'); rate.focus(); return; }
         busy(btn, true);
         try {
-          await api.post(`/ipd/admissions/${a.id}/charges`, { service_id: c.id, rate: r, unit: unit.value, started_at: el.querySelector('[data-charge-start]').value || undefined, request_key: requestKey });
+          await api.post(`/ipd/admissions/${a.id}/charges`, { service_id: c.id, rate: r, unit: unit.value, started_at: el.querySelector('[data-charge-start]').value || undefined, doctor_id: +el.querySelector('[data-charge-doctor]').value || undefined, request_key: requestKey });
           close(); toast(unit.value === 'once' ? 'Charge added to the IP bill' : 'Charge started on the IP bill', 'success'); after();
         } catch (err) { apiError(err); busy(btn, false); }
       };

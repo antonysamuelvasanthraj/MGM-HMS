@@ -14,6 +14,7 @@ import {
   trialBalance, profitAndLoss, balanceSheet, cashFlow, accountLedger, acct, SEGMENTS, naturalBalance,
 } from './accounting.js';
 import { range as mrange } from './metrics.js';
+import { POSTING_DOCTOR } from './line-doctor.js';
 import { EXTRA_REPORTS } from './report-defs.js';
 import { LIST_REPORTS, narrowedText } from './report-lists.js';
 import { attachOpens } from './report-open.js';
@@ -47,7 +48,7 @@ function jlFilter(q, alias = 'l', vAlias = 'v') {
   if (q.segment) { w.push(`${alias}.segment = ?`); a.push(q.segment); }
   if (q.category) { w.push(`${alias}.category = ?`); a.push(q.category); }
   if (q.doctor_id) {
-    w.push(`${vAlias}.source = 'bill' AND ${vAlias}.source_id IN (SELECT b.id FROM bills b LEFT JOIN encounters e ON e.id=b.encounter_id WHERE coalesce(b.doctor_id,e.doctor_id) = ?)`);
+    w.push(`${vAlias}.source = 'bill' AND ${POSTING_DOCTOR(alias, vAlias)} = ?`);
     a.push(+q.doctor_id);
   }
   return { sql: w.join(' AND '), args: a };
@@ -171,7 +172,7 @@ export const REPORTS = [
           round(sum(CASE WHEN l.segment IN ('OP','ER') THEN l.credit - l.debit ELSE 0 END),2) consultation,
           round(sum(CASE WHEN l.segment IN ('LAB','IMAGING') THEN l.credit - l.debit ELSE 0 END),2) diagnostics
         FROM journal_lines l JOIN journal_vouchers v ON v.id=l.voucher_id JOIN accounts a ON a.id=l.account_id
-        JOIN bills b ON b.id=v.source_id LEFT JOIN encounters e ON e.id=b.encounter_id LEFT JOIN users u ON u.id=coalesce(b.doctor_id,e.doctor_id) LEFT JOIN departments d ON d.id=u.department_id
+        JOIN bills b ON b.id=v.source_id LEFT JOIN encounters e ON e.id=b.encounter_id LEFT JOIN users u ON u.id=coalesce(l.doctor_id,b.doctor_id,e.doctor_id) LEFT JOIN departments d ON d.id=u.department_id
         WHERE ${w.join(' AND ')} GROUP BY u.id ORDER BY revenue DESC`, ...args);
       return { columns: [col('doctor', 'Doctor'), col('department', 'Department'), num('visits', 'Visits'), money('consultation', 'Consultation'), money('diagnostics', 'Diagnostics'),
         money('revenue', 'Total revenue')], rows, total: ['visits', 'consultation', 'diagnostics', 'revenue'],

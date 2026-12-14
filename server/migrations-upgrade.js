@@ -324,6 +324,10 @@ export function migrateUpgrade(db) {
   add('certificates', 'cancelled_by', 'INTEGER REFERENCES users(id)');
   add('certificates', 'cancelled_at', 'TEXT');
   add('certificates', 'replaces_id', 'INTEGER REFERENCES certificates(id)');
+  /* a charge on a stay may carry the doctor who ordered it (server/line-doctor.js); its revenue posting carries the same */
+  add('bill_items', 'doctor_id', 'INTEGER REFERENCES users(id)');
+  add('admission_charges', 'doctor_id', 'INTEGER REFERENCES users(id)');
+  add('journal_lines', 'doctor_id', 'INTEGER REFERENCES users(id)');
   db.exec(`CREATE TABLE IF NOT EXISTS lab_report_versions (
     id INTEGER PRIMARY KEY, order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE, version_no INTEGER NOT NULL,
     results TEXT NOT NULL, remarks TEXT, verified_by INTEGER REFERENCES users(id), verified_at TEXT, amendment_reason TEXT,

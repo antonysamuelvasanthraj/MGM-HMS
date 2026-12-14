@@ -246,7 +246,7 @@ export function postVoucher({ type, date, narration, source, sourceId, lines, re
     if (!a.active) throw new AccountingError('account_inactive', { account: a.name });
     clean.push({ account_id: a.id, debit: net > 0 ? net : 0, credit: net < 0 ? -net : 0,
       party_type: l.party_type || null, party_id: l.party_id || null,
-      segment: l.segment || null, category: l.category || null, memo: l.memo || null });
+      segment: l.segment || null, category: l.category || null, memo: l.memo || null, ...(l.doctor_id ? { doctor_id: l.doctor_id } : {}) });
   }
   if (!clean.length) return null;
   const dr = round2(clean.reduce((s, l) => s + l.debit, 0));
@@ -276,7 +276,7 @@ export function reverseVoucher(voucherId, reason, { manual = false } = {}) {
     type: v.voucher_type, narration: `Reversal of ${v.voucher_no}${reason ? ` — ${reason}` : ''}`,
     source: v.source, sourceId: v.source_id, reason, manual,
     lines: lines.map((l) => ({ account: l.account_id, debit: l.credit, credit: l.debit,
-      party_type: l.party_type, party_id: l.party_id, segment: l.segment, category: l.category, memo: l.memo })),
+      party_type: l.party_type, party_id: l.party_id, segment: l.segment, category: l.category, memo: l.memo, doctor_id: l.doctor_id })),
   });
   update('journal_vouchers', voucherId, { status: 'reversed', reversed_by: rid });
   if (rid) update('journal_vouchers', rid, { reversal_of: voucherId });
@@ -374,8 +374,8 @@ export function syncBillAccounting(billId, {date}={}) {
     if (Math.abs(net) < 0.005) return;
     const a = accountId(account);
     const row = { account_id: a, party_type: extra.party_type || null, party_id: extra.party_id || null,
-      segment: extra.segment || null, category: extra.category || null };
-    const key = [a, row.party_type, row.party_id, row.segment, row.category].join('|');
+      segment: extra.segment || null, category: extra.category || null, doctor_id: extra.doctor_id || null };
+    const key = [a, row.party_type, row.party_id, row.segment, row.category, row.doctor_id].join('|');
     const cur = target.get(key) || { ...row, net: 0 };
     cur.net = round2(cur.net + net);
     target.set(key, cur);
@@ -389,7 +389,8 @@ export function syncBillAccounting(billId, {date}={}) {
       primary = primary || head;
       const m = itemMoney(it);
       const revAcct = it.category === 'refund' ? 'sales_returns' : HEAD_ACCOUNT[head] || 'rev_other';
-      add(revAcct, -m.taxable, { segment: head, category: party.category });
+      // a charge a duty or emergency doctor ordered on a stay counts under that doctor (server/line-doctor.js)
+      add(revAcct, -m.taxable, { segment: head, category: party.category, doctor_id: it.doctor_id });
       if (m.tax) {
         const cg = round2(m.tax / 2);
         add('gst_out_cgst', -cg, { segment: head });
@@ -400,17 +401,18 @@ export function syncBillAccounting(billId, {date}={}) {
     if (bill.discount > 0) {
       const byHead = new Map();
       for (const it of items.filter(it => bill.bill_type !== 'PHARM' && !it.batch_id && it.revenue_head !== 'PHARMACY' && !['pharmacy','medicine','drug'].includes(it.category))) {
-        const head=it.revenue_head || revenueHead(it,bill,enc);
-        byHead.set(head,round2((byHead.get(head)||0)+itemMoney(it).total));
+        const head=it.revenue_head || revenueHead(it,bill,enc), key=`${head}|${it.doctor_id || ''}`;
+        byHead.set(key,round2((byHead.get(key)||0)+itemMoney(it).total));
       }
-      const eligible=[...byHead].filter(([,value])=>value>0).map(([head,value])=>({head,value}));
+      // the bill's discount is shared by department and, on a stay, by the doctor each charge counts under
+      const eligible=[...byHead].filter(([,value])=>value>0).map(([key,value])=>({head:key.split('|')[0],doctor_id:+key.split('|')[1]||null,value}));
       const total = eligible.reduce((s, it) => s + it.value, 0);
       let remaining = bill.discount;
       for (let i = 0; i < eligible.length; i++) {
         const it = eligible[i], head = it.head;
         const amount = i === eligible.length - 1 ? remaining : round2(bill.discount * it.value / total);
         remaining = round2(remaining - amount);
-        add('discount_allowed', amount, { segment: head, category: party.category });
+        add('discount_allowed', amount, { segment: head, category: party.category, doctor_id: it.doctor_id });
         add('ar_patient', -amount, { ...party, segment: head });
       }
       // Preserve accounting for legacy all-pharmacy discounts without authorising new ones.
@@ -422,11 +424,11 @@ export function syncBillAccounting(billId, {date}={}) {
   }
 
   const posted = all(
-    `SELECT l.account_id, l.party_type, l.party_id, l.segment, l.category, round(sum(l.debit - l.credit), 2) net
+    `SELECT l.account_id, l.party_type, l.party_id, l.segment, l.category, l.doctor_id, round(sum(l.debit - l.credit), 2) net
        FROM journal_lines l JOIN journal_vouchers v ON v.id = l.voucher_id
       WHERE v.source = 'bill' AND v.source_id = ?
-      GROUP BY l.account_id, l.party_type, l.party_id, l.segment, l.category`, billId);
-  const postedMap = new Map(posted.map((p) => [[p.account_id, p.party_type, p.party_id, p.segment, p.category].join('|'), p]));
+      GROUP BY l.account_id, l.party_type, l.party_id, l.segment, l.category, l.doctor_id`, billId);
+  const postedMap = new Map(posted.map((p) => [[p.account_id, p.party_type, p.party_id, p.segment, p.category, p.doctor_id].join('|'), p]));
   const keys = new Set([...target.keys(), ...postedMap.keys()]);
   const lines = [];
   for (const k of keys) {
@@ -435,7 +437,7 @@ export function syncBillAccounting(billId, {date}={}) {
     if (Math.abs(delta) < 0.005) continue;
     const src = t || p;
     lines.push({ account: src.account_id, debit: delta > 0 ? delta : 0, credit: delta < 0 ? -delta : 0,
-      party_type: src.party_type, party_id: src.party_id, segment: src.segment, category: src.category });
+      party_type: src.party_type, party_id: src.party_id, segment: src.segment, category: src.category, doctor_id: src.doctor_id });
   }
   if (!lines.length) return null;
   return postVoucher({

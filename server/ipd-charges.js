@@ -61,7 +61,7 @@ export function accrueAdmission(admissionId, asOf = nowIso()) {
         insert('bill_items', {
           bill_id: bill.id, service_id: c.service_id, description: c.unit === 'once' ? c.description : `${c.description} — day ${n} (${day})`,
           category: c.category, qty: 1, rate: c.rate, amount: c.rate, admission_charge_id: c.id, charge_cycle: n,
-          created_at: nowIso(),
+          created_at: nowIso(), doctor_id: c.doctor_id || null,
         });
         added++;
       }
@@ -87,7 +87,7 @@ function accrueHourly(bill, c, end, dueCycles) {
     const line = get('SELECT * FROM bill_items WHERE admission_charge_id=? AND charge_cycle=?', c.id, n);
     if (!line) {
       insert('bill_items', { bill_id: bill.id, service_id: c.service_id, description, category: c.category, qty: hours, rate: c.rate,
-        amount: Math.round(hours * c.rate * 100) / 100, admission_charge_id: c.id, charge_cycle: n, created_at: nowIso() });
+        amount: Math.round(hours * c.rate * 100) / 100, admission_charge_id: c.id, charge_cycle: n, created_at: nowIso(), doctor_id: c.doctor_id || null });
       changed++;
     } else if (line.qty !== hours && !get('SELECT 1 FROM bill_items WHERE waiver_of=?', line.id)) {
       update('bill_items', line.id, { qty: hours, amount: Math.round(hours * c.rate * 100) / 100, description });
@@ -133,7 +133,7 @@ export function startBedCharge(admission, bedId, startedAt, userId) {
 }
 
 /** Add a recurring (or one-off) charge from the service master or free text. */
-export function addCharge(admission, { service_id, description, rate, unit, started_at }, userId) {
+export function addCharge(admission, { service_id, description, rate, unit, started_at, doctor_id = null }, userId) {
   const svc = service_id ? serviceById(+service_id) : null;
   if (service_id && !svc) throw Object.assign(new Error('service_not_found'), { http: 404 });
   const r = rate !== undefined && rate !== '' ? +rate : svc ? priceFor(svc, admission.patient_id) : undefined;
@@ -150,7 +150,7 @@ export function addCharge(admission, { service_id, description, rate, unit, star
     admission_id: admission.id, service_id: svc?.id || null, kind: 'service',
     category: svc?.category === 'consultation' ? 'consultation' : svc?.category || 'ipd',
     unit: chargeUnit, description: description || svc?.name || 'Charge', rate: r,
-    started_at: start, added_by: userId,
+    started_at: start, added_by: userId, doctor_id: doctor_id || null,
   });
 }
 

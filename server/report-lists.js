@@ -14,6 +14,7 @@ import { can } from './auth.js';
 import { SEGMENTS, cashFlow } from './accounting.js';
 import * as M from './metrics.js';
 import { receiptDeskSql } from './receipt-desk.js';
+import { POSTING_DOCTOR } from './line-doctor.js';
 
 const r2 = M.r2;
 const col = (key, label, type = 'text') => ({ key, label, type });
@@ -33,11 +34,11 @@ const REF_JOIN = 'LEFT JOIN referral_sources rd ON rd.id=p.referral_doctor_id LE
 /** The bill a voucher was posted for: the bill itself, the bill of the payer settlement, or the bill a return was taken on. */
 const VOUCHER_BILL = `CASE WHEN v.source='bill' THEN v.source_id WHEN v.source='settlement' THEN (SELECT s.bill_id FROM bill_settlements s WHERE s.id=v.source_id)
   WHEN v.source='sales_return' THEN (SELECT sr.bill_id FROM sales_returns sr WHERE sr.id=v.source_id) END`;
-const NO_DOCTOR = "v.source='bill' AND v.source_id IN (SELECT b0.id FROM bills b0 LEFT JOIN encounters e0 ON e0.id=b0.encounter_id WHERE coalesce(b0.doctor_id,e0.doctor_id) IS NULL)";
-const OF_DOCTOR = "v.source='bill' AND v.source_id IN (SELECT b0.id FROM bills b0 LEFT JOIN encounters e0 ON e0.id=b0.encounter_id WHERE coalesce(b0.doctor_id,e0.doctor_id) = ?)";
+// a posting of the books counts under the doctor of its charge, else that of its bill (server/line-doctor.js)
+const NO_DOCTOR = `v.source='bill' AND ${POSTING_DOCTOR()} IS NULL`;
+const OF_DOCTOR = `v.source='bill' AND ${POSTING_DOCTOR()} = ?`;
 /** The doctor and the payer the doctors' revenue sheet files a posting under: those of the bill, when the posting is a bill's. */
-const SHEET_DOCTOR = `coalesce((SELECT u0.name FROM bills b0 LEFT JOIN encounters e0 ON e0.id=b0.encounter_id LEFT JOIN users u0 ON u0.id=coalesce(b0.doctor_id,e0.doctor_id)
-  WHERE v.source='bill' AND b0.id=v.source_id),'Direct / unassigned')`;
+const SHEET_DOCTOR = `coalesce((SELECT u0.name FROM users u0 WHERE u0.id=${POSTING_DOCTOR()}),'Direct / unassigned')`;
 const SHEET_PAYER = "coalesce((SELECT b0.payer_type FROM bills b0 WHERE v.source='bill' AND b0.id=v.source_id),'')";
 /** A login that reports on one desk only is shown that desk's bills and receipts, whatever the line it came from asked for. */
 const deskOf = (user) => (can(user, V) || can(user, F) || (can(user, R) && can(user, P)) ? null : can(user, P) ? 'pharmacy' : 'reception');
@@ -70,8 +71,8 @@ export const LIST_REPORTS = [
           round(sum(l.credit-l.debit),2) net
         FROM journal_lines l JOIN journal_vouchers v ON v.id=l.voucher_id JOIN accounts a ON a.id=l.account_id
           LEFT JOIN bills b ON b.id=${VOUCHER_BILL} LEFT JOIN encounters e ON e.id=b.encounter_id LEFT JOIN patients p ON p.id=b.patient_id
-          LEFT JOIN users du ON du.id=coalesce(b.doctor_id,e.doctor_id) ${REF_JOIN}
-        WHERE ${w.join(' AND ')} GROUP BY v.voucher_date, coalesce(b.id, -v.id) ORDER BY v.voucher_date, min(v.id) LIMIT 8000`, ...args);
+          LEFT JOIN users du ON du.id=coalesce(l.doctor_id,b.doctor_id,e.doctor_id) ${REF_JOIN}
+        WHERE ${w.join(' AND ')} GROUP BY v.voucher_date, coalesce(b.id, -v.id), l.doctor_id ORDER BY v.voucher_date, min(v.id) LIMIT 8000`, ...args);
       const other = rows.some((r) => r.particulars);
       return { subtitle: 'Recognised revenue from the books, one line a bill and day. Net = gross less discount, free treatment, returns and package adjustments.',
         kpis: [kpi('Lines', rows.length, 'number'), kpi('Gross', sum(rows, 'gross')), kpi('Net', sum(rows, 'net'))],

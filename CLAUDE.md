@@ -64,6 +64,13 @@ anyone (or anything) editing the code.
 - **A charge line is read in one place for the reviews:** `chargeLines()` in `server/report-mgm.js` (whose bill, OP or IP, doctor,
   referred by, billed by, category) — the category-wise and doctor-wise reports read it there in every type, and a summary line
   opens the same report in its detailed type.
+- **A charge on a stay counts under the doctor who ordered it:** the consultant by default, or the duty / emergency doctor chosen
+  on the billing page (bill type IP) or in the ward's charge window. Only a doctor other than the one the stay counts under is
+  kept (`bill_items.doctor_id`, `admission_charges.doctor_id` for every day of a running charge), and its revenue and discount
+  postings carry it (`journal_lines.doctor_id`, written only by `syncBillAccounting()`). Every doctor-wise reading of charge lines
+  or of the books takes the doctor from `server/line-doctor.js` (`LINE_DOCTOR`, `POSTING_DOCTOR`); a reading of whole bills keeps
+  the bill's doctor. A charge's doctor is changed afterwards only with a reason (`PATCH /bills/:id/items/:itemId/doctor`), never on
+  a medicine line. `tools/line-doctor-test.mjs` keeps the figures and their lists together.
 - **A report built on the Report Builder screen never carries SQL.** It is a choice from `DATASETS` in `server/report-builder.js`
   (reception: visits, patients, stays, bills, charge lines, receipts; laboratory: lab tests, result values of released reports, consumables used;
   scans and X-ray: scans from order to released report; pharmacy:

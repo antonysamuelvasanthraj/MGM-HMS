@@ -21,6 +21,7 @@ import { routeBillDiagnostics } from '../bill-diagnostics.js';
 import {visitBillingCategory} from '../payer-context.js';
 import { billVisitLink } from '../bill-visit.js';
 import { chargeGroupKey, receiptCharges } from '../receipt-charges.js';
+import { billDoctorOf, chargeDoctor } from '../line-doctor.js';
 
 /**
  * Once a day is closed its bills and receipts are locked. Only an
@@ -178,7 +179,7 @@ function billView(id) {
        LEFT JOIN referral_sources rf ON rf.id=p.referral_doctor_id
       WHERE b.id=?`, id);
   if (!b) return null;
-  b.items = all('SELECT i.*, vd.name visiting_doctor_name, mb.batch_no, mb.expiry, mb.mrp, m.generic, m.hsn FROM bill_items i LEFT JOIN visiting_doctors vd ON vd.id=i.visiting_doctor_id LEFT JOIN medicine_batches mb ON mb.id=i.batch_id LEFT JOIN medicines m ON m.id=mb.medicine_id WHERE i.bill_id=? ORDER BY i.id', id);
+  b.items = all('SELECT i.*, ld.name line_doctor_name, vd.name visiting_doctor_name, mb.batch_no, mb.expiry, mb.mrp, m.generic, m.hsn FROM bill_items i LEFT JOIN users ld ON ld.id=i.doctor_id LEFT JOIN visiting_doctors vd ON vd.id=i.visiting_doctor_id LEFT JOIN medicine_batches mb ON mb.id=i.batch_id LEFT JOIN medicines m ON m.id=mb.medicine_id WHERE i.bill_id=? ORDER BY i.id', id);
   for(const item of b.items){const amounts=itemMoney(item);const cgst=money(amounts.tax/2);item.print_money={...amounts,cgst,sgst:money(amounts.tax-cgst),igst:0};if(item.admission_charge_id)item.charge_unit=get('SELECT unit FROM admission_charges WHERE id=?',item.admission_charge_id)?.unit;}
   b.referred_by = get(`SELECT o.referred_by FROM bill_items bi JOIN orders o ON o.id=bi.order_id WHERE bi.bill_id=? AND o.referred_by IS NOT NULL ORDER BY bi.id LIMIT 1`, id)?.referred_by || null;
   b.payments = all(`SELECT pm.*, u.name received_by_name FROM payments pm
@@ -444,6 +445,9 @@ billing.post('/bills', requirePerm('billing.create'), h((req) => {
       doctor_id: billingDoctor?.id || null,
       package_id: b.package_id ? num(b.package_id) : null,
     });
+    // on a stay, the doctor chosen is kept on these charges when it is not the doctor the stay's bill counts under
+    // (a duty or emergency doctor who ordered them); otherwise they follow the stay (server/line-doctor.js)
+    const lineDoctor = admission ? chargeDoctor(billingDoctor?.id, billDoctorOf(bid) ?? admission.consultant_id) : null;
     for (const it of items) {
       const svc = it.service_id ? get('SELECT * FROM services WHERE id=?', num(it.service_id)) : null;
       if (it.service_id && !svc) fail(400, 'service_unavailable');
@@ -464,6 +468,7 @@ billing.post('/bills', requirePerm('billing.create'), h((req) => {
         discount_reason: disc > 0 ? String(it.discount_reason || b.discount_reason || '').trim() || null : null, discount_by: disc > 0 ? req.user.id : null,
         patient_pays:b.patient_payable?1:0,
         charge_group: admission ? chargeGroupKey(String(b.request_key)) : null,   // charges raised together on a running stay: money taken with them prints only these
+        doctor_id: lineDoctor,
       });
       if (it.order_id) update('orders', num(it.order_id), { billed: 1 });
     }
@@ -507,6 +512,36 @@ billing.post('/bills', requirePerm('billing.create'), h((req) => {
 }));
 
 billing.post('/bills/:id/route-diagnostics',requirePerm('billing.create'),h(req=>tx(()=>routeBillDiagnostics(req,+req.params.id))));
+
+/**
+ * The doctor one charge on a stay counts under, changed afterwards with a reason: an active doctor, or none (the charge then
+ * counts under the doctor of the stay). The revenue posting moves with it (recalcBill). A line of a daily or hourly charge
+ * changes that charge too, so the days still to come count under the same doctor.
+ */
+billing.patch('/bills/:id/items/:itemId/doctor', requirePerm('billing.edit'), h(req => {
+  const bill = get('SELECT * FROM bills WHERE id=?', +req.params.id);
+  if (!bill || bill.status === 'cancelled') fail(409, 'bill_unavailable');
+  if (bill.bill_type !== 'IP') fail(400, 'line_doctor_on_stay_only');
+  counterFor(req, bill);
+  const line = get('SELECT * FROM bill_items WHERE id=? AND bill_id=?', +req.params.itemId, bill.id) || fail(404, 'bill_item_not_found');
+  if (line.batch_id || line.revenue_head === 'PHARMACY') fail(400, 'line_doctor_not_for_medicines');
+  const reason = String(req.body?.reason || '').trim();
+  if (!reason) fail(400, 'reason_required');
+  const lock = closedDayGuard(req, billDay(bill), reason);
+  const wanted = req.body?.doctor_id ? get("SELECT id FROM users WHERE id=? AND role='doctor' AND active=1", num(req.body.doctor_id)) : null;
+  if (req.body?.doctor_id && !wanted) fail(400, 'active_doctor_required');
+  const doctorId = chargeDoctor(wanted?.id, billDoctorOf(bill.id));
+  if ((line.doctor_id || null) === doctorId) return billView(bill.id);
+  const view = tx(() => {
+    update('bill_items', line.id, { doctor_id: doctorId });
+    if (line.admission_charge_id) update('admission_charges', line.admission_charge_id, { doctor_id: doctorId });
+    recalcBill(bill.id);
+    return billView(bill.id);
+  });
+  emit(req, { topics: TOPICS, event: 'bill.updated', data: view, action: 'bill.line_doctor', entity: 'bills', entityId: bill.id,
+    detail: { line_id: line.id, description: line.description, before: { doctor_id: line.doctor_id || null }, after: { doctor_id: doctorId }, reason, ...lock } });
+  return view;
+}));
 
 billing.patch('/bills/:id/doctor', requirePerm('billing.edit'), h(req => {
   const before = get('SELECT * FROM bills WHERE id=?', +req.params.id);

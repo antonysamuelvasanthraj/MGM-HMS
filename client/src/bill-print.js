@@ -47,7 +47,7 @@ export function mergeLines(items, fallbackStamp = '') {
     const i = raw.created_at || !fallbackStamp ? raw : { ...raw, created_at: fallbackStamp };   // older lines carry no time: use the bill's
     const text = String(i.description || ''), m = text.match(DAY_SUFFIX), base = text.replace(DAY_SUFFIX, '');
     const day = (m && m[2]) || String(i.created_at || '').slice(0, 10);
-    const key = [i.bill_no || '', i.category || '', base.toLowerCase(), Number(i.rate || 0), Number(i.amount) < 0 ? '-' : '+', i.batch_id || '', i.visiting_doctor_id || ''].join('|');
+    const key = [i.bill_no || '', i.category || '', base.toLowerCase(), Number(i.rate || 0), Number(i.amount) < 0 ? '-' : '+', i.batch_id || '', i.visiting_doctor_id || '', i.doctor_id || ''].join('|');   // a charge another doctor ordered on a stay stays a line of its own
     let g = out.get(key);
     if (!g) { g = { ...i, description: base, qty: 0, amount: 0, discount: 0, print_paid: 0, count: 0, days: new Set(), from: day, to: day, daily: !!m }; out.set(key, g); }
     g.qty += Number(i.qty || 0); g.amount += Number(i.amount || 0); g.discount += Number(i.discount || 0); g.print_paid += Number(i.print_paid || 0); g.count++;

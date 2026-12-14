@@ -11,6 +11,7 @@ import { activeAssignment, applyPackage, assignPackage, markPayerPackageExclusio
 import { accrueAdmission, accrueAll, startBedCharge, addCharge, stopCharge, transferBed, endCharges, chargePlan, ipBill, wardChargePlan } from '../ipd-charges.js';
 
 import { admissionForUser, canReadAdmissionClinical } from '../admission-access.js';
+import { billDoctorOf, chargeDoctor } from '../line-doctor.js';
 import { refund, takePayment, tagPayments, tagReceiptRows } from '../payments.js';
 import { collectionPolicy } from '../collection-policy.js';
 import { feeSnapshot } from '../doctor-fees.js';
@@ -821,6 +822,10 @@ ipd.post('/admissions/:id/charges', requireAuth, h((req) => {
     if (start.slice(0, 10) > dateAhead(24)) fail(400, 'charge_start_invalid', { reason: 'future_date' });
   }
   if (b.description !== undefined && b.description !== null) b.description = String(b.description).trim().slice(0, 200);
+  // the doctor who ordered the charge, when it is not the doctor the stay counts under (server/line-doctor.js)
+  const orderedBy = b.doctor_id ? get("SELECT id FROM users WHERE id=? AND role='doctor' AND active=1", num(b.doctor_id)) : null;
+  if (b.doctor_id && !orderedBy) fail(400, 'active_doctor_required');
+  b.doctor_id = chargeDoctor(orderedBy?.id, billDoctorOf(ipBill(a).id) ?? a.consultant_id);
   const cid = tx(() => {
     try { return addCharge(a, b, req.user.id); } catch (e) { fail(e.http || 400, e.message); }
   });

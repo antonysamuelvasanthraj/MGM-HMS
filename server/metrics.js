@@ -16,6 +16,7 @@ import {receiptDeskSql} from './receipt-desk.js';
 import { all, get, one, today, localStamp } from './db.js';
 import { acct, SEGMENTS } from './accounting.js';
 import { setting } from './lib.js';
+import { POSTING_DOCTOR } from './line-doctor.js';
 
 export const r2 = (v) => Math.round((+v + Number.EPSILON) * 100) / 100;
 export const MODE_GROUP = { cash: 'cash', upi: 'upi', debit_card: 'card', credit_card: 'card', card: 'card', bank_transfer: 'bank', cheque: 'bank' };   // cheques are banked: reconciled with bank transfers, never left out of every channel
@@ -66,7 +67,7 @@ function jf(q, extra = []) {
   const w = ['v.voucher_date BETWEEN ? AND ?', ...extra], a = [q.from, q.to];
   if (q.segment) { w.push('l.segment=?'); a.push(q.segment); }
   if (q.category) { w.push('l.category=?'); a.push(q.category); }
-  if (q.doctor_id) { w.push("v.source='bill' AND v.source_id IN (SELECT b.id FROM bills b LEFT JOIN encounters e ON e.id=b.encounter_id WHERE coalesce(b.doctor_id,e.doctor_id)=?)"); a.push(+q.doctor_id); }
+  if (q.doctor_id) { w.push(`v.source='bill' AND ${POSTING_DOCTOR()}=?`); a.push(+q.doctor_id); }
   return { sql: w.join(' AND '), args: a };
 }
 

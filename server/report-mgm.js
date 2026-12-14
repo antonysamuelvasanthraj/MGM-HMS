@@ -8,6 +8,7 @@ import { all, one, today } from './db.js';
 import {receiptDeskSql} from './receipt-desk.js';
 import {collectionPolicy} from './collection-policy.js';
 import { tagReceiptRows } from './payments.js';
+import { LINE_DOCTOR, POSTING_DOCTOR } from './line-doctor.js';
 
 const r2 = (v) => Math.round((+v || 0) * 100) / 100;
 const col = (key, label, type = 'text') => ({ key, label, type });
@@ -61,14 +62,14 @@ export function chargeLines(q, { pharmacy = false } = {}) {
   if (!pharmacy) w.push("b.bill_type<>'PHARM'");
   if (q.encounter_type) { w.push(`${VISIT_SQL}=?`); args.push(q.encounter_type); }
   if (q.user_id) { w.push('coalesce(i.created_by, b.created_by)=?'); args.push(q.user_id); }
-  if (q.x?.no_doctor) w.push('coalesce(b.doctor_id,e.doctor_id) IS NULL');
-  else if (q.doctor_id) { w.push('coalesce(b.doctor_id,e.doctor_id)=?'); args.push(q.doctor_id); }
+  if (q.x?.no_doctor) w.push(`${LINE_DOCTOR()} IS NULL`);
+  else if (q.doctor_id) { w.push(`${LINE_DOCTOR()}=?`); args.push(q.doctor_id); }
   if (q.referral_id) { w.push('(pt.referral_doctor_id=? OR pt.referral_hospital_id=?)'); args.push(q.referral_id, q.referral_id); }
   return all(`SELECT b.id bid, b.bill_no, b.created_at at, ${VISIT_SQL} visit, pt.id patient_id, pt.uhid, pt.name patient,
-      coalesce(b.doctor_id,e.doctor_id) doctor_id, coalesce(d.name,'Direct / unassigned') doctor, coalesce(rd.name, rh.name, '') referred_by, coalesce(u.name,'') billed_by,
+      ${LINE_DOCTOR()} doctor_id, coalesce(d.name,'Direct / unassigned') doctor, coalesce(rd.name, rh.name, '') referred_by, coalesce(u.name,'') billed_by,
       i.category icat, i.description, i.qty, i.amount, i.batch_id, i.discount line_disc, b.discount bill_disc
     FROM bill_items i JOIN bills b ON b.id=i.bill_id JOIN patients pt ON pt.id=b.patient_id
-    LEFT JOIN encounters e ON e.id=b.encounter_id LEFT JOIN users d ON d.id=coalesce(b.doctor_id,e.doctor_id)
+    LEFT JOIN encounters e ON e.id=b.encounter_id LEFT JOIN users d ON d.id=${LINE_DOCTOR()}
     LEFT JOIN users u ON u.id=coalesce(i.created_by, b.created_by)
     LEFT JOIN referral_sources rd ON rd.id=pt.referral_doctor_id LEFT JOIN referral_sources rh ON rh.id=pt.referral_hospital_id
     WHERE ${w.join(' AND ')} ORDER BY b.created_at, b.id, i.id`, ...args)
@@ -84,13 +85,13 @@ const IP_SEGMENTS = ['IP', 'ICU', 'ROOM', 'NURSING', 'PACKAGE'];
 
 /** Net income per treating doctor and department; imaging is shared out by the tests on each bill. */
 export function doctorMatrix({ from, to }) {
-  const lines = all(`SELECT coalesce(u.name,'Direct / unassigned') doctor, coalesce(l.segment,'OTHER') seg, b.id bill_id, b.payer_type,
+  const lines = all(`SELECT coalesce(u.name,'Direct / unassigned') doctor, coalesce(l.segment,'OTHER') seg, b.id bill_id, b.payer_type, l.doctor_id line_doctor,
       sum(CASE WHEN a.subtype='revenue' THEN l.credit-l.debit ELSE 0 END)
         - sum(CASE WHEN a.system_key IN ('discount_allowed','free_treatment','sales_returns','package_adjustment') THEN l.debit-l.credit ELSE 0 END) net
     FROM journal_lines l JOIN journal_vouchers v ON v.id=l.voucher_id JOIN accounts a ON a.id=l.account_id
       LEFT JOIN bills b ON v.source='bill' AND b.id=v.source_id LEFT JOIN encounters e ON e.id=b.encounter_id
-      LEFT JOIN users u ON u.id=coalesce(b.doctor_id,e.doctor_id)
-    WHERE a.type='income' AND v.voucher_date BETWEEN ? AND ? GROUP BY doctor, seg, b.id`, from, to);
+      LEFT JOIN users u ON u.id=coalesce(l.doctor_id,b.doctor_id,e.doctor_id)
+    WHERE a.type='income' AND v.voucher_date BETWEEN ? AND ? GROUP BY doctor, seg, b.id, l.doctor_id`, from, to);
   const byDoctor = new Map();
   const add = (doctor, key, v) => {
     if (!byDoctor.has(doctor)) byDoctor.set(doctor, { doctor, total: 0, ...Object.fromEntries(MATRIX.map(([k]) => [k, 0])) });
@@ -101,7 +102,7 @@ export function doctorMatrix({ from, to }) {
     if (!net) continue;
     if (l.seg === 'IMAGING') {
       const items = l.bill_id ? all(`SELECT coalesce(s.name, bi.description) name, bi.amount FROM bill_items bi LEFT JOIN services s ON s.id=bi.service_id
-        WHERE bi.bill_id=? AND bi.revenue_head='IMAGING' AND bi.amount>0`, l.bill_id) : [];
+        WHERE bi.bill_id=? AND bi.revenue_head='IMAGING' AND bi.amount>0 AND bi.doctor_id IS ?`, l.bill_id, l.line_doctor ?? null) : [];
       const whole = items.reduce((s, i) => s + i.amount, 0);
       if (!whole) { add(l.doctor, 'IMG_OTHER', net); continue; }
       for (const i of items) add(l.doctor, imagingGroup(i.name), net * i.amount / whole);

@@ -202,7 +202,7 @@ export function stayAccount(admissionId, { scope = '' } = {}) {
   return {
     admission: { id: a.id, ip_no: a.ip_no, patient_id: a.patient_id, encounter_id: a.encounter_id, status: a.status, admitted_at: a.admitted_at,
       discharged_at: a.discharged_at || null, financial_category: a.financial_category || 'self', bed_no: a.bed_no || null, bed_class: a.bed_class || null,
-      ward_name: a.ward_name || null, ward_kind: a.ward_kind || null, consultant_name: a.consultant_name || null,
+      ward_name: a.ward_name || null, ward_kind: a.ward_kind || null, consultant_id: a.consultant_id || null, consultant_name: a.consultant_name || null,
       claim: claim ? { claim_no: claim.claim_no, tpa: claim.tpa, status: claim.status } : null },
     running, ip_bill_id: ipBill?.id || null,
     moves: bedMoves(a), charges, ot_cases: ot, bills: billRows, lines, receipts, totals,

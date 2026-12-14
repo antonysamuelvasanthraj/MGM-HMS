@@ -260,7 +260,8 @@ export const stayAccountUnavailable = () => '<section class="card p-4" data-stay
  */
 export function wireStayAccount(root, { stay, patient, after, close = null, addCharge = null, stack = false }) {
   const leave = () => { close?.(); };
-  const stayRef = (s) => ({ id: s.admission.id, patient_name: patient()?.name || '', ip_no: s.admission.ip_no, admitted_at: s.admission.admitted_at });
+  const stayRef = (s) => ({ id: s.admission.id, patient_name: patient()?.name || '', ip_no: s.admission.ip_no, admitted_at: s.admission.admitted_at,
+    consultant_id: s.admission.consultant_id, consultant_name: s.admission.consultant_name });
   // opened on top of a list: the payment window goes on top of that list too, and the list is still there afterwards
   bind(root, 'click', '[data-sa-collect]', (_e, b) => { leave(); return collectBill(+b.dataset.saCollect, after, { stack }); });
   bind(root, 'click', '[data-sa-print]', async (_e, b) => { const { printBill } = await import('./views/bills.js'); return printBill(+b.dataset.saPrint); });
