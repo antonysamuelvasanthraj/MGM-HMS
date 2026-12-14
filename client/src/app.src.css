@@ -155,6 +155,8 @@
     background-image: url("data:image/svg+xml;charset=utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%23526176' stroke-width='1.6'%3E%3Cpath d='M4 6l4 4 4-4'/%3E%3C/svg%3E"); }
   .field-label { @apply block font-label-md text-label-md uppercase tracking-wider text-on-surface-variant mb-1; }
   .field-error { @apply border-danger focus:border-danger focus:ring-danger/25; }
+  /* the function key that reaches a box or a button of a billing desk */
+  .key-hint { @apply ml-1 inline-block rounded border border-outline-variant bg-white px-1 align-middle font-data-mono text-[11px] font-medium normal-case leading-4 tracking-normal text-on-surface-variant; }
 
   /* --- surfaces ----------------------------------------------------- */
   .card {

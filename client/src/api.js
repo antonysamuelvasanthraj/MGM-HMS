@@ -36,6 +36,7 @@ async function request(method, path, body, opts = {}) {
       },
       body: payload,
       signal: timer.signal,
+      ...(opts.keepalive ? { keepalive: true } : {}),   // a word sent while the page is being left still reaches the server
     });
   } catch (e) {
     if (opts.signal?.aborted) throw e;

@@ -127,7 +127,7 @@ export async function newTransfer(after = () => {}, preset = {}) {
       <button type="button" class="btn-secondary btn-sm mt-2" data-add><span class="material-symbols-outlined text-[16px]">add</span> Add medicine</button>
       <p class="text-body-sm text-on-surface-variant mt-1">Type a few letters of the medicine and pick it · Enter moves to Qty · Enter in Qty, or <b>+</b>, adds the next line.</p>
       <label class="field-label mt-3">Reason / notes</label><input class="field" data-reason placeholder="e.g. weekly ward top-up" value="${esc(preset.reason || '')}">
-      <p class="text-body-sm text-on-surface-variant mt-2">${moveNow ? 'Transfer now moves the stock at once: it is approved, issued and received in this one step.'
+      <p class="text-body-sm text-on-surface-variant mt-2">${moveNow ? 'Transfer now moves the stock at once, on your own approval as in-charge or administrator: it is approved, issued and received in this one step. A login without that right moves stock only as an emergency transfer, with a reason.'
         : oneStep() ? 'A request waits for the in-charge, whose approval moves the stock. If it cannot wait, Emergency transfer moves it now, with a reason, and the in-charge approves it afterwards.'
           : 'The request is approved by the in-charge, issued by the sending store and received by the store it goes to.'}</p>`,
     footer: `<button class="btn-secondary" data-close>Cancel</button>${moveNow ? '<button class="btn-primary" data-save="approve">Transfer now</button>'

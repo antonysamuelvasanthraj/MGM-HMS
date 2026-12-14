@@ -69,15 +69,19 @@ export function movesToStore(medicineIds, destination) {
  * Central first), what is issued to this store and not yet received (on_the_way), and what is asked for and not yet issued
  * (asked — those units are still counted in their own store). The transfers themselves are stock papers: they are named only
  * for a login that may read transfers (withTransfers).
+ * A counter passes `held` — the units on the open bills of the other counters, by medicine and store (server/counter-holds.js):
+ * they are taken off every store's figure and named as on_other_bills for this store, so what is offered can be sold.
  */
-export function stockWhere(medicineIds, location, { withTransfers = false } = {}) {
+export function stockWhere(medicineIds, location, { withTransfers = false, held = null } = {}) {
   const list = ids(medicineIds), by = stockByStore(list), moves = movesToStore(list, location), out = {};
+  const free = (id, l, qty) => Math.max(0, units(qty - (held?.[id]?.[l] || 0)));
   for (const id of list) {
     const stores = by[id] || {}, coming = moves[id] || [];
     out[id] = {
       location,
-      here: stores[location] || 0,
-      elsewhere: Object.entries(stores).filter(([l]) => l !== location).map(([l, qty]) => ({ location: l, qty }))
+      here: free(id, location, stores[location] || 0),
+      ...(held ? { on_other_bills: Math.min(units(stores[location] || 0), units(held[id]?.[location] || 0)) } : {}),
+      elsewhere: Object.entries(stores).filter(([l]) => l !== location).map(([l, qty]) => ({ location: l, qty: free(id, l, qty) })).filter((s) => s.qty > 0)
         .sort((a, b) => place(a.location) - place(b.location)),
       on_the_way: units(coming.reduce((t, m) => t + m.on_the_way, 0)),
       asked: units(coming.filter((m) => !m.on_the_way).reduce((t, m) => t + m.qty, 0)),

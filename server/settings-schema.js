@@ -78,6 +78,7 @@ export const SETTINGS = [
   B('pharmacy_due_approval', 'pharmacy', 'Pharmacy due bills need approval', 'Off: the pharmacy desk can leave a bill as due with a reason. On: only a manager or approver can.', '0'),
   B('transfer_self_approve', 'pharmacy', 'The requester may approve their own stock transfer', 'For a pharmacy run by one in-charge. Every step stays in the audit trail.', '1'),
   B('transfer_one_step', 'pharmacy', 'One approval completes a stock transfer', 'On: Approve — or an emergency transfer, with a reason — issues the stock and receives it in the other store in the same step. Off: issue and receipt are separate steps, for a store that hands goods over and has them counted on arrival.', '1'),
+  I('counter_hold_minutes', 'pharmacy', 'Stock on an open bill is kept for (minutes)', 'A medicine put on a bill at a dispensing counter is offered to no other counter until that bill is completed, held or cancelled. A bill nobody has touched for this long gives its stock back; it is checked again when it is completed.', 30, 1, 240),
   B('schedule_h_requires_rx', 'pharmacy', 'Schedule H / H1 / X need a prescription at the counter', 'The prescribing doctor or the paper prescription reference is required.', '1'),
   I('price_alert_high_pct', 'pharmacy', 'Price-rise alert at (%)', 'A GRN rate this much above the last purchase raises a price alert.', 10, 1, 100),
   I('price_alert_escalate_hours', 'pharmacy', 'Escalate an unacknowledged price alert after (hours)', '', 24, 1, 720),

@@ -17,6 +17,8 @@ import { takePayment } from '../payments.js';
 import { newChargeGroup } from '../receipt-charges.js';
 import { postPurchase, postCostOfSale, postStockAdjustment, reverseSource } from '../accounting.js';
 import { LOCATIONS, stockWhere } from '../stock-where.js';
+import { setHold, releaseHold, heldOnBatches, heldByStore, holdersOf, holdKeyOf } from '../counter-holds.js';
+import { publish } from '../realtime.js';
 
 export const pharmacy = Router();
 const TOPICS = ['pharmacy', 'inventory', 'dashboard'];
@@ -109,9 +111,15 @@ pharmacy.get('/medicines', requireAuth, h((req) => {
        FROM medicines m ${w} ORDER BY ${req.query.q ? '(m.name LIKE ? OR m.brand LIKE ? OR m.generic LIKE ?) DESC, ' : ''}m.name LIMIT ?`,
     req.query.location || 'OP', req.query.location || 'OP', req.query.location || 'OP', ...args, ...(req.query.q ? [`${req.query.q}%`, `${req.query.q}%`, `${req.query.q}%`] : []), Math.min(num(req.query.limit, 300), 1000));
   for (const r of rows) r.low = r.stock <= r.reorder_level;
+  // a counter reads what it can sell: units on the open bills of the other counters are kept for those bills (server/counter-holds.js)
+  const held = req.query.hold_key !== undefined && LOCATIONS.includes(req.query.location) ? heldByStore(holdKeyOf(req, req.query.hold_key)) : null;
+  if (held) for (const r of rows) {
+    const kept = Math.min(r.location_stock, held[r.id]?.[req.query.location] || 0);
+    if (kept > 0) { r.location_stock -= kept; r.on_other_bills = kept; }
+  }
   // a counter asks where else each medicine sits, so what its own store lacks can be moved to it (server/stock-where.js)
   if (req.query.where === '1' && LOCATIONS.includes(req.query.location) && (can(req.user, 'pharmacy.view') || can(req.user, 'inventory.view'))) {
-    const where = stockWhere(rows.map((r) => r.id), req.query.location, { withTransfers: can(req.user, 'inventory.view') });
+    const where = stockWhere(rows.map((r) => r.id), req.query.location, { withTransfers: can(req.user, 'inventory.view'), held });
     for (const r of rows) r.where = where[r.id];
   }
   if (req.query.low === '1') return { rows: rows.filter((r) => r.low) };
@@ -125,7 +133,28 @@ pharmacy.get('/medicines', requireAuth, h((req) => {
 pharmacy.get('/stock-where', requireAnyPerm('pharmacy.view', 'inventory.view'), h((req) => {
   if (!LOCATIONS.includes(req.query.location)) fail(400, 'location_invalid');
   const ids = String(req.query.ids || '').split(',').map(Number).filter((n) => Number.isInteger(n) && n > 0).slice(0, 200);
-  return stockWhere(ids, req.query.location, { withTransfers: can(req.user, 'inventory.view') });
+  return stockWhere(ids, req.query.location, { withTransfers: can(req.user, 'inventory.view'),
+    held: req.query.hold_key !== undefined ? heldByStore(holdKeyOf(req, req.query.hold_key)) : null });
+}));
+
+/**
+ * The open bill of a dispensing counter, as it is now: its units are kept for it and offered to no other counter
+ * (server/counter-holds.js). The answer says per batch what is kept; a batch another open bill holds gives only what is left.
+ * Nothing is written to the database — the bill is not yet a bill — so there is no audit row; the other counters are told to
+ * read their stock again.
+ */
+pharmacy.put('/counter-hold', requirePerm('pharmacy.dispense'), h((req) => {
+  const b = req.body || {};
+  if (!LOCATIONS.includes(b.location)) fail(400, 'location_invalid');
+  const r = setHold(req, { key: b.key, location: b.location, lines: b.lines, idle_seconds: b.idle_seconds });
+  if (r.error) fail(r.error === 'hold_key_taken' ? 409 : 400, r.error);
+  if (r.changed) publish(['pharmacy'], 'counter.hold', {});
+  return r;
+}));
+pharmacy.delete('/counter-hold/:key', requirePerm('pharmacy.dispense'), h((req) => {
+  const released = releaseHold(req, req.params.key);
+  if (released) publish(['pharmacy'], 'counter.hold', {});
+  return { released };
 }));
 
 /** Same ingredients, same strengths, same form — a brand that can stand in for another. */
@@ -549,11 +578,17 @@ pharmacy.get('/dispense/queue', requirePerm('pharmacy.view'), h((req) => {
   };
 }));
 
-pharmacy.get('/batches', requireAnyPerm('pharmacy.view', 'inventory.view'), h((req) => all(
-  `SELECT b.*, m.name medicine_name, m.gst_pct,
+pharmacy.get('/batches', requireAnyPerm('pharmacy.view', 'inventory.view'), h((req) => {
+  const rows = all(
+    `SELECT b.*, m.name medicine_name, m.gst_pct,
           cast(julianday(b.expiry) - julianday('now','localtime') AS int) days_to_expiry
      FROM medicine_batches b JOIN medicines m ON m.id=b.medicine_id
-    WHERE b.medicine_id = ? AND b.qty > 0 AND b.location=? AND b.expiry > date('now','localtime') ORDER BY b.expiry, b.id`, num(req.query.medicine_id), req.query.location || 'OP')));
+    WHERE b.medicine_id = ? AND b.qty > 0 AND b.location=? AND b.expiry > date('now','localtime') ORDER BY b.expiry, b.id`, num(req.query.medicine_id), req.query.location || 'OP');
+  // a counter is given what it can sell: a batch on the open bill of another counter gives only what that bill leaves
+  if (req.query.hold_key === undefined) return rows;
+  const kept = heldOnBatches(holdKeyOf(req, req.query.hold_key));
+  return rows.map((b) => { const k = Math.min(b.qty, kept.get(b.id) || 0); return k > 0 ? { ...b, qty: b.qty - k, on_other_bills: k } : b; }).filter((b) => b.qty > 0);
+}));
 
 /**
  * Pharmacy sale. FEFO batch pick unless a batch is named. Creates the bill,
@@ -594,7 +629,9 @@ export function dispense(req, b = {}) {
     if (restricted.length) fail(400, 'prescription_required_for_schedule', { medicines: restricted.map((m) => `${m.name} (Schedule ${m.schedule})`) });
   }
 
-  return tx(() => {
+  // units on the open bill of another counter are kept for that bill: this sale takes only what they leave
+  const ownHold = holdKeyOf(req, b.hold_key), keptElsewhere = heldOnBatches(ownHold);
+  const done = tx(() => {
     const lastItemBefore = one('SELECT coalesce(max(id),0) FROM bill_items');   // lines above this id are the ones this issue adds
     // Recheck current allergies in the write transaction, including held/Rx/ward flows.
     const conflicts=allergyConflicts(patientId,items);
@@ -643,10 +680,13 @@ export function dispense(req, b = {}) {
         : all(`SELECT * FROM medicine_batches WHERE medicine_id=? AND location=? AND qty>0 AND expiry > date('now','localtime')
                 ORDER BY expiry`, med.id, location);
       if (it.batch_id && (!batches[0] || batches[0].medicine_id !== med.id || batches[0].location !== location || batches[0].expiry <= today())) fail(400, 'invalid_or_expired_batch');
-      let remaining = qty;
+      let remaining = qty, kept = 0;
+      const keepers = [];
       for (const batch of batches) {
         if (remaining <= 0 || !batch) break;
-        const take = Math.min(remaining, batch.qty);
+        const forOthers = Math.min(batch.qty, keptElsewhere.get(batch.id) || 0);
+        const take = Math.min(remaining, batch.qty - forOthers);
+        if (forOthers > 0 && take < remaining) { kept += Math.min(forOthers, remaining - Math.max(0, take)); keepers.push(...holdersOf(batch.id, ownHold).map((x) => x.by)); }
         if (take <= 0) continue;
         update('medicine_batches', batch.id, { qty: batch.qty - take });
         insert('stock_moves', {
@@ -671,8 +711,10 @@ export function dispense(req, b = {}) {
         // the counter's store is short: say which store holds the medicine, so it can be moved here (read after this sale's own takes)
         const w = stockWhere([med.id], location)[med.id], named = it.batch_id ? batches[0] : null, moreHere = named && w.here > 0;
         const at = w.elsewhere.map((s) => `${s.location} ${s.qty}`).join(', ');
-        fail(409, 'insufficient_stock', { medicine: med.name, medicine_id: med.id, batch_id: named?.id ?? null, asked: qty, short: remaining, location, here: w.here, elsewhere: w.elsewhere,
+        const by = [...new Set(keepers)].join(', ');
+        fail(409, 'insufficient_stock', { medicine: med.name, medicine_id: med.id, batch_id: named?.id ?? null, asked: qty, short: remaining, location, here: w.here, elsewhere: w.elsewhere, on_other_bills: kept,
           detail: [named ? `${med.name}: batch ${named.batch_no} holds ${named.qty} — ${remaining} short of the ${qty} asked.` : `${med.name}: the ${location} store is ${remaining} short of the ${qty} asked.`,
+            kept > 0 ? `${kept} of its units ${kept === 1 ? 'is' : 'are'} on a bill open at another counter${by ? ` (${by})` : ''} and ${kept === 1 ? 'is' : 'are'} kept for that bill.` : '',
             moreHere ? `Other batches in ${location} hold ${w.here}: add them as another line.` : '',
             at ? `In stock at ${at}${moreHere ? '' : ` — move it to ${location} first`}.` : moreHere ? '' : 'No other store holds it.'].filter(Boolean).join(' ') });
       }
@@ -711,6 +753,8 @@ export function dispense(req, b = {}) {
     });
     return { bill: view, payment, issued, issued_total: money(issued.reduce((t, l) => t + l.amount, 0)), charge_group: chargeGroup };
   });
+  if (ownHold) releaseHold(req, ownHold);   // the bill is made: nothing of it is kept any more (the sale itself told the other counters)
+  return done;
 }
 pharmacy.post('/dispense', requirePerm('pharmacy.dispense'), h((req) => {
   const r = dispense(req, req.body || {});

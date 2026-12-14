@@ -106,6 +106,22 @@ anyone (or anything) editing the code.
   patient (`prescription_patient_mismatch`), a line the pharmacist lowered or removed is never grown back, and only the move the
   pharmacist made at this counter and that was received puts a waiting line on the bill — stock that arrives any other way is shown
   with "Add to the bill". `tools/stock-move-test.mjs` keeps it.
+- **Stock on an open bill is kept for that bill.** The counter tells the server what its bill holds each time it changes
+  (`PUT /pharmacy/counter-hold`, a key of its own per open counter); `server/counter-holds.js` keeps it in memory — working state,
+  never a record, no audit row. Every reading a counter sells from is asked with its `hold_key` and is the stock less what the open
+  bills of the other counters hold (`GET /pharmacy/medicines`, `/batches`, `/stock-where` → `on_other_bills`); a reading without the
+  key is the stock as it is. First come, first kept: a counter asking for held units is given what is left and told who holds the
+  rest, and `dispense()` takes no unit kept for another bill (`insufficient_stock`, `on_other_bills`). A completed, held or cancelled
+  bill, a counter that is left, one that goes silent, and a bill nobody touched for `counter_hold_minutes` give the stock back.
+  **One batch is one line on a bill**, and a line never holds more than its batch gives: more of it grows the line, the rest comes
+  from the next batch (first expiry first), and what the store cannot give is said with the store that holds it.
+  A direct move from the counter ("Transfer now") is for a login with `inventory.approve` (in-charge, administrator); any other login
+  moves stock as an emergency transfer with a reason, or asks. `tools/counter-hold-test.mjs` keeps it.
+- **The billing desks share their aids:** `client/src/desk-aids.js` — the keys (F2 search, F3 patient, F4 payment, F8 hold at the
+  pharmacy, F9 save; `deskKeys()` acts only for the desk in front) and the "cash given / change to return" box (`wireCashGiven()`),
+  at the pharmacy counter, on the billing page (`newBill()`) and in the payment window. The total, the payment and the main button
+  sit in a panel beside the lines and stay in view. **A window's listeners hang on its own dialog, never on `#modal-root`** — that
+  node outlives the window, and a cancelled payment window once saved its payment from the next one.
 - **One approval completes a stock transfer** while `transfer_one_step` is on (the owner's word, 14 Dec 2026): a step asked with
   `complete` — approve, an emergency transfer with its reason, or issue — runs to received in one transaction (`moveTransfer()` in
   `server/routes/inventory.js`), and `now` on `POST /pharmacy/transfers` raises and moves in one act. Who may approve does not

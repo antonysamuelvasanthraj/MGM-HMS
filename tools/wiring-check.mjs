@@ -71,7 +71,8 @@ for (const f of serverFiles.filter((x) => x.includes(`${path.sep}routes${path.se
   const all = [...s.matchAll(/\b[a-zA-Z]+\.(post|patch|put|delete)\(\s*'([^']+)'/g)];
   all.forEach((m, i) => {
     // reads (also the three asked by POST: what a code on a line opens, a built report before it is kept, a counted file before it is posted), counters and chat are not audited
-    if (/auth\/(login|logout)|\/read$|\/use$|staff-work\/chat|sync\/flush|^\/open\/resolve$|^\/report-builder\/preview$|^\/stock\/count\/check$/.test(m[2])) return;
+    // nor is the open bill of a dispensing counter: stock kept for it is working state in memory, never a record (server/counter-holds.js)
+    if (/auth\/(login|logout)|\/read$|\/use$|staff-work\/chat|sync\/flush|^\/open\/resolve$|^\/report-builder\/preview$|^\/stock\/count\/check$|^\/counter-hold/.test(m[2])) return;
     const body = s.slice(m.index, i + 1 < all.length ? all[i + 1].index : s.length);
     if (!AUDITED.test(body)) unaudited.push(`${m[1].toUpperCase()} ${m[2]}  (${rel(f)})`);
   });

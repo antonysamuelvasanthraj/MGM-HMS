@@ -14,6 +14,7 @@ import { busy, apiError } from './views/_kit.js';
 import { can, setting, state, vitalsStation } from './store.js';
 import { openPayerChange, canChangePayer } from './payer-change.js';
 import { mergeLines, mergedNote, mergedDate } from './bill-print.js';
+import { deskKeys, cashGivenHTML, wireCashGiven } from './desk-aids.js';
 
 export const MODES = {
   cash: { label: 'Cash', group: 'money', ref: false },
@@ -79,7 +80,7 @@ function extraFor(mode, patient) {
  *  The window then collects those first; the rest of this bill and other bills with dues are offered below. */
 // stack: open on top of the window that is already showing (a half-filled form) and give it back afterwards
 // purpose: on a running in-patient stay, what the money is — 'advance' (deposit) or 'settlement' (payment of the bill); the desk can change it
-export async function collectBill(billId, after, { mode: preferMode = null, reference: preferRef = '', current = null, stack = false, purpose: purposeHint = null } = {}) {
+export async function collectBill(billId, after, { mode: preferMode = null, reference: preferRef = '', current = null, stack = false, purpose: purposeHint = null, given = '' } = {}) {
   let bill;
   try { bill = await api.get(`/bills/${billId}`); } catch (err) { apiError(err, 'Could not open the bill'); return; }
   if (bill.status === 'cancelled') { toast('This bill is cancelled', 'warning'); return; }
@@ -176,13 +177,14 @@ export async function collectBill(billId, after, { mode: preferMode = null, refe
         <div class="space-y-2" data-lines>${lineHTML(defaultMode, ip ? '' : due0 || '')}</div>
         <div class="flex items-center justify-between gap-2 flex-wrap mt-2">
           <button type="button" class="btn-ghost btn-sm" data-add><span class="material-symbols-outlined text-[16px]">add</span>Add another mode (part cash, part UPI…)</button>
-          <span class="text-body-sm text-on-surface-variant">Enter moves on to Save · Alt+A adds a line · Ctrl+Enter saves</span>
+          <span class="text-body-sm text-on-surface-variant">Enter moves on to Save · Alt+A adds a line · F9 or Ctrl+Enter saves</span>
         </div>
         <div class="mt-2 rounded-lg bg-surface-container-low px-3 py-2 grid grid-cols-3 gap-2 text-center" aria-live="polite">
           <div><div class="font-label-sm text-label-sm uppercase text-on-surface-variant">Money received</div><div class="font-data-mono text-title-md" data-sum-money>—</div></div>
           <div><div class="font-label-sm text-label-sm uppercase text-on-surface-variant">Payer / approved</div><div class="font-data-mono text-title-md" data-sum-other>—</div></div>
           <div><div class="font-label-sm text-label-sm uppercase text-on-surface-variant">Still due</div><div class="font-data-mono text-title-md" data-sum-left>—</div></div>
         </div>
+        <div class="mt-2">${cashGivenHTML()}</div>
         <p class="text-body-md mt-2 hidden rounded-lg border border-warning/50 bg-warning-bg px-3 py-2" data-near role="status"></p>
         <p class="text-body-md text-danger mt-2 hidden" data-error role="alert"></p>
       </div>
@@ -264,6 +266,7 @@ export async function collectBill(billId, after, { mode: preferMode = null, refe
       }
       const q = (s) => root.querySelector(s);
       const host = q('[data-lines]');
+      const dialog = host.closest('[role="dialog"]') || root;
       const setExtra = (line) => {
         const extra = line.querySelector('[data-extra]');
         // Changing the mode re-renders this cell, and modes like cash have no reference
@@ -296,8 +299,11 @@ export async function collectBill(billId, after, { mode: preferMode = null, refe
       const setPurpose = (v) => root.querySelectorAll('[data-purpose]').forEach((el) => { el.checked = el.value === v; });
       root.querySelectorAll('[data-purpose]').forEach((el) => el.addEventListener('change', () => { purposeTouched = true; validate(); }));
       if (purposeHint) setPurpose(purposeHint);
+      // cash given by the patient, and the change to return: for the cash lines of this payment
+      const cash = wireCashGiven(dialog, () => read().filter((l) => l.mode === 'cash').reduce((s, l) => s + l.amount, 0));
+      if (given !== '' && given != null) cash.set(given);   // typed at the counter before the bill was made
       // a slip of a few paise (a mouse wheel over the amount box, a mistyped digit) must not leave a bill "part paid": offer the exact balance
-      root.addEventListener('click', (e) => {
+      dialog.addEventListener('click', (e) => {
         if (!e.target.closest('[data-near-fix]')) return;
         const off = +e.target.closest('[data-near-fix]').dataset.nearFix;
         const box = [...host.querySelectorAll('[data-line]')].filter((l) => MODES[l.querySelector('[data-mode]').value]?.group === 'money').pop()?.querySelector('[data-amount]');
@@ -313,6 +319,7 @@ export async function collectBill(billId, after, { mode: preferMode = null, refe
         q('[data-sum-other]').textContent = money(sumOther, 2);
         q('[data-sum-left]').textContent = ip && left < -0.005 ? `Advance ${money(-left, 2)}` : money(left, 2);
         q('[data-sum-left]').className = `font-data-mono text-title-md ${left < -0.005 ? (ip ? 'text-info' : 'text-danger') : left > 0.005 ? 'text-warning' : 'text-success'}`;
+        cash.paint();
         if (running) {
           // the whole balance, or money for the charges just added, is a payment of the bill; anything else is an advance
           const forCharges = !!current?.charge_group && sumMoney > 0.005 && sumMoney <= currentDue + 0.005;
@@ -381,7 +388,14 @@ export async function collectBill(billId, after, { mode: preferMode = null, refe
         if (why) why.value = 'Patient paid part now; balance approved as due';
         validate();
       });
+      let saving = false;
       const save = async () => {
+        // only the window on the screen saves, and one press saves once
+        if (saving || !host.isConnected) return;
+        saving = true;
+        try { await saveNow(); } finally { saving = false; }
+      };
+      const saveNow = async () => {
         if (!validate()) return;
         const btn = q('[data-save]');
         busy(btn, true, 'Saving');
@@ -438,10 +452,11 @@ export async function collectBill(billId, after, { mode: preferMode = null, refe
         } catch (err) { apiError(err, 'Payment not saved'); busy(btn, false); }
       };
       q('[data-save]').onclick = save;
-      root.addEventListener('keydown', (e) => {
+      dialog.addEventListener('keydown', (e) => {
         if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); save(); }
         if (e.altKey && (e.key === 'a' || e.key === 'A')) { e.preventDefault(); q('[data-add]').click(); }
       });
+      deskKeys(dialog, { F9: () => save() });   // the same key that made the bill takes the money, wherever the cursor is
       // Enter in a payment line never saves by itself: it moves to Save when the line is complete (press Enter again to save),
       // otherwise the cursor goes to what is still missing
       const onward = (e) => {
@@ -522,7 +537,7 @@ export function discountWindow(bill, item, done) {
       amt.addEventListener('input', () => { byPercent = false; pct.value = amt.value === '' ? '' : pctOf(rupees()); hint(); });
       pct.addEventListener('input', () => { byPercent = true; const p = Math.min(100, Math.max(0, +pct.value || 0)); amt.value = pct.value === '' ? '' : Math.round(gross * p) / 100; hint(); });
       hint();
-      root.addEventListener('keydown', (e) => {               // Enter walks the form: amount → reason → approved by → Save
+      (amt.closest('[role="dialog"]') || root).addEventListener('keydown', (e) => {               // Enter walks the form: amount → reason → approved by → Save (this window only)
         if (e.key !== 'Enter' || !e.target.matches('input')) return;
         e.preventDefault();
         const order = [e.target === pct ? pct : amt, q('[data-d-reason]'), q('[data-d-by]'), q('[data-d-save]')];

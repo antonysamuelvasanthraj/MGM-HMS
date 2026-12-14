@@ -253,7 +253,8 @@ export async function newGRN(after, existing = null, scanned = null) {
         const el = addLine(); el.querySelector('select').focus(); totals();
       }
       root.querySelector('[data-add]').onclick = commitAndNew;
-      root.addEventListener('keydown', (e) => { if (e.altKey && e.key.toLowerCase() === 'a') { e.preventDefault(); commitAndNew(); } });
+      // on the window itself: #modal-root outlives it, and Alt+A in a later window must not reach this one
+      (root.querySelector('[role="dialog"]') || root).addEventListener('keydown', (e) => { if (e.altKey && e.key.toLowerCase() === 'a') { e.preventDefault(); commitAndNew(); } });
       const preview = root.querySelector('[data-cost-preview]');
       preview.oninput = (e) => {
         const f = e.target.closest('[data-pv]'); if (!f) return;

@@ -15,8 +15,9 @@ import {
   kpi, spinner, emptyState, debounce, printDocument, todayISO, setting, headCount, on,
 } from './_kit.js';
 import { printReceipt, openNewPatient } from './op-registration.js';
-import { confirmDialog } from '../ui.js';
+import { confirmDialog, uid } from '../ui.js';
 import { showBillingContext } from '../billing-context.js';
+import { keyHint, deskKeys, cashGivenHTML, wireCashGiven } from '../desk-aids.js';
 
 const cart = [];
 // Inpatients are served from the IP store and charged to their running IP bill;
@@ -24,7 +25,10 @@ const cart = [];
 let ipMode = null;               // { admission_id, ip_no } while serving an inpatient
 const store = () => (ipMode ? 'IP' : 'OP');
 /** What one unit of a batch is sold for: the price the server bills, and insists on (the selling price, else the MRP). */
-const priceOf = (b) => b.selling_price || b.mrp || 0;
+// a rate is billed to the paisa and a line is that rate times the quantity (dispense() in server/routes/pharmacy.js): the counter adds up the same way
+const paise = (v) => Math.round((+v + Number.EPSILON) * 100) / 100;
+const priceOf = (b) => paise(b.selling_price || b.mrp || 0);
+const lineAmount = (i) => paise(i.qty * paise(i.rate));
 let patient = null;
 let admissionLookupFailed=false;
 let prescriptionId = null;
@@ -32,6 +36,9 @@ let rxPatientId = null;          // whose prescription is loaded: it is unloaded
 let rxCache = [];
 // prescription lines the counter's store could not give when the prescription was loaded: { rxId, items: [{ item, where }] }
 let waiting = { rxId: null, items: [] };
+let cashBox = null;                // the cash-given box of the counter that is open
+let holdKey = '';                  // this counter's open bill, as the server knows it (server/counter-holds.js)
+let holdSync = () => {};           // tells the server what the bill holds now: those units are kept for it
 
 /** The other stores that hold a medicine, in words: "Central 240 · IP 60". Read from the server's answer (server/stock-where.js). */
 const elsewhereText = (w) => (w?.elsewhere || []).map((s) => `${s.location} ${s.qty}`).join(' · ');
@@ -43,8 +50,11 @@ function whereLine(w, key) {
   if (!w) return '';
   const here = store(), parts = [];
   // a store that holds some of it is short, not empty; stock on its way here has left its store, but it is not "no stock"
-  parts.push(w.here > 0 ? `<span class="pill-warning">Only ${w.here} in the ${here} store</span>`
+  const kept = w.on_other_bills || 0;   // units of this store on a bill open at another counter: kept for that bill
+  parts.push(w.here > 0 ? `<span class="pill-warning">Only ${w.here} ${kept ? 'free ' : ''}in the ${here} store</span>`
+    : kept ? `<span class="pill-warning">None free in the ${here} store</span>`
     : w.elsewhere.length || w.on_the_way > 0 ? `<span class="pill-warning">Not in the ${here} store</span>` : '<span class="pill-danger">No stock in any store</span>');
+  if (kept) parts.push(`<span><b>${kept}</b> on a bill open at another counter — kept for that bill</span>`);
   if (w.elsewhere.length) parts.push(`<span>In stock at ${w.elsewhere.map((s) => `<b>${esc(s.location)} ${s.qty}</b>`).join(' · ')}</span>`);
   else if (w.here > 0) parts.push('<span>No other store holds it.</span>');
   if (w.transfers) for (const tr of w.transfers) parts.push(tr.on_the_way > 0
@@ -62,6 +72,7 @@ export async function mount(ctx) {
   const root = mountPage(ctx, layout({workspace:ctx.route==='/billing-desk'}));
   cart.length = 0; patient = null; prescriptionId = null; ipMode = null; admissionLookupFailed=false;
   waiting = { rxId: null, items: [] };
+  holdKey = uid(12);
   paintSource(root);
 
   async function load() {
@@ -106,7 +117,7 @@ export async function mount(ctx) {
     for (const item of rx.items) {
       if (!item.medicine_id) { unlinked.push(item.drug); continue; }
       if (item.dispensed_qty >= item.qty) continue;
-      const batches = await api.get(`/pharmacy/batches?medicine_id=${item.medicine_id}&location=${store()}`);
+      const batches = await api.get(`/pharmacy/batches?medicine_id=${item.medicine_id}&location=${store()}&hold_key=${holdKey}`);
       if (!batches.length) {
         const { rows: alts } = await api.get(`/pharmacy/medicines/${item.medicine_id}/alternatives${qs({ location: store() })}`).catch(() => ({ rows: [] }));
         if (alts.length) substitutes.push({ item, alts }); else nostock.push(item.medicine_name || item.drug);
@@ -117,7 +128,7 @@ export async function mount(ctx) {
       if (need > 0) { short.push(`${item.medicine_name || item.drug} — ${wanted - need} of ${wanted} in stock`); lacking.push(item); }
     }
     // what this store could not give is kept under the search box with the store that holds it, so it can be moved here
-    const where = lacking.length ? await api.get(`/pharmacy/stock-where${qs({ location: store(), ids: lacking.map((i) => i.medicine_id).join(',') })}`).catch(() => ({})) : {};
+    const where = lacking.length ? await api.get(`/pharmacy/stock-where${qs({ location: store(), ids: lacking.map((i) => i.medicine_id).join(','), hold_key: holdKey })}`).catch(() => ({})) : {};
     waiting = { rxId: rx.id, items: lacking.map((item) => ({ item, where: where[item.medicine_id] || null })) };
     for (const s of substitutes) s.where = where[s.item.medicine_id] || null;   // the prescribed brand may sit in another store
     paintCart(root);
@@ -135,14 +146,14 @@ export async function mount(ctx) {
   const stop = live({ topics: ['pharmacy', 'clinical', 'billing', 'insurance', 'ipd'], events: ['prescription.saved', 'pharmacy.dispensed', 'stock.changed'], load });
   // stock that arrives while a bill is open — a transfer approved or received at another desk — is shown at once: the entry row,
   // the open list and the waiting prescription lines are read again; nothing typed is touched and the bill never changes by itself
-  const off = on(['transfer.updated', 'stock.changed', 'pharmacy.dispensed', 'sales_return.created', 'purchase.received', 'purchase.verified', 'indent.dispensed'],
+  const off = on(['counter.hold', 'transfer.updated', 'stock.changed', 'pharmacy.dispensed', 'sales_return.created', 'purchase.received', 'purchase.verified', 'indent.dispensed'],
     debounce(() => { if (root.isConnected) counter.follow(); }, 400));
-  const dispose = () => { off(); stop(); };
+  const dispose = () => { off(); stop(); counter.offKeys(); counter.offHold(); };
   dispose.ready = stop.ready;   // the billing desk and the router wait for the first load
   return dispose;
 }
 
-const cartTotal = () => cart.reduce((s, i) => s + i.qty * i.rate, 0);
+const cartTotal = () => paise(cart.reduce((s, i) => s + lineAmount(i), 0));
 /**
  * Put a prescription line on the bill from the batches the counter's store holds: earliest expiry first, never more than a
  * batch holds, never more than is still to be given — after what is on the bill for that line already, so a second run adds
@@ -185,13 +196,13 @@ function layout({workspace=false}={}) {
       <a href="/medicines" class="btn-secondary"><span class="material-symbols-outlined text-[18px]">pill</span> Medicine master</a>`,
     body: `
       ${kpiRow([], 4)}
-      <div class="grid grid-cols-1 gap-3 items-start">
-        <div class="space-y-4">
+      <div class="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_340px] gap-3 items-start">
+        <div class="space-y-3 min-w-0 xl:col-start-1">
           ${card({
             title: 'Create sales order', subtitle: 'Customer and doctor, then the medicines, then payment.',
-            body: `<div class="grid grid-cols-1 md:grid-cols-[300px_1fr] gap-3"><div><label class="field-label">Customer *</label><div data-picker></div><button type="button" class="btn-ghost btn-xs mt-1" data-quick-reg><span class="material-symbols-outlined text-[15px]">person_add</span> New patient</button></div>
+            body: `<div class="grid grid-cols-1 md:grid-cols-[300px_1fr] xl:grid-cols-1 2xl:grid-cols-[300px_1fr] gap-3"><div><label class="field-label">Customer * ${keyHint('F3')}</label><div class="flex flex-wrap items-center gap-x-2 gap-y-1"><div class="flex-1 min-w-[220px] max-w-md 2xl:max-w-none 2xl:basis-full" data-picker></div><button type="button" class="btn-ghost btn-xs" data-quick-reg><span class="material-symbols-outlined text-[15px]">person_add</span> New patient</button></div></div>
               <div>
-                <label class="field-label">Order items — add medicine</label>
+                <label class="field-label">Order items — add medicine ${keyHint('F2')}</label>
                 <div class="flex gap-2 items-start">
                   <div class="relative flex-1">
                     <input class="field" data-msearch placeholder="Search medicine (name, generic, code or HSN) — pick it, then enter the quantity" autocomplete="off">
@@ -210,39 +221,42 @@ function layout({workspace=false}={}) {
               <div><label class="field-label">Paper prescription by</label><select class="field" data-rx-doctor><option value="">— outside doctor / OTC —</option>${(state.meta?.doctors || []).filter((d) => d.role === 'doctor').map((d) => `<option value="${d.id}">${esc(d.name)}</option>`).join('')}</select></div>
               <div><label class="field-label">Prescription reference / outside doctor</label><input class="field" data-rx-note placeholder="e.g. Rx dated today, Dr. K. Rao"></div></div>` : ''}`,
           })}
-          ${manualRx() ? '' : tableCard({
-            title: 'Prescriptions waiting', maxHeight: '38vh', id: 'rxq',
-            columns: [{ label: 'Patient' }, { label: 'Doctor' }, { label: 'Items' }, { label: 'Status' }, { label: 'Raised' }, { label: '', width: '120px' }],
-          }).replace('data-rows', 'data-rx')}
+          <section class="card">
+            <header class="px-4 h-12 flex items-center justify-between border-b border-outline-variant">
+              <h2 class="panel-title">Bill</h2>
+              <div class="flex gap-1"><button class="btn-ghost btn-xs" data-held>Held bills</button><button class="btn-ghost btn-xs" data-hold>Hold ${keyHint('F8')}</button><button class="btn-ghost btn-xs" data-cancel-bill title="Discard this unsaved bill. Nothing is billed or stock-moved." ${cart.length||patient?"":"disabled"}>Cancel bill</button><button class="btn-ghost btn-xs" data-clear>New bill</button></div>
+            </header>
+            <div class="max-h-[46vh] overflow-y-auto" data-cart></div>
+          </section>
         </div>
 
-        <section class="card">
-          <header class="px-4 h-12 flex items-center justify-between border-b border-outline-variant">
-            <h2 class="panel-title">Bill</h2>
-            <div class="flex gap-1"><button class="btn-ghost btn-xs" data-held>Held bills</button><button class="btn-ghost btn-xs" data-hold>Hold</button><button class="btn-ghost btn-xs" data-cancel-bill title="Discard this unsaved bill. Nothing is billed or stock-moved." ${cart.length||patient?"":"disabled"}>Cancel bill</button><button class="btn-ghost btn-xs" data-clear>New bill</button></div>
-          </header>
-          <div class="max-h-[46vh] overflow-y-auto" data-cart></div>
-          <div class="p-4 border-t border-outline-variant space-y-2.5">
+        <aside class="card xl:sticky xl:top-[4.5rem] xl:col-start-2 xl:row-start-1 ${manualRx() ? '' : 'xl:row-span-2'}" aria-label="Bill total and payment">
+          <div class="p-4 space-y-2.5">
             <div class="flex items-center justify-between text-body-lg">
               <span class="text-on-surface-variant">Sub-total</span><span class="font-data-mono" data-sub>₹0</span></div>
             <p class="text-body-sm text-on-surface-variant">Medicines are billed at the selling price. Pharmacy discounts are disabled.</p>
             <div class="flex items-center justify-between pt-2 border-t border-outline-variant">
               <span class="font-title-md text-title-md">Bill value</span>
               <span class="font-headline-lg text-headline-lg text-primary" data-total>₹0</span></div>
-            <h3 class="panel-title pt-1">Payment details</h3>
+            <h3 class="panel-title pt-1">Payment details ${keyHint('F4')}</h3>
             <div class="grid grid-cols-3 gap-2 pt-1" data-modes>
               ${[['cash', 'Cash', 'payments'], ['upi', 'UPI', 'qr_code_2'], ['card', 'Card', 'credit_card']]
-                .map(([v, l, i], idx) => `<button type="button" data-v="${v}"
+                .map(([v, l, i], idx) => `<button type="button" data-v="${v}" aria-pressed="${idx === 0}"
                   class="flex items-center justify-center gap-1.5 h-9 rounded border ${idx === 0 ? 'border-primary bg-primary-fixed text-primary' : 'border-outline-variant text-on-surface-variant hover:bg-surface-container-low'}">
                   <span class="material-symbols-outlined text-[16px]">${i}</span>
                   <span class="font-label-md text-label-md">${l}</span></button>`).join('')}
             </div>
             <p class="text-body-sm text-info hidden" data-collection-note></p>
-            <div><label class="field-label">Pharmacy notes</label><textarea class="field" rows="2" data-pharmacy-notes placeholder="Instructions or issue notes — saved with the bill"></textarea></div>
+            ${cashGivenHTML()}
             <button class="btn-primary w-full !h-11" data-dispense>
-              <span class="material-symbols-outlined text-[18px]">medication</span> Dispense & bill</button>
+              <span class="material-symbols-outlined text-[18px]">medication</span> Dispense & bill ${keyHint('F9')}</button>
+            <div><label class="field-label">Pharmacy notes</label><textarea class="field" rows="2" data-pharmacy-notes placeholder="Instructions or issue notes — saved with the bill"></textarea></div>
           </div>
-        </section>
+        </aside>
+        ${manualRx() ? '' : `<div class="min-w-0 xl:col-start-1">${tableCard({
+          title: 'Prescriptions waiting', maxHeight: '38vh', id: 'rxq',
+          columns: [{ label: 'Patient' }, { label: 'Doctor' }, { label: 'Items' }, { label: 'Status' }, { label: 'Raised' }, { label: '', width: '120px' }],
+        }).replace('data-rows', 'data-rx')}</div>`}
       </div>`,
   });
 }
@@ -313,7 +327,7 @@ function wireCounter(root, reload) {
     if (q.length < 2) { asked++; list.classList.add('hidden'); return; }
     const mine = ++asked, at = store();
     // every medicine comes with the other stores that hold it: what this store lacks is moved here from the list
-    const { rows } = await api.get(`/pharmacy/medicines${qs({ q, limit: 20, active: 1, location: at, where: 1 })}`);
+    const { rows } = await api.get(`/pharmacy/medicines${qs({ q, limit: 20, active: 1, location: at, where: 1, hold_key: holdKey })}`);
     if (mine !== asked || at !== store()) return;
     for (const m of rows) { m.stock = m.location_stock; whereOf.set(m.id, m.where); }
     list.innerHTML = rows.length ? rows.map((m) => `<div class="border-b border-outline-variant/60 last:border-0">
@@ -323,7 +337,7 @@ function wireCounter(root, reload) {
           <span class="font-label-lg text-label-lg truncate">${esc(m.name)}${['H', 'H1', 'X'].includes(String(m.schedule || '').toUpperCase()) ? ` <span class="pill-warning" title="Prescription required">Sch ${esc(m.schedule)} · Rx</span>` : ''}</span>
           <span class="font-data-mono text-body-sm" title="Price of the batch that will be dispensed (first expiry)">${money(m.next_price ?? m.mrp ?? 0, 2)}</span></div>
         <div class="text-body-sm text-on-surface-variant">${esc(m.generic || '')} · ${esc(m.form || '')} ·
-          ${store()} stock <span class="${m.stock <= m.reorder_level ? 'text-danger font-semibold' : ''}">${m.stock}${m.stock > 0 && m.stock <= m.reorder_level ? ' (low)' : ''}</span>
+          ${store()} stock <span class="${m.stock <= m.reorder_level ? 'text-danger font-semibold' : ''}">${m.stock}${m.stock > 0 && m.stock <= m.reorder_level ? ' (low)' : ''}</span>${m.stock > 0 && m.on_other_bills ? ` · ${m.on_other_bills} more on another open bill` : ''}
           ${m.next_expiry ? ` · exp ${fmtDate(m.next_expiry)}` : ''}${m.stock > 0 && elsewhereText(m.where) ? ` · also in ${esc(elsewhereText(m.where))}` : ''}</div>
       </button>${m.stock <= 0 ? `${whereLine(m.where, `data-move="${m.id}"`)}<div class="px-3 pb-2 text-body-sm" data-alt-for="${m.id}"></div>` : ''}</div>`).join('') : `<div class="px-3 py-3 text-body-md text-on-surface-variant">No medicine matches “${esc(q)}”.</div>`;
     list.classList.remove('hidden');
@@ -355,7 +369,7 @@ function wireCounter(root, reload) {
       const b = !list.classList.contains('hidden') && first();
       if (b) b.click(); else if (++tries < 10) setTimeout(pick, 120);
       // every match is out of stock here: say so instead of doing nothing
-      else if (!list.classList.contains('hidden') && list.querySelector('[data-m][disabled]')) toast(`Nothing matching “${input.value.trim()}” is in stock in the ${store()} store — the list shows the store that holds it`, 'warning', { title: `Not in the ${store()} store`, timeout: 6000 });
+      else if (!list.classList.contains('hidden') && list.querySelector('[data-m][disabled]')) toast(`Nothing matching “${input.value.trim()}” is free to give in the ${store()} store — the list shows where it sits`, 'warning', { title: `Nothing to give from the ${store()} store`, timeout: 6000 });
     };
     pick();
   });
@@ -387,7 +401,7 @@ function wireCounter(root, reload) {
           try {
             const chosen = subs.map(({ item }, i) => ({ item, id: +el.querySelector(`[name="sub${i}"]:checked`)?.value })).filter((c) => c.id);
             const at = store(), rx = prescriptionId, before = cart.length;
-            const read = await Promise.all(chosen.map((c) => Promise.all([api.get(`/pharmacy/batches?medicine_id=${c.id}&location=${at}`), api.get(`/pharmacy/medicines/${c.id}`)])));
+            const read = await Promise.all(chosen.map((c) => Promise.all([api.get(`/pharmacy/batches?medicine_id=${c.id}&location=${at}&hold_key=${holdKey}`), api.get(`/pharmacy/medicines/${c.id}`)])));
             if (rx !== prescriptionId || at !== store()) { close(); return; }   // another prescription or patient meanwhile
             // nothing is awaited from here on: every line joins the bill together, after what the bill holds for it already
             chosen.forEach((c, i) => takeForRx(c.item, read[i][0], read[i][1]));
@@ -402,7 +416,7 @@ function wireCounter(root, reload) {
 
   // mousedown keeps focus in the search box (so the list stays open); click also comes from Enter and scanners
   list.addEventListener('mousedown', (e) => { if (e.target.closest('[data-m], [data-move], [data-open-transfer]')) e.preventDefault(); });
-  const readWhere = async (ids) => api.get(`/pharmacy/stock-where${qs({ location: store(), ids: [].concat(ids).join(',') })}`);
+  const readWhere = async (ids) => api.get(`/pharmacy/stock-where${qs({ location: store(), ids: [].concat(ids).join(','), hold_key: holdKey })}`);
   /**
    * Stock that sits in another store is moved to this counter's store in the transfer window, opened here over the bill:
    * nothing typed on the bill is lost. Central sends first, as it does everywhere; the window lets another store be chosen.
@@ -473,14 +487,14 @@ function wireCounter(root, reload) {
       const at = store();
       const brought = !quiet && moved?.status === 'received' && moved.destination === at ? new Set((moved.lines || []).map((l) => l.medicine_id)) : new Set();
       if (pending) {
-        const id = pending.m.id, [batches, where] = await Promise.all([api.get(`/pharmacy/batches?medicine_id=${id}&location=${at}`), readWhere(id)]);
-        if (pending?.m.id === id && at === store()) { if (batches.length) pending.batches = batches; pending.where = where[id]; preview(); }
+        const id = pending.m.id, [batches, where] = await Promise.all([api.get(`/pharmacy/batches?medicine_id=${id}&location=${at}&hold_key=${holdKey}`), readWhere(id)]);
+        if (pending?.m.id === id && at === store()) { pending.batches = batches; pending.where = where[id]; preview(); }
       } else if (input.value.trim().length >= 2 && (!quiet || (document.activeElement === input && !list.classList.contains('hidden')))) { search(); if (!quiet) input.focus(); }
       const rx = waiting.rxId;
       if (!waiting.items.length || rx !== prescriptionId) return;
       const mine = waiting.items.filter((x) => brought.has(x.item.medicine_id));
       const [where, ...read] = await Promise.all([readWhere(waiting.items.map((x) => x.item.medicine_id)),
-        ...mine.map((x) => api.get(`/pharmacy/batches?medicine_id=${x.item.medicine_id}&location=${at}`))]);
+        ...mine.map((x) => api.get(`/pharmacy/batches?medicine_id=${x.item.medicine_id}&location=${at}&hold_key=${holdKey}`))]);
       if (waiting.rxId !== rx || prescriptionId !== rx || at !== store()) return;   // another prescription or patient meanwhile
       // nothing is awaited from here on: the bill and the waiting lines change together, and what changed is painted at once
       const added = [];
@@ -504,7 +518,7 @@ function wireCounter(root, reload) {
     const x = waiting.items[+b.dataset.takeRx], rx = waiting.rxId, at = store();
     if (!x || rx !== prescriptionId) return;
     try {
-      const batches = await api.get(`/pharmacy/batches?medicine_id=${x.item.medicine_id}&location=${at}`);
+      const batches = await api.get(`/pharmacy/batches?medicine_id=${x.item.medicine_id}&location=${at}&hold_key=${holdKey}`);
       if (waiting.rxId !== rx || prescriptionId !== rx || at !== store() || !waiting.items.includes(x)) return;
       const before = stillNeeded(x.item), need = before > 0 && batches.length ? takeForRx(x.item, batches) : before;
       paintCart(root);   // at once: what is on the bill is on the screen
@@ -520,7 +534,7 @@ function wireCounter(root, reload) {
   bind(root, 'click', '[data-move-pending]', () => {
     if (!pending) return;
     // what the quantity typed needs beyond every batch this store holds
-    const typed = Math.max(0, Math.floor(+$('[data-newqty]', root).value || 0)), here = pending.batches.reduce((s, x) => s + Math.floor(Number(x.qty) || 0), 0);
+    const typed = Math.max(0, Math.floor(+$('[data-newqty]', root).value || 0)), here = pending.batches.reduce((s, x) => s + freeOf(x), 0);
     moveHere(pending.m.id, Math.max(0, typed - here));
   });
   list.addEventListener('click', async (e) => {
@@ -529,11 +543,11 @@ function wireCounter(root, reload) {
     if (transfer) { openMove(+transfer.dataset.openTransfer); return; }
     const b = e.target.closest('[data-m]');
     if (!b) return;
-    const batches = await api.get(`/pharmacy/batches?medicine_id=${b.dataset.m}&location=${store()}`);
+    const batches = await api.get(`/pharmacy/batches?medicine_id=${b.dataset.m}&location=${store()}&hold_key=${holdKey}`);
     if (!batches.length) {
       // a brand offered from the "same generic" line may have sold out meanwhile: say where it is now
       const w = (await readWhere(b.dataset.m).catch(() => ({})))[b.dataset.m];
-      toast(`No sellable batch in the ${store()} store${elsewhereText(w) ? ` — in stock at ${elsewhereText(w)}` : ''}`, 'warning'); return;
+      toast(`${w?.on_other_bills ? `Nothing left to give in the ${store()} store: ${w.on_other_bills} on a bill open at another counter, kept for that bill` : `No sellable batch in the ${store()} store`}${elsewhereText(w) ? ` — in stock at ${elsewhereText(w)}` : ''}`, 'warning'); search(); return;
     }
     const m = await api.get(`/pharmacy/medicines/${b.dataset.m}`);
     if(patient){
@@ -549,22 +563,104 @@ function wireCounter(root, reload) {
     const quantity=$('[data-newqty]', root);
     quantity.focus();quantity.select();
   });
+  /** Units of a batch on this bill (but for one line), and what the batch can still give this bill. */
+  const onBill = (batchId, except = null) => cart.reduce((t, l) => t + (l.batch_id === batchId && l !== except ? l.qty : 0), 0);
+  const freeOf = (batch) => Math.max(0, Math.floor(Number(batch.qty) || 0) - onBill(batch.id));
+  /**
+   * What is on the bill is kept for it. The server is told each time the bill changes, and once a minute while it is open; it
+   * answers what each batch can give this bill after the open bills of the other counters. A batch that gives less than the
+   * bill holds — another counter put it on a bill first, or the stock has gone — brings its lines down at once, and says why.
+   */
+  let holdSent = '', holdTurn = 0, holdChanged = Date.now();
+  async function sendHold({ again = false } = {}) {
+    const by = new Map();
+    for (const l of cart) if (l.batch_id) by.set(l.batch_id, (by.get(l.batch_id) || 0) + l.qty);
+    const at = store(), lines = [...by].map(([batch_id, qty]) => ({ batch_id, qty })), sig = lines.length ? `${at}|${lines.map((l) => `${l.batch_id}:${l.qty}`).join(',')}` : '';
+    if (sig === holdSent && !(again && sig)) return;
+    if (sig !== holdSent) holdChanged = Date.now();   // the bill was touched: the time it may wait untouched starts again
+    holdSent = sig;
+    const turn = ++holdTurn;
+    try {
+      const r = await api.put('/pharmacy/counter-hold', { key: holdKey, location: at, lines, idle_seconds: Math.round((Date.now() - holdChanged) / 1000) });
+      if (turn !== holdTurn || at !== store()) return;   // the bill changed again meanwhile: the answer to that is the one read
+      const cut = [];
+      let stale = false;
+      for (const a of r.lines || []) {
+        for (const l of cart) if (l.batch_id === a.batch_id && l.stock !== a.free && a.held >= a.asked) { l.stock = a.free; stale = true; }
+        let over = onBill(a.batch_id) - a.held;
+        if (a.held >= a.asked || over <= 0) continue;
+        let name = '';
+        for (let i = cart.length - 1; i >= 0 && over > 0; i--) {
+          const l = cart[i];
+          if (l.batch_id !== a.batch_id) continue;
+          const less = Math.min(l.qty, over);
+          name = l.name; l.qty -= less; over -= less; l.stock = a.free;
+          if (l.qty <= 0) cart.splice(i, 1);
+        }
+        const who = (a.others || []).map((o) => `${o.qty} on the open bill of ${o.by}`).join(', ');
+        cut.push(`${name}: ${a.held ? `only ${a.held}` : 'nothing'} left to give in the ${at} store${who ? ` — ${who}` : ''}`);
+      }
+      if (cut.length) {
+        paintCart(root);
+        toast(cut.join(' · '), 'warning', { title: 'The bill was brought down to what the store can give', timeout: 10000 });
+        afterMove({ quiet: true });
+      } else if (stale && !$('[data-cart]', root).contains(document.activeElement)) paintCart(root);
+    } catch (error) { holdSent = ' '; }   // not told: said again with the next change; the sale itself is checked by the server
+  }
+  holdSync = debounce(() => sendHold(), 200);
+  const beat = setInterval(() => { if (root.isConnected && cart.length) sendHold({ again: true }); }, 50000);
+  // the page is closed or left with a bill open: its stock is given back at once (a browser that dies is found out by its silence)
+  const leave = () => { if (holdSent.trim()) { holdSent = ''; api.del(`/pharmacy/counter-hold/${holdKey}`, { keepalive: true }).catch(() => {}); } };
+  window.addEventListener('pagehide', leave);
+  const offHold = () => { clearInterval(beat); holdSync.cancel(); holdSync = () => {}; window.removeEventListener('pagehide', leave); leave(); };
   let pending = null;
   function preview() {
     const box = $('[data-linepreview]', root);
     if (!pending) { box.innerHTML = '<span class="text-on-surface-variant">Unit price, quantity and line total show here as you enter a line.</span>'; return; }
-    const batch = pending.batches[0], rate = priceOf(batch), qty = Math.max(0, Math.floor(+$('[data-newqty]', root).value || 0));
-    // a quantity above what the batch holds is said before the line is added, with where the rest sits
-    const here = pending.batches.reduce((s, x) => s + Number(x.qty || 0), 0), other = elsewhereText(pending.where), short = qty > batch.qty;
-    box.innerHTML = `<span>Unit price <b class="font-data-mono">${money(rate, 2)}</b></span><span>Qty billed <b class="font-data-mono">${qty}</b></span><span>Line total <b class="font-data-mono">${money(qty * rate, 2)}</b></span><span class="text-on-surface-variant">Batch ${esc(batch.batch_no)} · ${batch.qty} in stock${here > batch.qty ? ` · ${here} in all ${store()} batches` : ''}${other ? ` · also in ${esc(other)}` : ''}</span>${short
-      ? `<span class="pill-warning">This batch holds ${batch.qty} — ${qty - batch.qty} short</span>${here > batch.qty ? `<span>Bill ${batch.qty} from it and add the rest from the next batch as another line.</span>` : ''}${qty > here && other && can('inventory.write') ? `<button type="button" class="btn-secondary btn-xs" data-move-pending>Move more to ${store()}</button>` : ''}` : ''}`;
+    if (!pending.batches.length) {
+      // every unit of it went onto another bill, or out of the store, while it waited here
+      const w = pending.where, other = elsewhereText(w);
+      box.innerHTML = `<span class="pill-warning">Nothing left to give in the ${store()} store</span>${w?.on_other_bills ? `<span><b>${w.on_other_bills}</b> on a bill open at another counter — kept for that bill</span>` : ''}${other ? `<span>In stock at <b>${esc(other)}</b></span>${can('inventory.write') ? `<button type="button" class="btn-secondary btn-xs" data-move-pending>Move to ${store()}</button>` : ''}` : ''}`;
+      return;
+    }
+    // the batch the line comes from: the first that can still give something after what is on this bill
+    const batch = pending.batches.find((x) => freeOf(x) > 0) || pending.batches[0], rate = priceOf(batch), qty = Math.max(0, Math.floor(+$('[data-newqty]', root).value || 0));
+    // a quantity above what the batch gives is said before the line is added, with where the rest comes from
+    const first = freeOf(batch), here = pending.batches.reduce((s, x) => s + freeOf(x), 0), other = elsewhereText(pending.where), short = qty > first;
+    const onThis = pending.batches.reduce((t, x) => t + onBill(x.id), 0);
+    box.innerHTML = `<span>Unit price <b class="font-data-mono">${money(rate, 2)}</b></span><span>Qty billed <b class="font-data-mono">${qty}</b></span><span>Line total <b class="font-data-mono">${money(Math.min(qty, Math.max(first, 0)) * rate, 2)}</b></span><span class="text-on-surface-variant">Batch ${esc(batch.batch_no)} · ${first} to give${here > first ? ` · ${here} in all ${store()} batches` : ''}${onThis ? ` · ${onThis} on this bill already` : ''}${other ? ` · also in ${esc(other)}` : ''}</span>${!here
+      ? `<span class="pill-warning">Nothing more in the ${store()} store${onThis ? ' — what it holds is on this bill' : ''}</span>${other && can('inventory.write') ? `<button type="button" class="btn-secondary btn-xs" data-move-pending>Move more to ${store()}</button>` : ''}`
+      : short ? (qty <= here ? `<span class="pill-info">This batch gives ${first} — the other ${qty - first} come from the next batch, as another line</span>`
+        : `<span class="pill-warning">The ${store()} store can give ${here} — ${qty - here} short</span>${other && can('inventory.write') ? `<button type="button" class="btn-secondary btn-xs" data-move-pending>Move more to ${store()}</button>` : ''}`) : ''}`;
   }
   $('[data-newqty]', root).addEventListener('input', preview);
+  /**
+   * A line is put on the bill from the batches the store can still give, first expiry first. One line a batch: more of a batch
+   * that is on the bill grows its line, it is never a second line; and no line holds more than its batch gives. What the
+   * store cannot give is said, with the store that holds it — nothing is put on the bill that could not be sold.
+   */
   const addLine = () => {
     if (!pending) { toast('Search and pick a medicine first', 'warning'); input.focus(); return; }
-    const qty = Math.max(1, Math.floor(+$('[data-newqty]', root).value || 1)), { m, batches } = pending, batch = batches[0];
-    cart.push({ medicine_id: m.id, name: m.name, qty, rate: priceOf(batch), batch_id: batch.id,
-      batch_no: batch.batch_no, expiry: batch.expiry, stock: batch.qty, batches });
+    const qty = Math.max(1, Math.floor(+$('[data-newqty]', root).value || 1)), { m, batches } = pending;
+    let need = qty;
+    for (const batch of batches) {
+      if (need <= 0) break;
+      const take = Math.min(need, freeOf(batch));
+      if (take <= 0) continue;
+      const same = cart.find((l) => l.batch_id === batch.id && !l.prescription_item_id);
+      if (same) { same.qty += take; same.stock = batch.qty; }
+      else cart.push({ medicine_id: m.id, name: m.name, qty: take, rate: priceOf(batch), batch_id: batch.id,
+        batch_no: batch.batch_no, expiry: batch.expiry, stock: batch.qty, batches });
+      need -= take;
+    }
+    const given = qty - need, other = elsewhereText(pending.where), at = store(), id = m.id;
+    const move = need > 0 && other && can('inventory.write') ? { label: `Move ${need} to ${at}`, run: () => moveHere(id, need) } : undefined;
+    if (!given) {
+      // nothing could be added: the medicine stays in the entry row, so it can be moved here and added
+      toast(`${m.name}: the ${at} store has nothing more to give${batches.some((x) => onBill(x.id)) ? ' — what it holds is on this bill already' : ''}.${other ? ` In stock at ${other}.` : ''}`, 'warning', { timeout: 9000, action: move });
+      preview(); $('[data-newqty]', root).select(); return;
+    }
+    if (need > 0) toast(`${given} of ${m.name} added — the ${at} store is ${need} short of the ${qty} asked.${other ? ` In stock at ${other}.` : ''}`, 'warning', { timeout: 9000, action: move });
     pending = null; input.value = ''; $('[data-newqty]', root).value = ''; preview();
     paintCart(root); input.focus();
   };
@@ -573,16 +669,33 @@ function wireCounter(root, reload) {
   input.addEventListener('input', () => { pending = null; preview(); });
 
   // cart interactions
+  let toldMax = 0;
   bind(root, 'input', '[data-qty]', (e, el) => {
-    const i = +el.closest('[data-line]').dataset.line;
-    cart[i].qty = Math.max(1, +el.value || 1);
-    const amt = el.closest('tr')?.querySelector('[data-amt]'); if (amt) amt.textContent = money(cart[i].qty * cart[i].rate, 2);
+    const i = +el.closest('[data-line]').dataset.line, line = cart[i];
+    let qty = Math.max(1, Math.floor(+el.value || 1));
+    // a line never holds more than its batch can give (after the other lines of that batch on this bill)
+    const max = line.stock == null ? Infinity : Math.max(1, Math.floor(Number(line.stock) || 0) - onBill(line.batch_id, line));
+    if (qty > max) {
+      qty = max; el.value = max;
+      if (Date.now() - toldMax > 4000) { toldMax = Date.now(); toast(`Batch ${line.batch_no} can give ${max}. For more, add ${line.name} again: the rest comes from the next batch, or is moved from the store that holds it.`, 'warning', { timeout: 7000 }); }
+    }
+    cart[i].qty = qty;
+    const amt = el.closest('tr')?.querySelector('[data-amt]'); if (amt) amt.textContent = money(lineAmount(cart[i]), 2);
     paintTotals(root);
   });
   bind(root, 'change', '[data-batch]', (e, el) => {
     const i = +el.closest('[data-line]').dataset.line;
     const b = cart[i].batches?.find((x) => x.id === +el.value);
-    if (b) { cart[i].batch_id = b.id; cart[i].batch_no = b.batch_no; cart[i].expiry = b.expiry; cart[i].rate = priceOf(b); cart[i].stock = b.qty; }
+    if (b) {
+      // the other batch gives what it holds after the lines of it already on this bill
+      const free = Math.floor(Number(b.qty) || 0) - onBill(b.id, cart[i]);
+      if (free <= 0) { toast(`Batch ${b.batch_no} is on this bill in full already`, 'warning'); paintCart(root); return; }
+      if (cart[i].qty > free) toast(`Batch ${b.batch_no} can give ${free}: the line is now ${free}`, 'warning');
+      Object.assign(cart[i], { batch_id: b.id, batch_no: b.batch_no, expiry: b.expiry, rate: priceOf(b), stock: b.qty, qty: Math.min(cart[i].qty, free) });
+      // one line a batch: a line of the same kind that already has this batch takes the quantity
+      const same = cart.find((l, k) => k !== i && l.batch_id === b.id && (l.prescription_item_id || null) === (cart[i].prescription_item_id || null));
+      if (same) { same.qty += cart[i].qty; cart.splice(i, 1); }
+    }
     paintCart(root);
   });
   bind(root, 'click', '[data-rm]', (e, el) => { cart.splice(+el.closest('[data-line]').dataset.line, 1); paintCart(root); });
@@ -626,11 +739,20 @@ function wireCounter(root, reload) {
   };
 
   let mode = 'cash';
+  // cash given and the change to return: shown while cash is taken at this counter (not for an in-patient or a payer)
+  cashBox = wireCashGiven(root, () => (mode === 'cash' && !$('[data-modes]', root).classList.contains('hidden') ? cartTotal() : 0));
+  $('[data-modes]', root).addEventListener('keydown', (e) => {
+    if (!['ArrowLeft', 'ArrowRight'].includes(e.key)) return;
+    const all = $$('[data-modes] [data-v]', root), next = all[(all.indexOf(e.target.closest('[data-v]')) + (e.key === 'ArrowRight' ? 1 : all.length - 1)) % all.length];
+    if (next) { e.preventDefault(); next.click(); next.focus(); }
+  });
   $('[data-modes]', root).onclick = (e) => {
     const b = e.target.closest('[data-v]'); if (!b) return;
     mode = b.dataset.v;
+    cashBox.paint();
     $$('[data-modes] [data-v]', root).forEach((x) => {
       const on = x === b;
+      x.setAttribute('aria-pressed', String(on));
       x.className = x.className.replace(/border-primary bg-primary-fixed text-primary|border-outline-variant text-on-surface-variant hover:bg-surface-container-low/,
         on ? 'border-primary bg-primary-fixed text-primary' : 'border-outline-variant text-on-surface-variant hover:bg-surface-container-low');
     });
@@ -648,13 +770,13 @@ function wireCounter(root, reload) {
         discount: 0,
         notes: $('[data-pharmacy-notes]', root).value.trim(),
         ...(paperRx() ? { rx_doctor_id: +($('[data-rx-doctor]', root)?.value || 0) || undefined, rx_note: $('[data-rx-note]', root)?.value.trim() || undefined } : {}),
-        mode, collect: false,
+        mode, collect: false, hold_key: holdKey,
         items: cart.map((i) => ({ medicine_id: i.medicine_id, qty: i.qty, rate: i.rate, batch_id: i.batch_id, prescription_item_id: i.prescription_item_id })),
       });
       if (ipMode) {
         // An in-patient issue is a charge on the running IP bill, not a pharmacy sale: say what was issued (not the
         // whole IP bill), and give the pharmacy its own paper — the IP bill itself belongs to the billing desk.
-        const lines = cart.map((i) => ({ description: i.name, qty: i.qty, rate: i.rate, batch_no: i.batch_no, expiry: i.expiry, amount: Math.round(i.qty * i.rate * 100) / 100 }));
+        const lines = cart.map((i) => ({ description: i.name, qty: i.qty, rate: i.rate, batch_no: i.batch_no, expiry: i.expiry, amount: lineAmount(i) }));
         const total = Math.round(lines.reduce((t, l) => t + l.amount, 0) * 100) / 100;
         const slip = { name: patient.name, uhid: patient.uhid, ip_no: ipMode.ip_no, bill_no: r.bill.bill_no, lines, total, at: new Date().toLocaleString('en-IN'), by: state.user?.name || '' };
         toast(`${money(total, 2)} of medicines added to in-patient bill ${r.bill.bill_no}. No money is taken at the pharmacy — it is settled at the billing desk.`, 'success', {
@@ -668,7 +790,7 @@ function wireCounter(root, reload) {
         action: { label: 'Print bill', run: () => printBill(r.bill.id) },   // the GST tax invoice is the pharmacy document; no separate receipt
       });
       if (ipMode) { /* handled above */ }
-      else if (r.bill.payer_type === 'self' && r.bill.balance > 0) collectBill(r.bill.id, reload, { mode: mode === 'card' ? 'debit_card' : mode }); // keep the counter's chosen mode
+      else if (r.bill.payer_type === 'self' && r.bill.balance > 0) collectBill(r.bill.id, reload, { mode: mode === 'card' ? 'debit_card' : mode, given: mode === 'cash' ? cashBox.value() : '' }); // keep the counter's chosen mode, and the cash typed there
       else if (r.bill.deferred_collection) toast('Recorded against the patient and payer case / approved due. Collect only the patient share; payer settlement is recorded when received.', 'info');
       ipMode = null;
       $('[data-pharmacy-notes]', root).value = '';
@@ -693,7 +815,16 @@ function wireCounter(root, reload) {
   };
 
   paintCart(root);
-  return { offerSubstitutes, storeChanged, follow: () => afterMove({ quiet: true }) };
+  // the keys of the counter: the same at the reception billing page
+  const focusBox = (sel) => { const el = $(sel, root); if (el) { el.focus(); el.select?.(); } };
+  const offKeys = deskKeys(root, {
+    F2: () => focusBox('[data-msearch]'),
+    F3: () => focusBox('[data-pp-input]'),
+    F4: () => ($('[data-modes]', root).classList.contains('hidden') ? $('[data-dispense]', root) : $('[data-modes] [aria-pressed="true"]', root))?.focus(),
+    F8: () => $('[data-hold]', root).click(),
+    F9: () => { const b = $('[data-dispense]', root); if (!b.disabled) b.click(); },
+  });
+  return { offerSubstitutes, storeChanged, follow: () => afterMove({ quiet: true }), offKeys, offHold };
 }
 
 /** Same rule as the server's bill visibility: a pharmacy-desk login sees pharmacy bills only, never the in-patient bill. */
@@ -742,9 +873,9 @@ function paintCart(root) {
       <td>${i.batches?.length > 1
           ? `<select class="field field-sm" data-batch>${i.batches.map((b) => `<option value="${b.id}" ${b.id === i.batch_id ? 'selected' : ''}>${esc(b.batch_no)} · exp ${fmtDate(b.expiry)} · ${b.qty} left</option>`).join('')}</select>`
           : `<span class="text-body-sm text-on-surface-variant">${esc(i.batch_no)}${i.expiry ? ` · ${fmtDate(i.expiry)}` : ''}</span>`}</td>
-      <td class="num">${money(i.rate, 2)}</td><td class="num">${i.stock ?? '—'}</td>
-      <td class="num"><input class="field field-sm text-center" type="number" min="1" value="${i.qty}" data-qty></td>
-      <td class="num font-data-mono" data-amt>${money(i.qty * i.rate, 2)}</td>
+      <td class="num">${money(paise(i.rate), 2)}</td><td class="num">${i.stock ?? '—'}</td>
+      <td class="num"><input class="field field-sm text-center" type="number" min="1" step="1" ${i.stock == null ? '' : `max="${Math.max(1, Math.floor(i.stock) - cart.reduce((t, l) => t + (l !== i && l.batch_id === i.batch_id ? l.qty : 0), 0))}"`} value="${i.qty}" data-qty aria-label="Quantity of ${esc(i.name)}"></td>
+      <td class="num font-data-mono" data-amt>${money(lineAmount(i), 2)}</td>
       <td><button class="btn-ghost btn-xs" data-rm aria-label="Remove"><span class="material-symbols-outlined text-[15px]">close</span></button></td></tr>`).join('') || '<tr><td colspan="8" class="text-center py-8 text-on-surface-variant">No items yet — search a medicine above, or load a prescription.</td></tr>'}</tbody></table>`;
   paintTotals(root);
 }
@@ -753,6 +884,9 @@ function paintTotals(root) {
   const sub = cartTotal();
   $('[data-sub]', root).textContent = money(sub, 2);
   $('[data-total]', root).textContent = money(sub, 2);
+  if (!cart.length) cashBox?.clear();   // a bill that is done, held or cancelled takes the cash typed for it away
+  else cashBox?.paint();
+  holdSync();                           // what is on the bill now is kept for it; an empty bill keeps nothing
 }
 
 /** The line under the entry row: the store this counter sells from, and how a medicine kept in another store gets here. */
@@ -767,6 +901,7 @@ function showPatient(root, adm = ipMode) {
   paintCancel(root);
   const deferred = ipMode || (patient && patient.payer_type !== 'self');
   $('[data-modes]', root)?.classList.toggle('hidden', !!deferred);
+  cashBox?.paint();
   const note = $('[data-collection-note]', root);
   if (note) {
     note.classList.toggle('hidden', !deferred);
