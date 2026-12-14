@@ -379,11 +379,15 @@ export function setSetting(key, value) {
   settingsCache.set(key, String(value));
 }
 
-/** Everything that changes state goes through here: audit + realtime in one place. */
-export function emit(req, { topics, event, data, action, entity, entityId, detail }) {
+/**
+ * Everything that changes state goes through here: audit + realtime in one place.
+ * `quiet`: one act that changes many records (a posted stock count) keeps an audit row and a sync entry for each of them
+ * and tells the screens once — with the last, which is emitted without `quiet`.
+ */
+export function emit(req, { topics, event, data, action, entity, entityId, detail, quiet = false }) {
   if (action) audit(req, action, entity, entityId, detail);
   queueSync(entity, entityId, action);
-  publish([...new Set([].concat(topics || [], 'audit'))], event, data);
+  if (!quiet) publish([...new Set([].concat(topics || [], 'audit'))], event, data);
 }
 
 function queueSync(entity, entityId, op) {

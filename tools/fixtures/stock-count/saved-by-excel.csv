@@ -1,0 +1,6 @@
+﻿Stock count — fixture. Type the counted quantity in the shaded column Physical Stock; a line left empty is not touched.,,,,,,,,,,
+Batch ID,Medicine Name,Batch Number,Expiry Date,Location,Current Stock,Physical Stock,Purchase Rate,MRP,Adjustment Reason,Remarks
+101,Fixture tablet A 500,FX-A1,2031-01-31,OP,40,38,2,2.8,Shortage,counted on shelf 2
+102,"Fixture syrup B <&> ""60 ml""",0012,2031-02-28,Central,133.5,140,55,77,Excess,
+103,Fixture injection C,1E5,2031-03-31,IP,50,47.5,5.5,7.7,,
+104,Fixture cream D,FX-D4,2031-04-30,OP,12,,9,12.6,,

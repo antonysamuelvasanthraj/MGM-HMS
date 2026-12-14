@@ -100,7 +100,8 @@ const CSS = `<style>
 .bp .cap{font-weight:700;margin:2px 0!important}
 .bp .now{border:1.5px solid #111;padding:5px 8px;margin:2px 0 6px;font-size:13px}
 .bp .fine{font-size:10px;color:#333;margin:4px 0 0!important}
-.bp .sign{display:flex;justify-content:space-between;margin-top:26px}
+.bp .terms{font-size:8.5px;line-height:1.25;color:#333;margin:4px 0 0!important}
+.bp .sign{display:flex;justify-content:space-between;margin-top:22px}
 .bp small{font-size:10px;color:#333}
 .bp tr,.bp .sign,.bp .now,.bp .tot{break-inside:avoid}
 @media (max-width:100mm){.bp .below{display:block}.bp .below>.t{margin-top:6px}}
@@ -147,7 +148,7 @@ function serviceItems(items, { stamp = '', billCol = false } = {}) {
 /** Medicine lines: S.No · Medicine (HSN) · Batch · Expiry · Qty · Rate · (Discount) · GST % · Amount. Every line as sold; a return is its own line. */
 function medicineItems(items, { gst = true } = {}) {
   const lines = items || [], disc = lines.some((i) => Number(i.discount) > 0.005), cols = 7 + (gst ? 1 : 0) + (disc ? 1 : 0);
-  const body = lines.map((i, k) => `<tr><td>${k + 1}</td><td>${esc(cleanName(i.description))}${i.hsn ? ` <small>HSN ${esc(i.hsn)}</small>` : ''}${Number(i.returned_qty) > 0 ? `<br><small>Returned ${Number(i.returned_qty)} — credited / refunded</small>` : ''}</td>
+  const body = lines.map((i, k) => `<tr><td>${k + 1}</td><td>${esc(cleanName(i.description))}${i.hsn ? ` <small style="white-space:nowrap">HSN ${esc(i.hsn)}</small>` : ''}${Number(i.returned_qty) > 0 ? `<br><small>Returned ${Number(i.returned_qty)} — credited / refunded</small>` : ''}</td>
     <td>${esc(i.batch_no || '—')}</td><td>${esc(expiry(i.expiry))}</td><td class="n">${i.qty}</td><td class="n">${money(i.rate, 2)}</td>${disc ? `<td class="n">${Number(i.discount) > 0 ? '− ' + money(i.discount, 2) : ''}</td>` : ''}
     ${gst ? `<td class="n">${Number(i.gst_pct || 0)}%</td>` : ''}<td class="n">${neg(i.print_money?.total ?? i.amount)}</td></tr>`).join('');
   return `<table class="items"><thead><tr><th style="width:38px">S.No</th><th>Medicine</th><th>Batch</th><th>Expiry</th><th class="n">Qty</th><th class="n">Rate</th>${disc ? '<th class="n">Discount</th>' : ''}${gst ? '<th class="n">GST</th>' : ''}<th class="n">Amount</th></tr></thead><tbody>${body || `<tr><td colspan="${cols}" style="text-align:center">No medicines on this bill</td></tr>`}</tbody></table>`;
@@ -249,22 +250,58 @@ function sheet({ title, ref, pairs, now = '', items, receipts, tot, words = '', 
 const inWords = (label, amount) => `<p style="margin-top:5px!important"><b>${esc(label)}:</b> Rupees ${esc(rupeesInWords(amount))}</p>`;
 
 /**
- * Half an A4 sheet (A5 landscape) when the whole document fits on it, a full A4 page otherwise.
- * Measured, not guessed: the sheet is laid out off-screen at the half-sheet's printable width.
+ * How a sheet goes on paper. Half an A4 sheet (A5 landscape) when the whole document fits on it; when it is a little too
+ * tall for that, the same half sheet with everything printed a little smaller (never below SMALLEST), so a short bill is
+ * one half sheet and not two; a full A4 page otherwise.
+ * Measured, not guessed: the sheet is laid out off-screen at the half sheet's printable width — the width printDocument()
+ * prints it at (210 mm less 9 mm on each side) — and, when shrinking, at each size in turn.
  */
-export function fitPaper(html) {
+const HALF_WIDTH = 192, HALF_HEIGHT = 133;                          // mm: the 148 mm sheet less 6 mm top and bottom, and a little slack
+const SMALLEST = 0.8, SIZES = [1, 0.96, 0.92, 0.88, 0.84, SMALLEST];
+export function fitSheet(html, { shrink = true } = {}) {
+  let box = null;
   try {
-    const box = document.createElement('div');
-    box.style.cssText = 'position:absolute;left:-10000px;top:0;visibility:hidden;width:192mm;background:#fff';
+    box = document.createElement('div');
+    box.style.cssText = `position:absolute;left:-10000px;top:0;visibility:hidden;width:${HALF_WIDTH}mm;background:#fff`;
     box.innerHTML = html.replace(/<img[^>]*\/branding\/banner[^>]*>/g, '');
     document.body.appendChild(box);
-    const mm = box.getBoundingClientRect().height * 25.4 / 96;
-    box.remove();
-    return mm <= 131 ? 'A5 landscape' : 'A4';                      // 148 mm sheet less 6 mm top and bottom, and a little slack
-  } catch { return 'A4'; }
+    const sheets = [...box.querySelectorAll('.bp')];
+    for (const zoom of shrink && sheets.length ? SIZES : [1]) {
+      for (const s of sheets) s.style.zoom = zoom === 1 ? '' : String(zoom);
+      if (box.getBoundingClientRect().height * 25.4 / 96 <= HALF_HEIGHT) return { paper: 'A5 landscape', zoom };
+    }
+    return { paper: 'A4', zoom: 1 };
+  } catch { return { paper: 'A4', zoom: 1 }; } finally { box?.remove(); }
 }
-/** Open the print preview for a document built here. */
-export const showDoc = (doc) => printDocument(doc.title, doc.html, { paper: doc.paper || fitPaper(doc.html) });
+/** The paper a document fits at full size: the half sheet, or A4. */
+export const fitPaper = (html) => fitSheet(html, { shrink: false }).paper;
+/**
+ * The images of a sheet — the letterhead logo — are in place before the sheet is measured: an image still on its way has no
+ * width, the letterhead beside it wraps differently, and the paper would be chosen for a sheet shorter than the one printed.
+ * A loaded image is kept, so the next sheet is measured at once. Never waits long, never fails: at worst the sheet is
+ * measured as it was before.
+ */
+const kept = new Map(), missing = new Set();   // image address → the loaded image; addresses that hold no image (no logo uploaded)
+export async function sheetReady(html) {
+  try {
+    const urls = [...new Set([...String(html).matchAll(/<img\b[^>]*?\ssrc="([^"]+)"/g)].map((m) => m[1].replace(/&amp;/g, '&')))]
+      .filter((u) => !u.startsWith('data:') && !u.includes('/branding/banner') && !missing.has(u));   // the banner is never printed on these sheets
+    const waits = urls.filter((u) => !(kept.get(u)?.complete && kept.get(u).naturalWidth)).map((u) => new Promise((done) => {
+      const img = new Image();
+      img.onload = () => { kept.set(u, img); done(); };
+      img.onerror = () => { missing.add(u); done(); };   // no logo uploaded: nothing to wait for, now or at the next print (a new logo has a new address)
+      img.src = u;
+    }));
+    if (waits.length) await Promise.race([Promise.all(waits), new Promise((done) => setTimeout(done, 2000))]);
+  } catch { /* measured without them */ }
+}
+/** Open the print preview for a document built here. The size a half sheet needs travels with the sheet (--half-zoom, read by printDocument on the half sheet only). */
+export async function showDoc(doc) {
+  if (doc.paper) return printDocument(doc.title, doc.html, { paper: doc.paper });
+  await sheetReady(doc.html);
+  const fit = fitSheet(doc.html);
+  return printDocument(doc.title, fit.zoom < 1 ? doc.html.replace(/<div class="bp">/g, `<div class="bp" style="--half-zoom:${fit.zoom}">`) : doc.html, { paper: fit.paper });
+}
 
 /* ------------------------------------------------------------------ documents */
 
@@ -318,7 +355,10 @@ export function billDoc(b, { receipt = null, heading = '' } = {}) {
   const receiptsHtml = scope === 'charges' ? receiptsBlock(sameCharges.length ? sameCharges : mine, { mine: mine.map((p) => p.id), caption: sameCharges.length > mine.length ? 'Receipts for these charges' : 'This receipt', none: 'No money is held against these charges.' })
     : scope === 'account' ? receiptsBlock(mine, { mine: mine.map((p) => p.id), caption: 'This receipt', none: 'This receipt was cancelled.' })
       : receiptsBlock(b.payments, { mine: mine.map((p) => p.id) });
-  const terms = !pharm ? '' : `<p class="fine"><b>Terms:</b> Medicines are taken back only with this bill and as per the pharmacy's return rules. Bills not paid by the due date attract 24% interest. All disputes are subject to local jurisdiction. Prices include GST where applicable.${b.notes ? ` <b>Remark:</b> ${esc(b.notes)}` : ''}</p>`;
+  // what the pharmacist typed for the patient (instructions, a brand given in place of another) is read: it is a line of its
+  // own at the size of the bill, above the terms — only the terms are small print
+  const remark = pharm && b.notes ? `<p class="fine"><b>Remark:</b> ${esc(b.notes)}</p>` : '';
+  const terms = !pharm ? '' : `${remark}<p class="terms"><b>Terms:</b> Medicines are taken back only with this bill and as per the pharmacy's return rules. Bills not paid by the due date attract 24% interest. All disputes are subject to local jurisdiction. Prices include GST where applicable.</p>`;
   const html = sheet({
     title, ref: receipt ? receipt.receipt_no : b.bill_no,
     pairs: [['Patient', b.patient_name], ['Age / gender', ageSex(b)], [receipt ? 'Receipt no' : 'Bill no', receipt ? receipt.receipt_no : b.bill_no],
@@ -329,7 +369,8 @@ export function billDoc(b, { receipt = null, heading = '' } = {}) {
       ...(ip ? stayPairs(b.admission) : []), ...(b.referral_name && !b.referred_by ? [['Referred by', b.referral_name]] : []),
       ...(receipt ? [['Received by', receipt.received_by_name || ''], ['Counter', receipt.counter_name || '']] : [])],
     now, items: scope === 'account' ? '' : pharm ? medicineItems(listed) : serviceItems(listed, { stamp: b.created_at }), receipts: receiptsHtml, tot,
-    words: receipt ? '' : inWords(running ? 'Charges so far in words' : 'Bill total in words', b.total), note: terms + where, by: scope === 'bill' ? b.created_by_name || '' : '',
+    // the pharmacy's terms go under the amount in words, beside the totals box, where the sheet has room: the bill is no taller for them
+    words: (receipt ? '' : inWords(running ? 'Charges so far in words' : 'Bill total in words', b.total)) + terms, note: where, by: scope === 'bill' ? b.created_by_name || '' : '',
     signRight: pharm ? 'Pharmacist / authorised signatory' : receipt ? 'Cashier / authorised signatory' : 'Billing / authorised signatory',
   });
   return { title: `${receipt ? receipt.receipt_no : b.bill_no} — ${b.patient_name || ''}`, html };

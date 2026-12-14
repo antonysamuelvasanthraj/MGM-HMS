@@ -77,6 +77,7 @@ export const SETTINGS = [
   I('stock_gain_limit', 'pharmacy', 'Upward stock correction without the in-charge (₹)', 'A correction that adds stock worth more than this (at purchase rate) needs the right "Approve stock requests". 0 = every upward correction needs it.', 500, 0, 1000000000),
   B('pharmacy_due_approval', 'pharmacy', 'Pharmacy due bills need approval', 'Off: the pharmacy desk can leave a bill as due with a reason. On: only a manager or approver can.', '0'),
   B('transfer_self_approve', 'pharmacy', 'The requester may approve their own stock transfer', 'For a pharmacy run by one in-charge. Every step stays in the audit trail.', '1'),
+  B('transfer_one_step', 'pharmacy', 'One approval completes a stock transfer', 'On: Approve — or an emergency transfer, with a reason — issues the stock and receives it in the other store in the same step. Off: issue and receipt are separate steps, for a store that hands goods over and has them counted on arrival.', '1'),
   B('schedule_h_requires_rx', 'pharmacy', 'Schedule H / H1 / X need a prescription at the counter', 'The prescribing doctor or the paper prescription reference is required.', '1'),
   I('price_alert_high_pct', 'pharmacy', 'Price-rise alert at (%)', 'A GRN rate this much above the last purchase raises a price alert.', 10, 1, 100),
   I('price_alert_escalate_hours', 'pharmacy', 'Escalate an unacknowledged price alert after (hours)', '', 24, 1, 720),

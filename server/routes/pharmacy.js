@@ -16,6 +16,7 @@ import { mergeEdit } from '../edit-merge.js';
 import { takePayment } from '../payments.js';
 import { newChargeGroup } from '../receipt-charges.js';
 import { postPurchase, postCostOfSale, postStockAdjustment, reverseSource } from '../accounting.js';
+import { LOCATIONS, stockWhere } from '../stock-where.js';
 
 export const pharmacy = Router();
 const TOPICS = ['pharmacy', 'inventory', 'dashboard'];
@@ -108,8 +109,23 @@ pharmacy.get('/medicines', requireAuth, h((req) => {
        FROM medicines m ${w} ORDER BY ${req.query.q ? '(m.name LIKE ? OR m.brand LIKE ? OR m.generic LIKE ?) DESC, ' : ''}m.name LIMIT ?`,
     req.query.location || 'OP', req.query.location || 'OP', req.query.location || 'OP', ...args, ...(req.query.q ? [`${req.query.q}%`, `${req.query.q}%`, `${req.query.q}%`] : []), Math.min(num(req.query.limit, 300), 1000));
   for (const r of rows) r.low = r.stock <= r.reorder_level;
+  // a counter asks where else each medicine sits, so what its own store lacks can be moved to it (server/stock-where.js)
+  if (req.query.where === '1' && LOCATIONS.includes(req.query.location) && (can(req.user, 'pharmacy.view') || can(req.user, 'inventory.view'))) {
+    const where = stockWhere(rows.map((r) => r.id), req.query.location, { withTransfers: can(req.user, 'inventory.view') });
+    for (const r of rows) r.where = where[r.id];
+  }
   if (req.query.low === '1') return { rows: rows.filter((r) => r.low) };
   return { rows };
+}));
+
+/**
+ * Where medicines sit, for the counter of one store: what that store holds, every other store that holds them, what is
+ * issued to it and not yet received, and what is asked for it. The transfers are named only to a login that may read them.
+ */
+pharmacy.get('/stock-where', requireAnyPerm('pharmacy.view', 'inventory.view'), h((req) => {
+  if (!LOCATIONS.includes(req.query.location)) fail(400, 'location_invalid');
+  const ids = String(req.query.ids || '').split(',').map(Number).filter((n) => Number.isInteger(n) && n > 0).slice(0, 200);
+  return stockWhere(ids, req.query.location, { withTransfers: can(req.user, 'inventory.view') });
 }));
 
 /** Same ingredients, same strengths, same form — a brand that can stand in for another. */
@@ -302,29 +318,168 @@ pharmacy.post('/stock/adjust', requirePerm('inventory.write'), h((req) => {
   // stock that appears from nowhere is the risky correction: above a small value it is the in-charge's to post
   const gainLimit = settingInt('stock_gain_limit', 500, 0, 1e9);
   const gainValue = money(delta * (batch.purchase_rate || 0));
-  if (delta > 0 && gainValue > gainLimit + 0.005 && !can(req.user, 'inventory.approve'))
+  const incharge = can(req.user, 'inventory.approve');
+  if (delta > 0 && gainNeedsIncharge(gainValue, gainLimit) && !incharge)
     fail(403, 'stock_gain_needs_incharge', { need: 'inventory.approve', limit: gainLimit,
-      detail: `This adds stock worth ${gainValue.toFixed(2)} at purchase rate. Above ${gainLimit} the store in-charge posts the correction.` });
+      detail: gainLimit > 0 ? `This adds stock worth ${gainValue.toFixed(2)} at purchase rate. Above ${gainLimit} the store in-charge posts the correction.` : 'Every correction that adds stock is posted by the store in-charge.' });
+  if (delta > 0 && ofVoidedGrn(batch)) fail(409, 'batch_of_voided_grn', { detail: VOIDED_GRN });
   tx(() => {
-    update('medicine_batches', batch.id, { qty: after });
-    const moveId = insert('stock_moves', {
-      medicine_id: batch.medicine_id, batch_id: batch.id, location: batch.location,
-      move_type: b.move_type || 'adjust', qty: delta, balance_after: after,
-      reason: b.reason, created_by: req.user.id,
-    });
-    postStockAdjustment({ moveId, value: money(delta * batch.purchase_rate),
-      narration: `Stock ${delta > 0 ? 'gain' : 'loss'} ${batch.batch_no} @ ${batch.location}: ${b.reason}` });
-    if (delta < 0) for (const u of all('SELECT * FROM users WHERE active=1')) {
-      if (!['admin','owner','manager','medical_superintendent','pharmacy_admin'].includes(u.role) && !can(u,'inventory.approve')) continue;
-      insert('notifications',{user_id:u.id,level:'warning',title:'Pharmacy stock loss recorded',
-        body:`${batch.batch_no} @ ${batch.location}: ${-delta} units, loss ${money(-delta*batch.purchase_rate)}. ${b.reason}`,
-        link:'/reports?report=pharmacy_stock_losses'});
-    }
+    writeAdjustment({ batch, delta, moveType: b.move_type || 'adjust', reason: b.reason, userId: req.user.id });
+    if (delta < 0) tellStockLoss('Pharmacy stock loss recorded',
+      `${batch.batch_no} @ ${batch.location}: ${-delta} units, loss ${money(-delta*batch.purchase_rate)}. ${b.reason}`);
+    // stock that came in without a GRN, added by a login that is not an in-charge, is told as well
+    else if (!incharge) tellStockLoss('Pharmacy stock added by a correction',
+      `${batch.batch_no} @ ${batch.location}: ${delta} units, worth ${gainValue} at purchase rate. ${b.reason} — ${req.user.name}`, ADJUSTMENTS_REPORT);
+    // the audit row is written with the correction, not after it
+    emit(req, { topics: [...TOPICS, 'accounts'], event: 'stock.changed', data: { batch_id: batch.id, qty: after },
+      action: 'stock.adjust', entity: 'medicine_batches', entityId: batch.id,
+      detail: { before: { qty: batch.qty }, after: { qty: after }, reason: b.reason, location: batch.location } });
   });
-  emit(req, { topics: [...TOPICS, 'accounts'], event: 'stock.changed', data: { batch_id: batch.id, qty: after },
-    action: 'stock.adjust', entity: 'medicine_batches', entityId: batch.id,
-    detail: { before: { qty: batch.qty }, after: { qty: after }, reason: b.reason, location: batch.location } });
   return get('SELECT * FROM medicine_batches WHERE id=?', batch.id);
+}));
+
+/** Stock that comes in without a GRN is the risky correction: above the limit — and always, when the limit is 0 — it is the in-charge's to post. */
+const gainNeedsIncharge = (value, limit) => limit <= 0 || value > limit + 0.005;
+/** A batch of a GRN that was corrected or deleted was emptied with it; the corrected GRN has a batch of its own with the same number. */
+const ofVoidedGrn = (batch) => !!batch.purchase_id && !!get("SELECT 1 FROM purchases WHERE id=? AND status='corrected'", batch.purchase_id);
+const VOIDED_GRN = 'This batch belongs to a GRN that was corrected or deleted, so stock cannot be added to it. Count the batch of the corrected GRN: the line with the same batch number.';
+const ADJUSTMENTS_REPORT = '/reports?report=pharm_adjustments';
+/** A stock correction written to the batch, the stock ledger and the books. Inside a transaction, after every check. */
+function writeAdjustment({ batch, delta, moveType, reason, userId, after = batch.qty + delta }) {
+  update('medicine_batches', batch.id, { qty: after });
+  const moveId = insert('stock_moves', {
+    medicine_id: batch.medicine_id, batch_id: batch.id, location: batch.location,
+    move_type: moveType, qty: delta, balance_after: after, reason, created_by: userId,
+  });
+  postStockAdjustment({ moveId, value: money(delta * batch.purchase_rate),
+    narration: `Stock ${delta > 0 ? 'gain' : 'loss'} ${batch.batch_no} @ ${batch.location}: ${reason}` });
+  return after;
+}
+/** Stock that was lost — or that came in without a GRN — is told to those who answer for the stock. */
+function tellStockLoss(title, body, link = '/reports?report=pharmacy_stock_losses') {
+  for (const u of all('SELECT * FROM users WHERE active=1')) {
+    if (!['admin','owner','manager','medical_superintendent','pharmacy_admin'].includes(u.role) && !can(u,'inventory.approve')) continue;
+    insert('notifications', { user_id: u.id, level: 'warning', title, body, link });
+  }
+}
+
+/* ------------------------------------------------- stock count by file */
+// The count sheet (an Excel file) goes out with what every batch holds and comes back with what was counted. The page only
+// reads the file: every line is checked here, the same way for the preview and for the posting, and a count is posted
+// all together or not at all.
+const COUNT_REASONS = { shortage: ['Shortage', 'loss'], excess: ['Excess', 'adjust'], damage: ['Damage', 'damage'], expiry: ['Expiry', 'expiry'], correction: ['Correction', 'adjust'] };
+const COUNT_LINES = 5000;
+const countText = (v) => String(v ?? '').trim();
+/**
+ * A number as a cell holds it: digits with a decimal point; commas only where they group thousands (1,250 or 1,25,000).
+ * "12,5" is no number here — read with the comma dropped it would be 125, ten times the shelf: it is refused, in words.
+ */
+const cellNumber = (v) => {
+  if (typeof v === 'number') return v;
+  const t = countText(v);
+  if (/^[+-]?(\d+\.?\d*|\.\d+)$/.test(t)) return Number(t);
+  if (/^[+-]?\d{1,3}(,\d{3})+(\.\d+)?$/.test(t) || /^[+-]?\d{1,2}(,\d{2})+,\d{3}(\.\d+)?$/.test(t)) return Number(t.replace(/,/g, ''));
+  return NaN;
+};
+const commaDecimal = (v) => typeof v !== 'number' && /^[+-]?\d+,\d+$/.test(countText(v)) && !Number.isFinite(cellNumber(v));
+/** Excel may rewrite a batch number that looks like a number (0012 → 12 in a CSV): the Batch ID is the key, this only guards a mistyped ID. */
+const sameBatchNo = (a, b) => a === b || a.toLowerCase() === b.toLowerCase() || (a !== '' && b !== '' && Number.isFinite(+a) && Number.isFinite(+b) && +a === +b);
+
+/**
+ * The lines of a counted file, checked exactly as they will be posted; nothing is changed here.
+ * In: [{ batch_id, batch_no, location, was (stock when the file was made), counted, reason, remarks }].
+ * Out, per line: ok (it can be posted) · skip (the count matches: nothing to post) · error + detail in words.
+ */
+function checkCount(user, lines) {
+  if (!Array.isArray(lines)) fail(400, 'count_lines_required');
+  if (lines.length > COUNT_LINES) fail(400, 'too_many_lines', { limit: COUNT_LINES,
+    detail: `the file has ${lines.length} counted lines and one count takes up to ${COUNT_LINES}. Count store by store: download the count sheet of one store at a time.` });
+  const gainLimit = settingInt('stock_gain_limit', 500, 0, 1e9), incharge = can(user, 'inventory.approve'), seen = new Set();
+  const rows = lines.map((r, i) => {
+    const line = { n: i + 1, batch_id: num(r?.batch_id) || null, medicine_name: countText(r?.medicine_name).slice(0, 200), batch_no: countText(r?.batch_no), location: countText(r?.location) };
+    const no = (error, detail) => ({ ...line, ok: false, error, detail });
+    const b = line.batch_id ? get('SELECT b.*, m.name medicine_name FROM medicine_batches b JOIN medicines m ON m.id=b.medicine_id WHERE b.id=?', line.batch_id) : null;
+    if (!b) return no('batch_not_found', 'No batch has this Batch ID. Download a fresh count sheet.');
+    const was = { batch_no: line.batch_no, location: line.location };
+    Object.assign(line, { medicine_name: b.medicine_name, batch_no: b.batch_no, location: b.location, expiry: b.expiry, qty: b.qty });
+    if (seen.has(b.id)) return no('duplicate_line', 'This batch is in the file twice. Keep one line for it.');
+    seen.add(b.id);
+    if (!sameBatchNo(was.batch_no, String(b.batch_no)) || was.location.toLowerCase() !== String(b.location).toLowerCase())
+      return no('batch_mismatch', `Batch ID ${b.id} is batch ${b.batch_no} in ${b.location}, but the file says batch ${was.batch_no || '(empty)'} in ${was.location || '(empty)'}. Do not change Batch ID, Batch Number or Location.`);
+    const typedCount = cellNumber(r.counted);
+    if (!Number.isFinite(typedCount) || typedCount < 0 || typedCount > 1e7)
+      return no('count_invalid', commaDecimal(r.counted) ? `Physical Stock “${countText(r.counted)}” is written with a comma. Write a part quantity with a point: ${countText(r.counted).replace(',', '.')}.` : 'Physical Stock must be a number, zero or more.');
+    const counted = Math.round(typedCount * 1000) / 1000;
+    const delta = Math.round((counted - b.qty) * 1000) / 1000;
+    Object.assign(line, { counted, delta, value: money(delta * (b.purchase_rate || 0)) });
+    if (delta === 0) return { ...line, ok: true, skip: true, detail: 'The count matches the stock: nothing to post.' };
+    const then = cellNumber(r.was);
+    if (commaDecimal(r.was))
+      return no('sheet_number_unreadable', `Current Stock reads “${countText(r.was)}”: this file writes part quantities with a comma (a CSV saved on a computer set that way). Save the count sheet as an Excel Workbook (.xlsx) and upload that.`);
+    if (!Number.isFinite(then) || Math.abs(then - b.qty) > 0.0005)
+      return no('stock_changed', `Stock was ${Number.isFinite(then) ? then : countText(r.was) || '(empty)'} when the count sheet was made and is ${b.qty} now — sold, received or moved since. Count this batch again on a fresh count sheet.`);
+    const typed = countText(r.reason).toLowerCase(), word = typed || (delta < 0 ? 'shortage' : 'excess'), reason = Object.hasOwn(COUNT_REASONS, word) ? COUNT_REASONS[word] : null;
+    if (!reason) return no('reason_invalid', 'Adjustment Reason must be Shortage, Excess, Damage, Expiry or Correction — or left empty.');
+    if (delta > 0 && reason[1] !== 'adjust') return no('reason_direction', `The count is higher than the stock, so the reason cannot be ${reason[0]}: use Excess or Correction.`);
+    if (delta < 0 && reason[0] === 'Excess') return no('reason_direction', 'The count is lower than the stock, so the reason cannot be Excess: use Shortage, Damage, Expiry or Correction.');
+    if (delta > 0 && ofVoidedGrn(b)) return no('batch_of_voided_grn', VOIDED_GRN);
+    if (delta > 0 && gainNeedsIncharge(line.value, gainLimit) && !incharge)
+      return no('stock_gain_needs_incharge', gainLimit > 0 ? `Adds stock worth ₹${line.value.toFixed(2)} at purchase rate. Above ₹${gainLimit} the store in-charge posts the count.` : 'Adds stock: a count that adds stock is posted by the store in-charge.');
+    return { ...line, ok: true, skip: false, reason: reason[0], move_type: reason[1], remarks: countText(r.remarks).slice(0, 300) };
+  });
+  // the lines of a count that add stock are one correction: worth more than the limit together, they are the in-charge's to post
+  const gains = rows.filter((r) => r.ok && !r.skip && r.delta > 0), together = money(gains.reduce((s, r) => s + r.value, 0));
+  if (!incharge && gains.length > 1 && together > gainLimit + 0.005)
+    for (const r of gains) Object.assign(r, { ok: false, error: 'stock_gain_needs_incharge',
+      detail: `The ${gains.length} lines of this count that add stock are worth ₹${together.toFixed(2)} together at purchase rate. Above ₹${gainLimit} the store in-charge posts them.` });
+  return rows;
+}
+const countTotals = (rows) => {
+  const post = rows.filter((r) => r.ok && !r.skip), up = post.filter((r) => r.delta > 0), down = post.filter((r) => r.delta < 0);
+  return { lines: rows.length, ready: post.length, unchanged: rows.filter((r) => r.skip).length, refused: rows.filter((r) => !r.ok).length,
+    added: Math.round(up.reduce((s, r) => s + r.delta, 0) * 1000) / 1000, added_value: money(up.reduce((s, r) => s + r.value, 0)),
+    removed: Math.round(-down.reduce((s, r) => s + r.delta, 0) * 1000) / 1000, removed_value: money(-down.reduce((s, r) => s + r.value, 0)) };
+};
+
+/** The batches a count can correct, for the count sheet — never cut short: every batch that holds stock, and (zero=1) those sold out but not yet expired. */
+pharmacy.get('/stock/count-sheet', requirePerm('inventory.write'), h((req) => {
+  // a batch emptied with its GRN (corrected or deleted) is never offered as sold out: the corrected GRN has a batch of its own beside it
+  const where = [req.query.zero === '1' ? "(b.qty > 0 OR (b.expiry >= date('now','localtime') AND NOT EXISTS (SELECT 1 FROM purchases p WHERE p.id=b.purchase_id AND p.status='corrected')))" : 'b.qty > 0'], args = [];
+  if (req.query.location) { if (!LOCATIONS.includes(req.query.location)) fail(400, 'location_invalid'); where.push('b.location=?'); args.push(req.query.location); }
+  return { rows: all(`SELECT b.id, m.name medicine_name, m.form, m.rack, b.batch_no, b.expiry, b.location, b.qty, b.purchase_rate, b.mrp
+      FROM medicine_batches b JOIN medicines m ON m.id=b.medicine_id WHERE ${where.join(' AND ')}
+     ORDER BY b.location, m.name COLLATE NOCASE, b.expiry, b.id`, ...args),
+    reasons: Object.values(COUNT_REASONS).map((r) => r[0]), gain_limit: settingInt('stock_gain_limit', 500, 0, 1e9), may_post_gain: can(req.user, 'inventory.approve'), max_lines: COUNT_LINES };
+}));
+
+/** What posting this counted file would do, line by line. Changes nothing. */
+pharmacy.post('/stock/count/check', requirePerm('inventory.write'), h((req) => {
+  const rows = checkCount(req.user, req.body?.lines);
+  return { rows, totals: countTotals(rows) };
+}));
+
+/** Post a counted file: every line sent is checked again here, and all of them are posted together or none is. */
+pharmacy.post('/stock/count/post', requirePerm('inventory.write'), h((req) => {
+  const rows = checkCount(req.user, req.body?.lines), totals = countTotals(rows), todo = rows.filter((r) => r.ok && !r.skip);
+  if (totals.refused) fail(409, 'stock_count_refused', { rows, totals,
+    detail: `${totals.refused} line${totals.refused > 1 ? 's' : ''} can no longer be posted. Nothing was posted — look at the lines marked and post again.` });
+  if (!todo.length) fail(400, 'stock_count_empty', { detail: 'No line of the file differs from the stock.' });
+  const note = (r) => `Stock count · ${r.reason}${r.remarks ? ` — ${r.remarks}` : ''}`;
+  tx(() => {
+    for (const r of todo) writeAdjustment({ batch: get('SELECT * FROM medicine_batches WHERE id=?', r.batch_id), delta: r.delta, after: r.counted, moveType: r.move_type, reason: note(r), userId: req.user.id });
+    const short = todo.filter((r) => r.delta < 0), up = todo.filter((r) => r.delta > 0);
+    // one notice for the whole count, not one for every batch
+    if (short.length) tellStockLoss('Pharmacy stock count posted with losses',
+      `${short.length} batch${short.length > 1 ? 'es' : ''} short by ${totals.removed} units, loss ${totals.removed_value} at purchase rate. Posted by ${req.user.name}.`);
+    // stock that came in without a GRN, added by a login that is not an in-charge, is told as well
+    if (up.length && !can(req.user, 'inventory.approve')) tellStockLoss('Pharmacy stock count added stock',
+      `${up.length} batch${up.length > 1 ? 'es' : ''} up by ${totals.added} units, worth ${totals.added_value} at purchase rate. Posted by ${req.user.name}.`, ADJUSTMENTS_REPORT);
+    // the audit row of every batch is written with the count, not after it; the screens are told once, with the last of them
+    todo.forEach((r, i) => emit(req, { topics: [...TOPICS, 'accounts'], event: 'stock.changed', data: { batch_id: r.batch_id, qty: r.counted },
+      action: 'stock.adjust', entity: 'medicine_batches', entityId: r.batch_id, quiet: i < todo.length - 1,
+      detail: { before: { qty: r.qty }, after: { qty: r.counted }, reason: note(r), location: r.location, source: 'stock_count' } }));
+  });
+  return { posted: todo.length, totals, rows: rows.map((r) => (r.ok && !r.skip ? { ...r, posted: true } : r)) };
 }));
 
 /* ------------------------------------------------------- dispensing / POS */
@@ -477,7 +632,10 @@ export function dispense(req, b = {}) {
       if (!med) fail(400, `unknown_medicine_${it.medicine_id}`);
       if (!med.active) fail(409, 'medicine_archived');
       // a different brand against a prescription line must be a true equivalent (same composition and form)
-      const rxLine = it.prescription_item_id ? get('SELECT * FROM prescription_items WHERE id=?', num(it.prescription_item_id)) : null;
+      const rxLine = it.prescription_item_id ? get(`SELECT pi.*, p.patient_id rx_patient_id FROM prescription_items pi JOIN prescriptions p ON p.id=pi.prescription_id
+        WHERE pi.id=?`, num(it.prescription_item_id)) : null;
+      // a prescription line is given — and marked as given — only for the patient it was written for
+      if (rxLine && rxLine.rx_patient_id !== patientId) fail(400, 'prescription_patient_mismatch');
       const prescribed = rxLine?.medicine_id && rxLine.medicine_id !== med.id ? get('SELECT * FROM medicines WHERE id=?', rxLine.medicine_id) : null;
       if (prescribed && (!equivalenceKey(med) || equivalenceKey(med) !== equivalenceKey(prescribed))) fail(409, 'not_an_equivalent_brand', { prescribed: prescribed.name, given: med.name });
       const batches = it.batch_id
@@ -509,7 +667,15 @@ export function dispense(req, b = {}) {
         });
         remaining -= take;
       }
-      if (remaining > 0) fail(409, 'insufficient_stock', { medicine: med.name, short: remaining });
+      if (remaining > 0) {
+        // the counter's store is short: say which store holds the medicine, so it can be moved here (read after this sale's own takes)
+        const w = stockWhere([med.id], location)[med.id], named = it.batch_id ? batches[0] : null, moreHere = named && w.here > 0;
+        const at = w.elsewhere.map((s) => `${s.location} ${s.qty}`).join(', ');
+        fail(409, 'insufficient_stock', { medicine: med.name, medicine_id: med.id, batch_id: named?.id ?? null, asked: qty, short: remaining, location, here: w.here, elsewhere: w.elsewhere,
+          detail: [named ? `${med.name}: batch ${named.batch_no} holds ${named.qty} — ${remaining} short of the ${qty} asked.` : `${med.name}: the ${location} store is ${remaining} short of the ${qty} asked.`,
+            moreHere ? `Other batches in ${location} hold ${w.here}: add them as another line.` : '',
+            at ? `In stock at ${at}${moreHere ? '' : ` — move it to ${location} first`}.` : moreHere ? '' : 'No other store holds it.'].filter(Boolean).join(' ') });
+      }
       if (it.prescription_item_id) {
         const pi = get('SELECT * FROM prescription_items WHERE id=?', num(it.prescription_item_id));
         if (pi) update('prescription_items', pi.id, { dispensed_qty: (pi.dispensed_qty || 0) + qty });

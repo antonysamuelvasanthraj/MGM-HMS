@@ -40,7 +40,8 @@ let lists=0;
 for(const file of fs.readdirSync('server/routes')){
  const prefix=({patients:'/patients',pharmacy:'/pharmacy',inventory:'/pharmacy','ward-replacements':'/pharmacy',ipd:'/ipd'})[file.replace('.js','')]||'';
  for(const m of fs.readFileSync('server/routes/'+file,'utf8').matchAll(/\.get\('([^']+)'/g)){
-  if(!m[1].includes(':')&&m[1]!=='/portal/me'&&m[1]!=='/allergy-check'){await call(prefix+m[1]);lists++;}   // /portal/me answers patient sessions only (tested below)
+  // /portal/me answers patient sessions only (tested below); /stock-where is asked for one store and refuses without it (tools/stock-move-test.mjs)
+  if(!m[1].includes(':')&&m[1]!=='/portal/me'&&m[1]!=='/allergy-check'&&m[1]!=='/stock-where'){await call(prefix+m[1]);lists++;}
  }
 }
 const meta=await call('/meta');const doctor=meta.doctors.find(d=>d.role==='doctor');

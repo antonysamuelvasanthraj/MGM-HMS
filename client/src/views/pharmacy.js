@@ -12,7 +12,7 @@ import {
   page, eyebrow, liveChip, card, kpiRow, tableCard, live, mountPage, patientPicker,
   apiError, busy, api, qs, state, can, navigate,
   $, $$, esc, bind, toast, modal, renderRows, pill, money, moneyPlain, fmtDate, fmtTime, ago,
-  kpi, spinner, emptyState, debounce, printDocument, todayISO, setting, headCount,
+  kpi, spinner, emptyState, debounce, printDocument, todayISO, setting, headCount, on,
 } from './_kit.js';
 import { printReceipt, openNewPatient } from './op-registration.js';
 import { confirmDialog } from '../ui.js';
@@ -23,14 +23,46 @@ const cart = [];
 // everyone else from the OP store on a pharmacy bill.
 let ipMode = null;               // { admission_id, ip_no } while serving an inpatient
 const store = () => (ipMode ? 'IP' : 'OP');
+/** What one unit of a batch is sold for: the price the server bills, and insists on (the selling price, else the MRP). */
+const priceOf = (b) => b.selling_price || b.mrp || 0;
 let patient = null;
 let admissionLookupFailed=false;
 let prescriptionId = null;
+let rxPatientId = null;          // whose prescription is loaded: it is unloaded when someone else becomes the customer
 let rxCache = [];
+// prescription lines the counter's store could not give when the prescription was loaded: { rxId, items: [{ item, where }] }
+let waiting = { rxId: null, items: [] };
+
+/** The other stores that hold a medicine, in words: "Central 240 · IP 60". Read from the server's answer (server/stock-where.js). */
+const elsewhereText = (w) => (w?.elsewhere || []).map((s) => `${s.location} ${s.qty}`).join(' · ');
+/**
+ * Under a medicine the counter's store does not hold: the store that holds it, what is already asked for or on its way
+ * here, and the button that moves it. `key` names the medicine for the click (data-move / data-move-rx).
+ */
+function whereLine(w, key) {
+  if (!w) return '';
+  const here = store(), parts = [];
+  // a store that holds some of it is short, not empty; stock on its way here has left its store, but it is not "no stock"
+  parts.push(w.here > 0 ? `<span class="pill-warning">Only ${w.here} in the ${here} store</span>`
+    : w.elsewhere.length || w.on_the_way > 0 ? `<span class="pill-warning">Not in the ${here} store</span>` : '<span class="pill-danger">No stock in any store</span>');
+  if (w.elsewhere.length) parts.push(`<span>In stock at ${w.elsewhere.map((s) => `<b>${esc(s.location)} ${s.qty}</b>`).join(' · ')}</span>`);
+  else if (w.here > 0) parts.push('<span>No other store holds it.</span>');
+  if (w.transfers) for (const tr of w.transfers) parts.push(tr.on_the_way > 0
+    ? `<span>On the way from ${esc(tr.source)}: <b>${tr.on_the_way}</b></span><button type="button" class="btn-secondary btn-xs" data-open-transfer="${tr.id}">${can('inventory.write') ? 'Receive' : 'Open'} ${esc(tr.transfer_no)}</button>`
+    : `<span>Asked from ${esc(tr.source)}: <b>${tr.qty}</b> — ${tr.status === 'approved' ? 'approved, not yet issued' : 'waits for approval'}</span><button type="button" class="btn-secondary btn-xs" data-open-transfer="${tr.id}">Open ${esc(tr.transfer_no)}</button>`);
+  else {
+    if (w.on_the_way > 0) parts.push(`<span>On the way to ${here}: <b>${w.on_the_way}</b> — not yet received</span>`);
+    if (w.asked > 0) parts.push(`<span>Asked for ${here}: <b>${w.asked}</b> — not yet moved</span>`);
+  }
+  if (w.elsewhere.length) parts.push(can('inventory.write') ? `<button type="button" class="btn-primary btn-xs" ${key}>Move to ${here}</button>` : `<span class="text-on-surface-variant">Ask the store to move it to ${here}.</span>`);
+  return `<div class="px-3 pb-1.5 text-body-sm flex flex-wrap items-center gap-x-2 gap-y-1">${parts.join('')}</div>`;
+}
 
 export async function mount(ctx) {
   const root = mountPage(ctx, layout({workspace:ctx.route==='/billing-desk'}));
   cart.length = 0; patient = null; prescriptionId = null; ipMode = null; admissionLookupFailed=false;
+  waiting = { rxId: null, items: [] };
+  paintSource(root);
 
   async function load() {
     if(patient){
@@ -56,7 +88,7 @@ export async function mount(ctx) {
     if (ctx.query.rx) { $(`[data-rx] tr[data-id="${+ctx.query.rx}"] [data-load-rx]`, root)?.click(); ctx.query.rx = null; }
   }
 
-  const offerSubstitutes = wireCounter(root, load);
+  const counter = wireCounter(root, load);
   bind(root, 'click', '[data-print-rx]', (e,b) => {
     const r = rxCache.find(x => x.id === +b.closest('tr').dataset.id);
     if (r) printPatientPrescription(r.patient_id, r.id);
@@ -66,10 +98,11 @@ export async function mount(ctx) {
     if (!rx) return;
     patient = await api.get(`/patients/${rx.patient_id}`);admissionLookupFailed=false;
     $('[data-pharmacy-notes]', root).value = '';
-    prescriptionId = rx.id;
+    prescriptionId = rx.id; rxPatientId = rx.patient_id;
     ipMode = rx.admission_id ? { admission_id: rx.admission_id, ip_no: rx.ip_no || 'IP' } : null;
     cart.length = 0;
-    const unlinked = [], nostock = [], short = [], substitutes = [];
+    counter.storeChanged();   // the entry row and the list were read for the store of the patient before
+    const unlinked = [], nostock = [], short = [], substitutes = [], lacking = [];
     for (const item of rx.items) {
       if (!item.medicine_id) { unlinked.push(item.drug); continue; }
       if (item.dispensed_qty >= item.qty) continue;
@@ -77,40 +110,66 @@ export async function mount(ctx) {
       if (!batches.length) {
         const { rows: alts } = await api.get(`/pharmacy/medicines/${item.medicine_id}/alternatives${qs({ location: store() })}`).catch(() => ({ rows: [] }));
         if (alts.length) substitutes.push({ item, alts }); else nostock.push(item.medicine_name || item.drug);
+        lacking.push(item);
         continue;
       }
-      // earliest expiry first, never more than a batch holds; whatever is left stays pending on the prescription
-      const wanted = Math.max(1, Math.round(item.qty - (item.dispensed_qty || 0)));
-      let need = wanted;
-      for (const batch of batches) {
-        if (need <= 0) break;
-        const take = Math.min(need, Math.floor(batch.qty));
-        if (take <= 0) continue;
-        cart.push({
-          medicine_id: item.medicine_id, name: item.medicine_name || item.drug, qty: take,
-          rate: batch.mrp || 0, batch_id: batch.id, batch_no: batch.batch_no || '—', expiry: batch.expiry, stock: batch.qty,
-          prescription_item_id: item.id,
-        });
-        need -= take;
-      }
-      if (need > 0) short.push(`${item.medicine_name || item.drug} — ${wanted - need} of ${wanted} in stock`);
+      const wanted = Math.max(1, Math.round(item.qty - (item.dispensed_qty || 0))), need = takeForRx(item, batches);
+      if (need > 0) { short.push(`${item.medicine_name || item.drug} — ${wanted - need} of ${wanted} in stock`); lacking.push(item); }
     }
+    // what this store could not give is kept under the search box with the store that holds it, so it can be moved here
+    const where = lacking.length ? await api.get(`/pharmacy/stock-where${qs({ location: store(), ids: lacking.map((i) => i.medicine_id).join(',') })}`).catch(() => ({})) : {};
+    waiting = { rxId: rx.id, items: lacking.map((item) => ({ item, where: where[item.medicine_id] || null })) };
+    for (const s of substitutes) s.where = where[s.item.medicine_id] || null;   // the prescribed brand may sit in another store
     paintCart(root);
     showPatient(root);
-    if (substitutes.length) offerSubstitutes(substitutes);
+    if (substitutes.length) counter.offerSubstitutes(substitutes);
     toast(`${cart.length} line(s) loaded${ipMode ? ' — inpatient: IP store, charged to the IP bill' : ''}`, cart.length ? 'success' : 'warning', {
       title: [unlinked.length && `Not in the medicine master: ${unlinked.join(', ')} — print for outside purchase; substitutions require doctor approval`,
-        nostock.length && `No stock in ${store()} store: ${nostock.join(', ')}`,
+        nostock.length && `Not in the ${store()} store: ${nostock.join(', ')} — shown under the search box with the store that holds it`,
         short.length && `Part stock — the rest stays pending on the prescription: ${short.join('; ')}`].filter(Boolean).join(' · ') || undefined,
       timeout: unlinked.length || nostock.length || short.length ? 10000 : 4200,
     });
     load();
   });
 
-  return live({ topics: ['pharmacy', 'clinical', 'billing', 'insurance', 'ipd'], events: ['prescription.saved', 'pharmacy.dispensed', 'stock.changed'], load });
+  const stop = live({ topics: ['pharmacy', 'clinical', 'billing', 'insurance', 'ipd'], events: ['prescription.saved', 'pharmacy.dispensed', 'stock.changed'], load });
+  // stock that arrives while a bill is open — a transfer approved or received at another desk — is shown at once: the entry row,
+  // the open list and the waiting prescription lines are read again; nothing typed is touched and the bill never changes by itself
+  const off = on(['transfer.updated', 'stock.changed', 'pharmacy.dispensed', 'sales_return.created', 'purchase.received', 'purchase.verified', 'indent.dispensed'],
+    debounce(() => { if (root.isConnected) counter.follow(); }, 400));
+  const dispose = () => { off(); stop(); };
+  dispose.ready = stop.ready;   // the billing desk and the router wait for the first load
+  return dispose;
 }
 
 const cartTotal = () => cart.reduce((s, i) => s + i.qty * i.rate, 0);
+/**
+ * Put a prescription line on the bill from the batches the counter's store holds: earliest expiry first, never more than a
+ * batch holds, never more than is still to be given — after what is on the bill for that line already, so a second run adds
+ * nothing twice. `as` ({ id, name }) is a same-generic brand given in place of the prescribed one; `batches` are then its own.
+ * Returns what the store could not give — it stays pending on the prescription.
+ */
+function takeForRx(item, batches, as = null) {
+  const medicine = as?.id ?? item.medicine_id, name = as ? `${as.name} (for ${item.medicine_name || item.drug})` : item.medicine_name || item.drug;
+  const onBill = cart.filter((l) => l.prescription_item_id === item.id).reduce((s, l) => s + l.qty, 0);
+  let need = Math.max(1, Math.round(item.qty - (item.dispensed_qty || 0))) - onBill;
+  for (const batch of batches) {
+    if (need <= 0) break;
+    const used = cart.filter((l) => l.batch_id === batch.id).reduce((s, l) => s + l.qty, 0);
+    const take = Math.min(need, Math.floor(batch.qty) - used);
+    if (take <= 0) continue;
+    // more of a batch already on the bill for this line (stock was moved here since): the same bill line grows
+    const same = cart.find((l) => l.batch_id === batch.id && l.prescription_item_id === item.id && l.medicine_id === medicine);
+    if (same) { same.qty += take; same.stock = batch.qty; }
+    else cart.push({
+      medicine_id: medicine, name, qty: take,
+      rate: priceOf(batch), batch_id: batch.id, batch_no: batch.batch_no || '—', expiry: batch.expiry, stock: batch.qty,
+      prescription_item_id: item.id,
+    });
+    need -= take;
+  }
+  return Math.max(0, need);
+}
 /** Settings → Department workflow → Pharmacy: manual dispensing from the paper prescription. */
 const manualRx = () => setting('workflow_pharmacy', 'eprescription') === 'manual';            // queue hidden
 const paperRx = () => ['manual', 'both'].includes(setting('workflow_pharmacy', 'eprescription')); // paper fields shown
@@ -145,7 +204,8 @@ function layout({workspace=false}={}) {
               </div>
               
             </div>
-            <div class="mt-2 text-body-sm" data-stock-source>Dispensing store: OP. GRN stock in Central must be transferred and received here first. <a href="/stock-transfers" class="text-primary underline">Open stock transfers</a></div><div class="mt-2 text-body-sm text-on-surface-variant" data-pat-name>No patient selected — a walk-in sale still needs a patient record.</div>
+            <div class="mt-2 hidden rounded border border-outline-variant" data-waiting role="status" aria-live="polite"></div>
+            <div class="mt-2 text-body-sm" data-stock-source></div><div class="mt-2 text-body-sm text-on-surface-variant" data-pat-name>No patient selected — a walk-in sale still needs a patient record.</div>
             ${paperRx() ? `<div class="grid grid-cols-1 md:grid-cols-2 gap-3 mt-3 pt-3 border-t border-outline-variant">
               <div><label class="field-label">Paper prescription by</label><select class="field" data-rx-doctor><option value="">— outside doctor / OTC —</option>${(state.meta?.doctors || []).filter((d) => d.role === 'doctor').map((d) => `<option value="${d.id}">${esc(d.name)}</option>`).join('')}</select></div>
               <div><label class="field-label">Prescription reference / outside doctor</label><input class="field" data-rx-note placeholder="e.g. Rx dated today, Dr. K. Rao"></div></div>` : ''}`,
@@ -209,6 +269,8 @@ function wireCounter(root, reload) {
     $('[data-pharmacy-notes]', root).value = '';
     patient = p; ipMode = null; admissionLookupFailed = false;
     const input = $('[data-pp-input]', root); if (input) input.value = `${p.name} — ${p.uhid}`;
+    storeChanged();
+    unloadRxFor(p);
     showPatient(root); paintCart(root);
     setTimeout(() => $('[data-msearch]', root)?.focus(), 80);   // customer chosen: the cursor goes to the medicine box
   };
@@ -216,6 +278,7 @@ function wireCounter(root, reload) {
   patientPicker($('[data-picker]', root), async (p) => {
     $('[data-pharmacy-notes]', root).value = '';
     patient = p;
+    unloadRxFor(p);
     ipMode = null;
     admissionLookupFailed=true;
     try {
@@ -224,6 +287,7 @@ function wireCounter(root, reload) {
       if (adm) ipMode = { admission_id: adm.id, ip_no: adm.ip_no };
       admissionLookupFailed=false;
     } catch(error) { if(patient?.id!==p.id)return;apiError(error,'Could not verify OP / IP stock source. Select the patient again.'); }
+    if (!admissionLookupFailed) storeChanged();   // also the other way: a bill of IP batches cannot be sold to a walk-in from OP
     if (cart.length && ipMode) { cart.length = 0; paintCart(root); toast('Cart cleared — this patient is admitted, so medicines come from the IP store', 'info'); }
     showPatient(root);
     setTimeout(() => $('[data-msearch]', root)?.focus(), 80);   // customer chosen: the cursor goes to the medicine box
@@ -232,6 +296,7 @@ function wireCounter(root, reload) {
     if (!e.target.matches('[data-ipmode]')) return;
     if (cart.length) { cart.length = 0; paintCart(root); }
     ipMode = JSON.parse(e.target.dataset.ipmode);
+    storeChanged();
     e.target.checked = true;
     showPatient(root, JSON.parse(e.target.dataset.ipmode));
   });
@@ -239,27 +304,34 @@ function wireCounter(root, reload) {
   // medicine search
   const input = $('[data-msearch]', root);
   const list = $('[data-mlist]', root);
+  // what can be pressed in the list: a medicine in stock here, a move from another store, a transfer already raised
+  const STEPS = '[data-m]:not([disabled]), [data-move], [data-open-transfer]';
+  const whereOf = new Map();   // medicine id → where it sits, as the last search read it
+  let asked = 0;               // the search last sent: an older answer, or one read for another store, is dropped
   const search = debounce(async () => {
     const q = input.value.trim();
-    if (q.length < 2) { list.classList.add('hidden'); return; }
-    const { rows } = await api.get(`/pharmacy/medicines${qs({ q, limit: 20, active: 1, location: store() })}`);
-    for (const m of rows) m.stock = m.location_stock;
+    if (q.length < 2) { asked++; list.classList.add('hidden'); return; }
+    const mine = ++asked, at = store();
+    // every medicine comes with the other stores that hold it: what this store lacks is moved here from the list
+    const { rows } = await api.get(`/pharmacy/medicines${qs({ q, limit: 20, active: 1, location: at, where: 1 })}`);
+    if (mine !== asked || at !== store()) return;
+    for (const m of rows) { m.stock = m.location_stock; whereOf.set(m.id, m.where); }
     list.innerHTML = rows.length ? rows.map((m) => `<div class="border-b border-outline-variant/60 last:border-0">
       <button type="button" class="w-full text-left px-3 py-2 hover:bg-surface-container-low
-        ${m.stock <= 0 ? 'opacity-50' : ''}" data-m="${m.id}" ${m.stock <= 0 ? 'disabled' : ''}>
+        ${m.stock <= 0 ? 'opacity-50' : ''}" data-m="${m.id}" data-main ${m.stock <= 0 ? 'disabled' : ''}>
         <div class="flex items-center justify-between gap-2">
           <span class="font-label-lg text-label-lg truncate">${esc(m.name)}${['H', 'H1', 'X'].includes(String(m.schedule || '').toUpperCase()) ? ` <span class="pill-warning" title="Prescription required">Sch ${esc(m.schedule)} · Rx</span>` : ''}</span>
           <span class="font-data-mono text-body-sm" title="Price of the batch that will be dispensed (first expiry)">${money(m.next_price ?? m.mrp ?? 0, 2)}</span></div>
         <div class="text-body-sm text-on-surface-variant">${esc(m.generic || '')} · ${esc(m.form || '')} ·
-          ${store()} stock <span class="${m.stock <= m.reorder_level ? 'text-danger font-semibold' : ''}">${m.stock}</span>
-          ${m.next_expiry ? ` · exp ${fmtDate(m.next_expiry)}` : ''}</div>
-      </button>${m.stock <= 0 ? `<div class="px-3 pb-2 text-body-sm" data-alt-for="${m.id}"></div>` : ''}</div>`).join('') : `<div class="px-3 py-3 text-body-md text-on-surface-variant">No medicine matches “${esc(q)}”.</div>`;
+          ${store()} stock <span class="${m.stock <= m.reorder_level ? 'text-danger font-semibold' : ''}">${m.stock}${m.stock > 0 && m.stock <= m.reorder_level ? ' (low)' : ''}</span>
+          ${m.next_expiry ? ` · exp ${fmtDate(m.next_expiry)}` : ''}${m.stock > 0 && elsewhereText(m.where) ? ` · also in ${esc(elsewhereText(m.where))}` : ''}</div>
+      </button>${m.stock <= 0 ? `${whereLine(m.where, `data-move="${m.id}"`)}<div class="px-3 pb-2 text-body-sm" data-alt-for="${m.id}"></div>` : ''}</div>`).join('') : `<div class="px-3 py-3 text-body-md text-on-surface-variant">No medicine matches “${esc(q)}”.</div>`;
     list.classList.remove('hidden');
     // out of stock here: offer brands with the same composition that are on the shelf
     for (const m of rows.filter((x) => x.stock <= 0).slice(0, 5)) {
-      api.get(`/pharmacy/medicines/${m.id}/alternatives${qs({ location: store() })}`).then(({ rows: alts }) => {
+      api.get(`/pharmacy/medicines/${m.id}/alternatives${qs({ location: at })}`).then(({ rows: alts }) => {
         const host = list.querySelector(`[data-alt-for="${m.id}"]`);
-        if (!host) return;
+        if (!host || mine !== asked || at !== store()) return;
         host.innerHTML = alts.length
           ? `<span class="text-on-surface-variant">Same generic in stock:</span> ${alts.slice(0, 4).map((x) => `<button type="button" class="pill-success !cursor-pointer" data-m="${x.id}" title="${esc(x.generic || '')} · ${esc(x.form || '')}">${esc(x.name)} · ${x.location_stock} · ${money(x.next_price ?? 0, 2)}</button>`).join(' ')}`
           : '<span class="text-on-surface-variant">No same-generic brand in stock here.</span>';
@@ -269,11 +341,13 @@ function wireCounter(root, reload) {
   input.addEventListener('input', search);
   input.addEventListener('blur', () => setTimeout(() => { if (!list.contains(document.activeElement)) list.classList.add('hidden'); }, 180));
   list.addEventListener('focusout', () => setTimeout(() => { if (!list.contains(document.activeElement) && document.activeElement !== input) list.classList.add('hidden'); }, 180));
-  // keyboard and barcode scanner: Enter takes the first in-stock match, ↓ moves into the list
+  // keyboard and barcode scanner: Enter takes the first in-stock match — never a same-generic brand, which is offered and
+  // chosen, not slipped in for a scanned brand that is out of stock; ↓ moves into the list
   input.addEventListener('keydown', (e) => {
-    const first = () => list.querySelector('[data-m]:not([disabled])');
+    const first = () => list.querySelector('[data-main]:not([disabled])');
+    const firstStep = () => list.querySelector(STEPS);   // nothing in stock here: the arrow still reaches "Move to …"
     if (e.key === 'Escape') { list.classList.add('hidden'); return; }
-    if (e.key === 'ArrowDown' && first()) { e.preventDefault(); list.classList.remove('hidden'); first().focus(); }
+    if (e.key === 'ArrowDown' && firstStep()) { e.preventDefault(); list.classList.remove('hidden'); (first() || firstStep()).focus(); }
     if (e.key !== 'Enter' || input.value.trim().length < 2) return;
     e.preventDefault();
     let tries = 0;  // a scanner types faster than the search: wait for the results of this text
@@ -281,15 +355,15 @@ function wireCounter(root, reload) {
       const b = !list.classList.contains('hidden') && first();
       if (b) b.click(); else if (++tries < 10) setTimeout(pick, 120);
       // every match is out of stock here: say so instead of doing nothing
-      else if (!list.classList.contains('hidden') && list.querySelector('[data-m][disabled]')) toast(`Nothing matching “${input.value.trim()}” is in stock in the ${store()} store`, 'warning', { title: 'Out of stock', timeout: 6000 });
+      else if (!list.classList.contains('hidden') && list.querySelector('[data-m][disabled]')) toast(`Nothing matching “${input.value.trim()}” is in stock in the ${store()} store — the list shows the store that holds it`, 'warning', { title: `Not in the ${store()} store`, timeout: 6000 });
     };
     pick();
   });
   list.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') { e.preventDefault(); document.activeElement?.closest('[data-m]')?.click(); return; }
+    if (e.key === 'Enter') { e.preventDefault(); document.activeElement?.closest(STEPS)?.click(); return; }
     if (e.key === 'Escape') { e.preventDefault(); list.classList.add('hidden'); input.focus(); return; }
     if (!['ArrowDown', 'ArrowUp'].includes(e.key)) return;
-    const all = [...list.querySelectorAll('[data-m]:not([disabled])')], i = all.indexOf(document.activeElement);
+    const all = [...list.querySelectorAll(STEPS)], i = all.indexOf(document.activeElement);
     e.preventDefault();
     (all[i + (e.key === 'ArrowDown' ? 1 : -1)] || (e.key === 'ArrowUp' ? input : all[i]))?.focus();
   });
@@ -297,52 +371,179 @@ function wireCounter(root, reload) {
   function offerSubstitutes(subs) {
     modal({
       title: 'Prescribed brand out of stock', subtitle: `Same-generic brands in the ${store()} store`, size: 'md',
-      body: subs.map(({ item, alts }, i) => `<div class="mb-3"><div class="font-label-lg">${esc(item.medicine_name || item.drug)} × ${Math.max(1, Math.round(item.qty - (item.dispensed_qty || 0)))}</div>
+      body: subs.map(({ item, alts, where }, i) => `<div class="mb-3"><div class="font-label-lg">${esc(item.medicine_name || item.drug)} × ${Math.max(1, Math.round(item.qty - (item.dispensed_qty || 0)))}</div>
         <div class="text-body-sm text-on-surface-variant mb-1">${esc(alts[0].generic || '')} · ${esc(alts[0].form || '')}</div>
+        ${elsewhereText(where) ? `<div class="text-body-sm mb-1">The prescribed brand is in stock at <b>${esc(elsewhereText(where))}</b> — choose “Do not substitute” to move it to ${store()} from the line under the search box.</div>` : ''}
         ${alts.map((x, j) => `<label class="flex items-center gap-2 py-1"><input type="radio" name="sub${i}" value="${x.id}" ${j === 0 ? 'checked' : ''}>
           <span class="flex-1">${esc(x.name)}${x.manufacturer ? ` <span class="text-body-sm text-on-surface-variant">${esc(x.manufacturer)}</span>` : ''}</span>
           <span class="font-data-mono text-body-sm">${x.location_stock} in stock · ${money(x.next_price ?? 0, 2)}</span></label>`).join('')}
         <label class="flex items-center gap-2 py-1 text-on-surface-variant"><input type="radio" name="sub${i}" value=""> Do not substitute (leave pending)</label></div>`).join(''),
       footer: '<button class="btn-secondary" data-close>Skip</button><button class="btn-primary" data-add-subs>Add substitutes</button>',
       onMount(el, close) {
-        el.querySelector('[data-add-subs]').onclick = async () => {
-          for (const [i, { item }] of subs.entries()) {
-            const id = +el.querySelector(`[name="sub${i}"]:checked`)?.value;
-            if (!id) continue;
-            const batches = await api.get(`/pharmacy/batches?medicine_id=${id}&location=${store()}`);
-            const m = await api.get(`/pharmacy/medicines/${id}`);
-            let need = Math.max(1, Math.round(item.qty - (item.dispensed_qty || 0)));
-            for (const batch of batches) {
-              if (need <= 0) break;
-              const take = Math.min(need, Math.floor(batch.qty));
-              if (take <= 0) continue;
-              cart.push({ medicine_id: id, name: `${m.name} (for ${item.medicine_name || item.drug})`, qty: take, rate: batch.mrp || 0, batch_id: batch.id,
-                batch_no: batch.batch_no || '—', expiry: batch.expiry, stock: batch.qty, prescription_item_id: item.id });
-              need -= take;
-            }
-          }
-          close(); paintCart(root); toast('Substitutes added — the bill notes which brand each replaces', 'success');
+        const add = el.querySelector('[data-add-subs]');
+        add.onclick = async () => {
+          if (add.disabled) return;   // a second press while the first is read adds nothing twice
+          busy(add, true);
+          try {
+            const chosen = subs.map(({ item }, i) => ({ item, id: +el.querySelector(`[name="sub${i}"]:checked`)?.value })).filter((c) => c.id);
+            const at = store(), rx = prescriptionId, before = cart.length;
+            const read = await Promise.all(chosen.map((c) => Promise.all([api.get(`/pharmacy/batches?medicine_id=${c.id}&location=${at}`), api.get(`/pharmacy/medicines/${c.id}`)])));
+            if (rx !== prescriptionId || at !== store()) { close(); return; }   // another prescription or patient meanwhile
+            // nothing is awaited from here on: every line joins the bill together, after what the bill holds for it already
+            chosen.forEach((c, i) => takeForRx(c.item, read[i][0], read[i][1]));
+            close(); paintCart(root);
+            if (cart.length > before) toast('Substitutes added — the bill notes which brand each replaces', 'success');
+            else if (chosen.length) toast(`The ${at} store holds no more of the chosen brands now — nothing was added`, 'warning');
+          } catch (error) { apiError(error, 'Could not add the substitutes'); busy(add, false); }
         };
       },
     });
   }
 
   // mousedown keeps focus in the search box (so the list stays open); click also comes from Enter and scanners
-  list.addEventListener('mousedown', (e) => { if (e.target.closest('[data-m]')) e.preventDefault(); });
+  list.addEventListener('mousedown', (e) => { if (e.target.closest('[data-m], [data-move], [data-open-transfer]')) e.preventDefault(); });
+  const readWhere = async (ids) => api.get(`/pharmacy/stock-where${qs({ location: store(), ids: [].concat(ids).join(',') })}`);
+  /**
+   * Stock that sits in another store is moved to this counter's store in the transfer window, opened here over the bill:
+   * nothing typed on the bill is lost. Central sends first, as it does everywhere; the window lets another store be chosen.
+   */
+  /** The store to ask: Central when it covers what is needed, else a store that does, else the one that holds most. */
+  const pickSource = (elsewhere, need) => elsewhere.find((s) => s.location === 'Central' && s.qty >= need)
+    || elsewhere.find((s) => s.qty >= need) || [...elsewhere].sort((a, b) => b.qty - a.qty)[0];
+  async function moveHere(id, qty = 0) {
+    try {
+      // read now, not as the list last showed it: another counter may have taken the stock since
+      const from = pickSource((await readWhere(id))[id]?.elsewhere || [], Math.max(1, qty));
+      if (!from) { toast('No other store holds this medicine now', 'warning'); return; }
+      const { newTransfer } = await import('./stock-transfers.js');
+      list.classList.add('hidden'); backToEntry();
+      // with the steps apart (Settings → Pharmacy & stock) a request opens, so its next step is at hand; it closes itself once received
+      await newTransfer((t) => afterMove({ moved: t }), { source: from.location, destination: store(), lines: [{ medicine_id: id, qty: qty ? Math.min(qty, Math.floor(from.qty)) : 0 }],
+        reason: `Needed at the ${store()} counter`, openAfter: setting('transfer_one_step', '1') === '0', closeWhenReceived: true });
+    } catch (error) { apiError(error, 'Could not open the transfer window'); }
+  }
+  async function openMove(transferId) {
+    try { const { openTransfer } = await import('./stock-transfers.js'); list.classList.add('hidden'); backToEntry(); await openTransfer(transferId, (t) => afterMove({ moved: t }), { closeWhenReceived: true }); }
+    catch (error) { apiError(error, 'Could not open the transfer'); }
+  }
+  /**
+   * A window opened over the bill gives the cursor back to where the next thing is typed: the button that was pressed is
+   * often painted away meanwhile (the list is hidden, the waiting lines are drawn again), and a cursor left on it is nowhere.
+   */
+  function backToEntry() {
+    const box = pending ? $('[data-newqty]', root) : input;
+    if (box && document.activeElement !== box) box.focus({ preventScroll: true });
+  }
+  /**
+   * A loaded prescription belongs to its patient. When someone else becomes the customer it is unloaded: its lines leave the
+   * bill and its waiting lines go — they cannot be sold to another person (the server refuses it). Lines added by hand stay.
+   */
+  function unloadRxFor(p) {
+    if (!prescriptionId || rxPatientId === p.id) return;
+    const before = cart.length, waited = waiting.rxId === prescriptionId && waiting.items.length;
+    for (let i = cart.length - 1; i >= 0; i--) if (cart[i].prescription_item_id) cart.splice(i, 1);
+    const gone = before - cart.length;
+    prescriptionId = null; rxPatientId = null; waiting = { rxId: null, items: [] };
+    paintCart(root);
+    if (gone || waited) toast(`The prescription loaded before was for another patient${gone ? ` — its ${gone} line${gone > 1 ? 's are' : ' is'} taken off the bill` : ''}.${cart.length ? ' The lines added by hand stay.' : ''}`, 'info', { title: 'Prescription unloaded', timeout: 7000 });
+  }
+  /**
+   * The bill, the entry row and the list are read for one store. When the next patient is served from the other store
+   * (admitted: IP; everyone else: OP) nothing of the first may stay — its batches cannot be sold from the second.
+   */
+  let servedFrom = store();
+  function storeChanged() {
+    if (store() === servedFrom) return;
+    servedFrom = store();
+    pending = null; whereOf.clear(); asked++; list.classList.add('hidden'); input.value = ''; $('[data-newqty]', root).value = ''; preview();
+    waiting = { rxId: null, items: [] };
+    if (cart.length) { cart.length = 0; toast(`Cart cleared — this patient is ${ipMode ? 'admitted' : 'not admitted'}, so medicines come from the ${store()} store`, 'info'); }
+    paintCart(root);
+  }
+  /**
+   * Stock has moved, or a request was raised: read again what the entry row, the search list and the waiting prescription
+   * lines show. The bill changes by itself in one case only: the pharmacist's own move has just brought a medicine into this
+   * store (`moved`: that transfer, received here) and the prescription waits for that medicine — that line joins the bill.
+   * Every other waiting line is only read again, so a line the pharmacist lowered or took off is never grown or put back; a
+   * line the store can now give offers "Add to the bill". When the stock came by someone else's act (quiet — a realtime
+   * event) nothing typed is touched and the cursor stays where it is.
+   */
+  async function afterMove({ quiet = false, moved = null } = {}) {
+    try {
+      const at = store();
+      const brought = !quiet && moved?.status === 'received' && moved.destination === at ? new Set((moved.lines || []).map((l) => l.medicine_id)) : new Set();
+      if (pending) {
+        const id = pending.m.id, [batches, where] = await Promise.all([api.get(`/pharmacy/batches?medicine_id=${id}&location=${at}`), readWhere(id)]);
+        if (pending?.m.id === id && at === store()) { if (batches.length) pending.batches = batches; pending.where = where[id]; preview(); }
+      } else if (input.value.trim().length >= 2 && (!quiet || (document.activeElement === input && !list.classList.contains('hidden')))) { search(); if (!quiet) input.focus(); }
+      const rx = waiting.rxId;
+      if (!waiting.items.length || rx !== prescriptionId) return;
+      const mine = waiting.items.filter((x) => brought.has(x.item.medicine_id));
+      const [where, ...read] = await Promise.all([readWhere(waiting.items.map((x) => x.item.medicine_id)),
+        ...mine.map((x) => api.get(`/pharmacy/batches?medicine_id=${x.item.medicine_id}&location=${at}`))]);
+      if (waiting.rxId !== rx || prescriptionId !== rx || at !== store()) return;   // another prescription or patient meanwhile
+      // nothing is awaited from here on: the bill and the waiting lines change together, and what changed is painted at once
+      const added = [];
+      mine.forEach((x, i) => {
+        if (!waiting.items.includes(x)) return;
+        const before = stillNeeded(x.item), need = before > 0 && read[i].length ? takeForRx(x.item, read[i]) : before;
+        if (before > need) added.push(`${before - need} of ${x.item.medicine_name || x.item.drug}`);
+      });
+      // a line given in full stays in the list, unseen: taken off the bill later, it waits again
+      waiting = { rxId: rx, items: waiting.items.map((x) => ({ item: x.item, where: where[x.item.medicine_id] || x.where })) };
+      if (added.length) { paintCart(root); toast(`Added to the bill from the ${at} store: ${added.join(', ')}`, 'success'); } else paintWaiting(root);
+    } catch (error) { if (!quiet) apiError(error, 'Could not read the stock again'); }
+  }
+  const stillNeeded = (item) => Math.max(1, Math.round(item.qty - (item.dispensed_qty || 0))) - cart.filter((l) => l.prescription_item_id === item.id).reduce((s, l) => s + l.qty, 0);
+  bind(root, 'click', '[data-move-rx]', (e, b) => {
+    const x = waiting.items[+b.dataset.moveRx];
+    if (x) moveHere(x.item.medicine_id, Math.max(1, stillNeeded(x.item)));   // asked for what the prescription still needs, after what is on the bill
+  });
+  // stock for a waiting line arrived by someone else's act: the pharmacist puts it on the bill
+  bind(root, 'click', '[data-take-rx]', async (e, b) => {
+    const x = waiting.items[+b.dataset.takeRx], rx = waiting.rxId, at = store();
+    if (!x || rx !== prescriptionId) return;
+    try {
+      const batches = await api.get(`/pharmacy/batches?medicine_id=${x.item.medicine_id}&location=${at}`);
+      if (waiting.rxId !== rx || prescriptionId !== rx || at !== store() || !waiting.items.includes(x)) return;
+      const before = stillNeeded(x.item), need = before > 0 && batches.length ? takeForRx(x.item, batches) : before;
+      paintCart(root);   // at once: what is on the bill is on the screen
+      toast(before > need ? `${before - need} of ${x.item.medicine_name || x.item.drug} added to the bill${need > 0 ? ` — ${need} more needed` : ''}` : `The ${at} store holds no more of ${x.item.medicine_name || x.item.drug} now`, before > need ? 'success' : 'warning');
+      if (need > 0) {
+        // the store gave less than was shown: say again where the rest sits
+        const w = (await readWhere(x.item.medicine_id).catch(() => ({})))[x.item.medicine_id];
+        if (w && waiting.rxId === rx && waiting.items.includes(x)) { x.where = w; paintWaiting(root); }
+      }
+    } catch (error) { apiError(error, 'Could not read the stock again'); }
+  });
+  bind(root, 'click', '[data-waiting] [data-open-transfer]', (e, b) => openMove(+b.dataset.openTransfer));
+  bind(root, 'click', '[data-move-pending]', () => {
+    if (!pending) return;
+    // what the quantity typed needs beyond every batch this store holds
+    const typed = Math.max(0, Math.floor(+$('[data-newqty]', root).value || 0)), here = pending.batches.reduce((s, x) => s + Math.floor(Number(x.qty) || 0), 0);
+    moveHere(pending.m.id, Math.max(0, typed - here));
+  });
   list.addEventListener('click', async (e) => {
+    const move = e.target.closest('[data-move]'), transfer = e.target.closest('[data-open-transfer]');
+    if (move) { moveHere(+move.dataset.move); return; }
+    if (transfer) { openMove(+transfer.dataset.openTransfer); return; }
     const b = e.target.closest('[data-m]');
     if (!b) return;
     const batches = await api.get(`/pharmacy/batches?medicine_id=${b.dataset.m}&location=${store()}`);
-    if (!batches.length) { toast(`No sellable batch in the ${store()} store`, 'warning'); return; }
+    if (!batches.length) {
+      // a brand offered from the "same generic" line may have sold out meanwhile: say where it is now
+      const w = (await readWhere(b.dataset.m).catch(() => ({})))[b.dataset.m];
+      toast(`No sellable batch in the ${store()} store${elsewhereText(w) ? ` — in stock at ${elsewhereText(w)}` : ''}`, 'warning'); return;
+    }
     const m = await api.get(`/pharmacy/medicines/${b.dataset.m}`);
     if(patient){
       try{
         const check=await api.get(`/pharmacy/allergy-check?patient_id=${patient.id}&medicine_id=${m.id}`);
-        if(check.conflicts.length){pending=null;preview();toast(`ALLERGY — cannot dispense: ${check.conflicts.map(c=>`${c.medicine}: ${c.allergy}`).join('; ')}`,'error');return;}
+        if(check.conflicts.length){pending=null;preview();toast(`ALLERGY — cannot dispense: ${check.conflicts.map(c=>`${c.medicine}: ${c.allergy}`).join('; ')}`,'danger');return;}
       }catch(error){pending=null;preview();apiError(error,'Could not verify medicine allergies');return;}
     }
     // the chosen medicine waits in the entry row until a quantity is typed; Enter or Add line puts it in the bill
-    pending = { m, batches };
+    pending = { m, batches, where: whereOf.get(m.id) || (await readWhere(m.id).catch(() => ({})))[m.id] || null };
     input.value = m.name; list.classList.add('hidden');
     preview();
     const quantity=$('[data-newqty]', root);
@@ -352,14 +553,17 @@ function wireCounter(root, reload) {
   function preview() {
     const box = $('[data-linepreview]', root);
     if (!pending) { box.innerHTML = '<span class="text-on-surface-variant">Unit price, quantity and line total show here as you enter a line.</span>'; return; }
-    const batch = pending.batches[0], rate = batch.selling_price ?? batch.mrp, qty = Math.max(0, Math.floor(+$('[data-newqty]', root).value || 0));
-    box.innerHTML = `<span>Unit price <b class="font-data-mono">${money(rate, 2)}</b></span><span>Qty billed <b class="font-data-mono">${qty}</b></span><span>Line total <b class="font-data-mono">${money(qty * rate, 2)}</b></span><span class="text-on-surface-variant">Batch ${esc(batch.batch_no)} · ${batch.qty} in stock</span>`;
+    const batch = pending.batches[0], rate = priceOf(batch), qty = Math.max(0, Math.floor(+$('[data-newqty]', root).value || 0));
+    // a quantity above what the batch holds is said before the line is added, with where the rest sits
+    const here = pending.batches.reduce((s, x) => s + Number(x.qty || 0), 0), other = elsewhereText(pending.where), short = qty > batch.qty;
+    box.innerHTML = `<span>Unit price <b class="font-data-mono">${money(rate, 2)}</b></span><span>Qty billed <b class="font-data-mono">${qty}</b></span><span>Line total <b class="font-data-mono">${money(qty * rate, 2)}</b></span><span class="text-on-surface-variant">Batch ${esc(batch.batch_no)} · ${batch.qty} in stock${here > batch.qty ? ` · ${here} in all ${store()} batches` : ''}${other ? ` · also in ${esc(other)}` : ''}</span>${short
+      ? `<span class="pill-warning">This batch holds ${batch.qty} — ${qty - batch.qty} short</span>${here > batch.qty ? `<span>Bill ${batch.qty} from it and add the rest from the next batch as another line.</span>` : ''}${qty > here && other && can('inventory.write') ? `<button type="button" class="btn-secondary btn-xs" data-move-pending>Move more to ${store()}</button>` : ''}` : ''}`;
   }
   $('[data-newqty]', root).addEventListener('input', preview);
   const addLine = () => {
     if (!pending) { toast('Search and pick a medicine first', 'warning'); input.focus(); return; }
     const qty = Math.max(1, Math.floor(+$('[data-newqty]', root).value || 1)), { m, batches } = pending, batch = batches[0];
-    cart.push({ medicine_id: m.id, name: m.name, qty, rate: batch.selling_price ?? batch.mrp, batch_id: batch.id,
+    cart.push({ medicine_id: m.id, name: m.name, qty, rate: priceOf(batch), batch_id: batch.id,
       batch_no: batch.batch_no, expiry: batch.expiry, stock: batch.qty, batches });
     pending = null; input.value = ''; $('[data-newqty]', root).value = ''; preview();
     paintCart(root); input.focus();
@@ -378,20 +582,20 @@ function wireCounter(root, reload) {
   bind(root, 'change', '[data-batch]', (e, el) => {
     const i = +el.closest('[data-line]').dataset.line;
     const b = cart[i].batches?.find((x) => x.id === +el.value);
-    if (b) { cart[i].batch_id = b.id; cart[i].batch_no = b.batch_no; cart[i].expiry = b.expiry; cart[i].rate = b.selling_price ?? b.mrp; cart[i].stock = b.qty; }
+    if (b) { cart[i].batch_id = b.id; cart[i].batch_no = b.batch_no; cart[i].expiry = b.expiry; cart[i].rate = priceOf(b); cart[i].stock = b.qty; }
     paintCart(root);
   });
   bind(root, 'click', '[data-rm]', (e, el) => { cart.splice(+el.closest('[data-line]').dataset.line, 1); paintCart(root); });
   $('[data-cancel-bill]', root).onclick = async () => {
     if (cart.length && !(await confirmDialog({ title: 'Cancel this bill?', message: `The ${cart.length} unsaved medicine line${cart.length > 1 ? 's' : ''} will be cleared. Nothing has been billed or taken from stock. Held bills are not affected.`, confirmLabel: 'Cancel bill', tone: 'danger' }))) return;
-    cart.length = 0; prescriptionId = null; patient = null; ipMode = null; $('[data-pharmacy-notes]', root).value = ''; showPatient(root); $('[data-pp-input]', root).value = ''; paintCart(root);
+    cart.length = 0; prescriptionId = null; patient = null; ipMode = null; $('[data-pharmacy-notes]', root).value = ''; storeChanged(); showPatient(root); $('[data-pp-input]', root).value = ''; paintCart(root);
   };
-  $('[data-clear]', root).onclick = () => { cart.length = 0; prescriptionId = null;patient=null;ipMode=null; $('[data-pharmacy-notes]', root).value = '';showPatient(root);$('[data-pp-input]',root).value=''; paintCart(root); };
+  $('[data-clear]', root).onclick = () => { cart.length = 0; prescriptionId = null;patient=null;ipMode=null; $('[data-pharmacy-notes]', root).value = '';storeChanged();showPatient(root);$('[data-pp-input]',root).value=''; paintCart(root); };
   $('[data-hold]', root).onclick = async () => {
     if (!patient || !cart.length) { toast('Choose a patient and add medicines before holding the bill', 'warning'); return; }
     try {
       await api.post('/pharmacy/held-bills', {patient_id:patient.id,items:cart,notes:$('[data-pharmacy-notes]',root).value, prescription_id:prescriptionId, admission_id:ipMode?.admission_id, ip_no:ipMode?.ip_no});
-      cart.length=0; prescriptionId=null; patient=null; ipMode=null; $('[data-pharmacy-notes]',root).value=''; showPatient(root);paintCart(root);toast('Bill held. Stock is checked again when completed.','success');
+      cart.length=0; prescriptionId=null; patient=null; ipMode=null; $('[data-pharmacy-notes]',root).value=''; storeChanged(); showPatient(root);paintCart(root);toast('Bill held. Stock is checked again when completed.','success');
     } catch(e) { apiError(e); }
   };
   $('[data-held]', root).onclick = async () => {
@@ -407,8 +611,10 @@ function wireCounter(root, reload) {
           busy=true; button.disabled=true;
           try{
             const held=await api.post(`/pharmacy/held-bills/${id}/resume`,{});
-            patient=held.patient;admissionLookupFailed=false;prescriptionId=held.prescription_id;ipMode=held.admission_id?{admission_id:held.admission_id,ip_no:held.ip_no}:null;
+            patient=held.patient;admissionLookupFailed=false;prescriptionId=held.prescription_id;rxPatientId=held.prescription_id?held.patient?.id??null:null;ipMode=held.admission_id?{admission_id:held.admission_id,ip_no:held.ip_no}:null;
+            storeChanged();   // before the held lines come back: they belong to the store of this patient
             cart.push(...held.items);$('[data-pharmacy-notes]',root).value=held.notes||'';showPatient(root);paintCart(root);
+            afterMove({ quiet: true });   // the lines of this prescription that waited for stock when it was held are read again, not shown as they were
             close();toast('Bill resumed. Quantities and batches are rechecked at completion.','success');
           }catch(err){
             if(err.payload?.error==='held_bill_unavailable'){toast('This held bill was already resumed or removed','warning');button.closest('tr')?.remove();}
@@ -467,20 +673,27 @@ function wireCounter(root, reload) {
       ipMode = null;
       $('[data-pharmacy-notes]', root).value = '';
       cart.length = 0; prescriptionId = null; patient = null;
+      storeChanged();
       showPatient(root);
       $('[data-pat-name]', root).textContent = 'No patient selected.';
       $('[data-pp-input]', root).value = '';
       paintCart(root); reload();
       if (manualRx()) $('[data-pp-input]', root)?.focus();   // paper counter: the cursor is back in Customer for the next person (it returns there when the payment window closes)
     } catch (e) {
-      if(e.payload?.error==='medicine_allergy_conflict')toast(`ALLERGY — dispensing blocked: ${(e.payload.conflicts||[]).map(c=>`${c.medicine}: ${c.allergy}`).join('; ')}`,'error');
+      if(e.payload?.error==='medicine_allergy_conflict')toast(`ALLERGY — dispensing blocked: ${(e.payload.conflicts||[]).map(c=>`${c.medicine}: ${c.allergy}`).join('; ')}`,'danger');
+      else if (e.payload?.error === 'insufficient_stock' && e.payload.detail) {
+        // nothing was billed: the sentence names the store that holds the medicine — long enough to read, with the move one press away
+        const p = e.payload, mayMove = can('inventory.write') && p.medicine_id && p.elsewhere?.length && !(p.batch_id && p.here > 0);
+        toast(p.detail, 'warning', { title: 'Not enough stock — nothing was billed or issued', timeout: 15000,
+          action: mayMove ? { label: `Move ${p.short} to ${store()}`, run: () => moveHere(p.medicine_id, p.short) } : undefined });
+      }
       else apiError(e, 'Could not complete the sale');
     }
     finally { busy(actionButton, false); }
   };
 
   paintCart(root);
-  return offerSubstitutes;
+  return { offerSubstitutes, storeChanged, follow: () => afterMove({ quiet: true }) };
 }
 
 /** Same rule as the server's bill visibility: a pharmacy-desk login sees pharmacy bills only, never the in-patient bill. */
@@ -496,7 +709,31 @@ async function printIssueSlip(s) {
 /** A small figure chip — the pharmacy counter needs the numbers, not big cards. */
 const miniStat = ({ label, value }) => `<div class="inline-flex items-baseline gap-2 px-3 py-1 rounded-lg border border-outline-variant bg-white"><span class="text-label-sm uppercase tracking-wider text-on-surface-variant">${esc(label)}</span><b class="text-body-lg tnum">${value}</b></div>`;
 
+/** Prescription lines that wait for stock: each with the store that holds it and the button that moves it here. Gone with the prescription. */
+function paintWaiting(root) {
+  const box = $('[data-waiting]', root);
+  if (!box) return;
+  const wanted = (item) => Math.max(1, Math.round(item.qty - (item.dispensed_qty || 0)));
+  const onBill = (item) => cart.filter((l) => l.prescription_item_id === item.id).reduce((s, l) => s + l.qty, 0);
+  // a line given in full since (a substitute, or stock that was moved here) no longer waits
+  const lines = waiting.rxId === prescriptionId ? waiting.items.map((x, i) => ({ ...x, i })).filter((x) => onBill(x.item) < wanted(x.item)) : [];
+  box.classList.toggle('hidden', !lines.length);
+  // what the store holds of a medicine beyond what is on the bill: stock that arrived since, by someone else's move
+  const free = (x) => Math.max(0, Math.floor(x.where?.here || 0) - cart.filter((l) => l.medicine_id === x.item.medicine_id).reduce((s, l) => s + l.qty, 0));
+  box.innerHTML = !lines.length ? '' : `<div class="px-3 pt-2 font-label-lg text-label-lg">On the prescription — the ${store()} store does not hold enough</div>${lines.map((x) => `<div class="border-t border-outline-variant/60 first:border-0"><div class="px-3 pt-1.5 text-body-md"><b>${esc(x.item.medicine_name || x.item.drug)}</b> × ${wanted(x.item)}${onBill(x.item) ? ` <span class="text-on-surface-variant">(${onBill(x.item)} on the bill, ${wanted(x.item) - onBill(x.item)} more needed)</span>` : ''}</div>${free(x) > 0
+    ? `<div class="px-3 pb-1.5 text-body-sm flex flex-wrap items-center gap-x-2 gap-y-1"><span class="pill-success">Now in the ${store()} store: ${free(x)}</span><button type="button" class="btn-primary btn-xs" data-take-rx="${x.i}">Add to the bill</button></div>`
+    : whereLine(x.where, `data-move-rx="${x.i}"`) || '<div class="px-3 pb-1.5 text-body-sm text-on-surface-variant">Where it sits could not be read.</div>'}</div>`).join('')}`;
+}
+
+/** "Cancel bill" can be pressed while there is something to cancel: a customer chosen, or a line on the bill. */
+function paintCancel(root) {
+  const b = $('[data-cancel-bill]', root);
+  if (b) b.disabled = !(cart.length || patient);
+}
+
 function paintCart(root) {
+  paintWaiting(root);
+  paintCancel(root);
   const cartCard = $('[data-kpis]', root)?.lastElementChild;
   if (cartCard) cartCard.outerHTML = miniStat({ label: 'Cart', value: `${cart.length} · ${money(cartTotal())}` });
   const box = $('[data-cart]', root);
@@ -518,9 +755,16 @@ function paintTotals(root) {
   $('[data-total]', root).textContent = money(sub, 2);
 }
 
+/** The line under the entry row: the store this counter sells from, and how a medicine kept in another store gets here. */
+function paintSource(root) {
+  const source = root.querySelector('[data-stock-source]');
+  if (source) source.innerHTML = `<b>Dispensing store: ${store()}</b>. A medicine that sits in another store is shown with that store and its quantity — ${can('inventory.write') ? `move it to ${store()} from the list, then bill it` : `ask the store in-charge to move it to ${store()}`}.${can('inventory.view') ? ' <a href="/stock-transfers" target="_blank" rel="noopener" class="text-primary underline">Open stock transfers</a> (in a new tab — this bill stays open)' : ''}`;
+}
+
 /** Patient line under the counter, with the IP / OP store switch for admitted patients. */
 function showPatient(root, adm = ipMode) {
-  const source=root.querySelector('[data-stock-source]');if(source)source.innerHTML=`<b>Dispensing store: ${store()}</b>. Receive transfers from Central into this store before billing. <a href="/stock-transfers" class="text-primary underline">Open stock transfers</a>`;
+  paintSource(root);
+  paintCancel(root);
   const deferred = ipMode || (patient && patient.payer_type !== 'self');
   $('[data-modes]', root)?.classList.toggle('hidden', !!deferred);
   const note = $('[data-collection-note]', root);

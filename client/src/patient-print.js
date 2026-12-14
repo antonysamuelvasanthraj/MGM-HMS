@@ -14,8 +14,9 @@ export async function printPatientPrescription(patientId,rxId){
 export async function printStay(id,includeClinical=false){
  const d=await api.get(`/ipd/admissions/${id}/print-pack`),a=d.admission;
  // the stay bill is the same sheet as every other bill: every line, advances apart, every receipt one by one
- const {stayDoc,fitPaper}=await import('./bill-print.js');
+ const {stayDoc,fitPaper,sheetReady}=await import('./bill-print.js');
  const doc=stayDoc(d);
+ await sheetReady(doc.html);   // the letterhead logo is in place before the paper is chosen
  const c=includeClinical?d.clinical:null;
  const diagnosticHTML=c?(c.diagnostics||[]).map(o=>`<section style="page-break-inside:avoid"><h3>${esc(o.order_no)} · ${esc(o.label)} · ${esc(o.status)}</h3>${o.results.length?`<table style="width:100%"><thead><tr><th>Parameter</th><th>Result</th><th>Flag</th><th>Biological reference</th></tr></thead><tbody>${o.results.map(r=>`<tr><td>${esc(r.name)}</td><td>${esc(r.value)}</td><td>${esc(r.flag||'')}</td><td>${esc(printedReference(r))}</td></tr>`).join('')}</tbody></table>`:''}${o.reports.map(r=>`<p>${esc(r.status)} · ${r.signed_at?fmtDateTime(r.signed_at):'Not signed'}</p><p style="white-space:pre-wrap">${esc(r.technique||'')}\n${esc(r.findings||'')}\n${esc(r.impression||'')}\n${esc(r.advice||'')}</p>`).join('')}</section>`).join(''):'';
  printDocument(c?`Discharge documents — ${a.ip_no}`:doc.title,`${doc.html}${c?printStyle:''}${c?`<section style="page-break-before:always"><h2>Current diagnosis & clinical discharge record</h2><p>Summary status: ${esc(c.summary_status||'Not signed')}</p><p><b>Diagnosis:</b> ${esc(c.diagnosis||'Not recorded')}</p><div style="white-space:pre-wrap">${esc(c.summary||'Clinical summary not yet written')}</div>${c.consultations.map(n=>`<h3>${fmtDateTime(n.created_at)} · ${esc(n.doctor_name)}</h3><p>${esc(n.diagnosis||'')}</p><p style="white-space:pre-wrap">${esc(n.plan||'')}\n${esc(n.advice||'')}</p>`).join('')}</section>`:''}`+diagnosticHTML,{paper:c?'A4':fitPaper(doc.html)});

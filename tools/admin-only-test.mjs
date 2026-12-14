@@ -93,7 +93,8 @@ try {
     }
   }
   // a question that needs something named is not a list: asked on its own it answers 400, never a crash
-  const needsInput = new Set(['/pharmacy/allergy-check']);
+  // routes that answer one question and refuse without it: /stock-where is asked for one store (tools/stock-move-test.mjs keeps it)
+  const needsInput = new Set(['/pharmacy/allergy-check', '/pharmacy/stock-where']);
   for (const route of routes) {
     if (needsInput.has(route)) { await call(route, undefined, 'GET', 400); continue; }
     await call(route); listEndpoints++;

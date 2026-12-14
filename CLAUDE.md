@@ -18,7 +18,8 @@ anyone (or anything) editing the code.
 - **Emergency is never gated on money.** `callGate()` in `server/lib.js`.
 - **One consultation bill per visit.** Collection is a separate act from billing.
 - **Every mutation goes through `emit()`** in `server/lib.js` so the audit row,
-  the sync queue entry and the realtime publish happen together.
+  the sync queue entry and the realtime publish happen together. One act that writes many audit rows
+  (a posted stock count) passes `quiet` on all but the last, so the screens are told once.
 - **Colour is never the only signal.** Use `pill()` from `ui.js`.
 - **Double-entry books.** Money only moves through `server/payments.js` (collect,
   settle, refund) and posting rules in `server/accounting.js`. Never insert
@@ -28,6 +29,14 @@ anyone (or anything) editing the code.
   receipts, refund vouchers, visit bills, issue slips and insurance statements are all built in `client/src/bill-print.js`:
   every line item listed, advances / payments / refunds apart. Never add another bill layout. A receipt's type comes from
   `tagPayments()` / `tagReceiptRows()` in `server/payments.js` and is shown with `receiptKind()` from `ui.js`.
+- **A short bill is one half sheet.** `fitSheet()` in `client/src/bill-print.js` measures the sheet: half an A4 sheet (A5 landscape)
+  when it fits, the same half sheet printed a little smaller — never below 80% (`--half-zoom`, read on the half sheet only) — when it
+  is a little too tall, a full A4 page otherwise; `fitPaper()` only chooses the paper. The sheet is measured at the width it prints
+  at — `HALF_WIDTH = 192` there and the 210 mm body less 9 mm each side in `printDocument()` (`client/src/ui.js`) change together,
+  and only the bill sheet (`.bp`) gets that body: every other paper chosen on the half sheet keeps its 190 mm — and only once the
+  letterhead logo is there (`sheetReady()`, awaited by `showDoc()`). The terms of a pharmacy bill are small print under the amount
+  in words; the remark typed at the counter is a line of its own at the ordinary size. The stay bill printed with the discharge
+  papers (`printStay()`) is never made smaller. Nothing is ever cut off to fit.
 - **A receipt lists what it was taken for, a bill lists everything.** Lines saved together carry `bill_items.charge_group`, the
   money taken for them `payments.charge_group` (billing page on a running stay, "Add charges" on a bill, a medicine issue to an
   in-patient); `receiptCharges()` in `server/receipt-charges.js` is the one place that reads the link (`paid_for` on
@@ -87,6 +96,32 @@ anyone (or anything) editing the code.
   An in-patient bill belongs to a running stay; nothing is ordered on a finished stay.
 - **Stock enters only through a GRN into Central**, and reaches other locations
   only by `stock_transfers`. Quantities are in dispensing units.
+- **Where a medicine's stock sits is read in one place:** `stockWhere()` in `server/stock-where.js` — the usable units (above zero,
+  not expired) in the asking store and in every other, what is asked for the store and what is on its way. The dispensing counter
+  sells from one store only (OP, or IP while an admitted patient is served): a medicine that store lacks is shown with the store
+  that holds it and is moved there with `newTransfer()` opened over the bill — the bill is never left; a sale the store cannot give
+  is refused naming that store (`insufficient_stock`), and nothing is billed. Which transfer brings it is told only to
+  `inventory.view`. The bill is cleared when the next patient is served from the other store. A loaded prescription belongs to its
+  patient: it is unloaded when another patient becomes the customer (lines typed by hand stay), a line of it is given only to that
+  patient (`prescription_patient_mismatch`), a line the pharmacist lowered or removed is never grown back, and only the move the
+  pharmacist made at this counter and that was received puts a waiting line on the bill — stock that arrives any other way is shown
+  with "Add to the bill". `tools/stock-move-test.mjs` keeps it.
+- **One approval completes a stock transfer** while `transfer_one_step` is on (the owner's word, 14 Dec 2026): a step asked with
+  `complete` — approve, an emergency transfer with its reason, or issue — runs to received in one transaction (`moveTransfer()` in
+  `server/routes/inventory.js`), and `now` on `POST /pharmacy/transfers` raises and moves in one act. Who may approve does not
+  change; a line the sending store cannot give refuses the whole act and leaves nothing behind. Switched off, every step is its own act.
+  A transfer is in whole units (`whole_units_only`; a quantity finer than stock is kept in is never moved). The window sends one
+  `request_key` with every save of it, so a save sent twice is one transfer. An emergency move is approved afterwards by someone
+  other than the login that made it, unless `transfer_self_approve` is on.
+- **A stock count comes in as a file and is posted all together.** The Stock Adjustment page only reads the file
+  (`client/src/xlsx.js`: `.xlsx`, Excel 2003 XML, CSV; columns found by their headings); `checkCount()` in `server/routes/pharmacy.js`
+  judges every line the same way for the preview and for the posting, and `writeAdjustment()` is the one place a correction is
+  written (the batch, the stock ledger, the books); the audit row is `emit()` in each route and the notices are `tellStockLoss()`.
+  A line that cannot be posted is named with its reason and left; the others are posted together or not at all, and stock that
+  changed since the sheet was made is counted again. The lines of one count that add stock are one correction for
+  `stock_gain_limit` (0: always the in-charge); a batch of a voided GRN takes no stock; a quantity written with a decimal comma is
+  refused in words, never read ten times too large. The count sheet is an import sheet, not a report.
+  `tools/stock-count-test.mjs` keeps it with files saved by Excel (`tools/fixtures/stock-count/`).
 - **Audit with before/after.** Pass `detail: { before, after, reason }` to `emit()`.
 - **Hospital operating mode** (`server/operating-mode.js`) drives `workflow_*`; only `hospital_mode.manage`
   changes it (`/admin/operating-mode`). Read paper/portal with `paperAllowed()` / `digitalAllowed()`.

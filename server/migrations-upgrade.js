@@ -58,6 +58,8 @@ export function migrateUpgrade(db) {
   defaultSetting(db, 'pharmacy_due_approval', '0');
   // a small pharmacy with one in-charge may approve its own transfer request (audited); off = a second person approves
   defaultSetting(db, 'transfer_self_approve', '1');
+  // one approval completes a stock transfer (approve, issue and receive in one step); off = each step is its own act
+  defaultSetting(db, 'transfer_one_step', '1');
   /* discharge needs the doctor's clearance and a discharge summary (paper allowed in Paper / Hybrid mode) */
   defaultSetting(db, 'discharge_requires_clearance', '1');
   // Lab report QR: a printed report always carries a QR; the link works on the hospital network, or on the cloud when one is connected

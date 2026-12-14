@@ -15,12 +15,15 @@ import { requireAuth, requirePerm, can } from '../auth.js';
 import { postPurchaseReturn, postSupplierPayment, postVoucher, reverseSource } from '../accounting.js';
 import { refund } from '../payments.js';
 import { dispense } from './pharmacy.js';
+import { LOCATIONS } from '../stock-where.js';
 
 export const inventory = Router();
-export const LOCATIONS = ['Central', 'OP', 'IP', 'ICU', 'ER', 'OT', 'Ward', 'LAB'];
+export { LOCATIONS };   // the list of stores is kept with the reading of where stock sits (server/stock-where.js)
 const topics = ['inventory', 'pharmacy', 'dashboard'];
 
 const qtyOk = (v) => Number.isFinite(v) && v > 0;
+/** Stock is kept in whole dispensing units (a tablet, a vial, a strip sold as one): a transfer moves whole units, as a sale and a ward request do. */
+const whole = (v) => Number.isInteger(v);
 
 function moveStock({ batch, qty, type, refType, refId, userId, reason }) {
   const after = money(batch.qty + qty);
@@ -112,6 +115,123 @@ inventory.get('/transfers', requirePerm('inventory.view'), h((req) => {
 
 inventory.get('/transfers/:id', requirePerm('inventory.view'), h((req) => transferView(+req.params.id)));
 
+/**
+ * One approval completes a transfer (Settings → Pharmacy & stock, `transfer_one_step`, on unless switched off): a step asked
+ * with `complete` goes on to the end in the same act — Approve also issues and receives, an emergency move and Issue also
+ * receive — and a request may be raised and moved at once (`now`). The approval is what moves the stock: the request was
+ * raised with the stock right, the approval is the in-charge's. Switched off, or asked without the word, every step is its
+ * own act: approve → issue (FEFO from the source) → receive (full or partial) → close.
+ */
+const oneStep = () => setting('transfer_one_step', '1') === '1';
+const transferLines = (id) => all('SELECT * FROM stock_transfer_lines WHERE transfer_id=? ORDER BY id', id);
+const linesAsKept = (lines) => lines.map((l) => ({ id: l.id, requested: l.qty_requested, approved: l.qty_approved, issued: l.qty_issued, received: l.qty_received }));
+
+/** requested → approved: the in-charge's quantities (never above what was asked). */
+function approveStep(req, t, body, stamp) {
+  if (t.status !== 'requested') fail(409, 'transfer_transition_invalid');
+  // two people per transfer: whoever asked for the stock does not also approve it (the owner / manager / another in-charge does)
+  if (t.requested_by === req.user.id && req.user.role !== 'admin' && setting('transfer_self_approve', '1') !== '1') fail(403, 'cannot_approve_own_request');
+  const given = new Map((body.lines || []).map((l) => [+l.id, Number(l.qty_approved)]));
+  for (const l of transferLines(t.id)) {
+    const q = given.has(l.id) ? given.get(l.id) : l.qty_requested;
+    if (!Number.isFinite(q) || q < 0 || q > l.qty_requested) fail(400, 'approved_qty_invalid');
+    if (!whole(q) && q !== l.qty_requested) fail(400, 'whole_units_only');   // a request older than this rule is still approved as it was asked
+    update('stock_transfer_lines', l.id, { qty_approved: q });
+  }
+  update('stock_transfers', t.id, { status: 'approved', approved_by: req.user.id, approved_at: stamp });
+}
+
+/** requested → approved as an emergency: every line as asked, flagged for the in-charge to approve afterwards. */
+function emergencyStep(t, body) {
+  if (t.status !== 'requested') fail(409, 'transfer_transition_invalid');
+  if (!String(body.reason || '').trim()) fail(400, 'reason_required');
+  run('UPDATE stock_transfer_lines SET qty_approved = qty_requested WHERE transfer_id=?', t.id);
+  update('stock_transfers', t.id, { status: 'approved', emergency: 1, notes: `EMERGENCY: ${String(body.reason).trim()}` });
+}
+
+/** approved → issued: the approved units leave the source store, oldest expiry first. */
+function issueStep(req, t, body, stamp) {
+  if (t.status !== 'approved') fail(409, 'transfer_transition_invalid');
+  let issuedAny = false;
+  for (const l of transferLines(t.id)) {
+    const want = l.qty_approved ?? l.qty_requested;
+    // stock is kept to two decimals: a quantity finer than that (a request older than the whole-units rule) is never moved —
+    // each side would be rounded by itself, and the store that receives would gain what the sending store never lost
+    if (money(want) !== want) fail(400, 'whole_units_only');
+    let need = want;
+    const batches = all(`SELECT * FROM medicine_batches WHERE medicine_id=? AND location=? AND qty>0
+                           AND expiry > date('now','localtime') ORDER BY expiry, id`, l.medicine_id, t.source);
+    for (const bt of batches) {
+      if (need <= 0) break;
+      const take = Math.min(need, bt.qty);
+      moveStock({ batch: bt, qty: -take, type: 'transfer_out', refType: 'transfer', refId: t.id, userId: req.user.id });
+      insert('stock_transfer_issues', { line_id: l.id, source_batch_id: bt.id, qty: take });
+      need -= take;
+    }
+    const issued = want - need;
+    if (need > 0 && !body.allow_short) {
+      const med = get('SELECT name FROM medicines WHERE id=?', l.medicine_id);
+      fail(409, 'insufficient_stock', { medicine: med?.name, short: need, available: issued, source: t.source,
+        detail: `${t.source} holds ${issued} of ${med?.name || 'this medicine'} that can be issued — ${need} short of the ${want} to be moved. Lower the quantity, or receive stock into ${t.source} first.` });
+    }
+    if (issued > 0) issuedAny = true;
+    update('stock_transfer_lines', l.id, { qty_issued: issued });
+  }
+  if (!issuedAny) fail(409, 'nothing_to_issue');
+  update('stock_transfers', t.id, { status: 'issued', issued_by: req.user.id, issued_at: stamp });
+}
+
+/** issued → received (or partly received): the units arrive in the destination store. Without `issues` everything open is received. */
+function receiveStep(req, t, body, stamp) {
+  if (!['issued', 'partially_received'].includes(t.status)) fail(409, 'transfer_transition_invalid');
+  const issues = all(`SELECT i.* FROM stock_transfer_issues i JOIN stock_transfer_lines l ON l.id=i.line_id
+                       WHERE l.transfer_id=? ORDER BY i.id`, t.id);
+  const given = body.issues ? new Map(body.issues.map((x) => [+x.id, Number(x.qty)])) : null;
+  let got = 0;
+  for (const is of issues) {
+    const open = is.qty - is.qty_received;
+    const q = given ? (given.get(is.id) ?? 0) : open;
+    if (!Number.isFinite(q) || q < 0 || q > open + 0.0001) fail(400, 'receipt_quantity_invalid');
+    if (!whole(q) && Math.abs(q - open) > 0.0001) fail(400, 'whole_units_only');   // a part receipt is in whole units; what is left of an issue is received as it is
+    if (!q) continue;
+    const src = get('SELECT * FROM medicine_batches WHERE id=?', is.source_batch_id);
+    const dest = batchAt(src, t.destination);
+    moveStock({ batch: dest, qty: q, type: 'transfer_in', refType: 'transfer', refId: t.id, userId: req.user.id });
+    update('stock_transfer_issues', is.id, { qty_received: is.qty_received + q, dest_batch_id: dest.id });
+    run('UPDATE stock_transfer_lines SET qty_received = qty_received + ? WHERE id=?', q, is.line_id);
+    got += q;
+  }
+  if (!got) fail(400, 'nothing_received');
+  const open = one(`SELECT coalesce(sum(i.qty - i.qty_received),0) FROM stock_transfer_issues i
+                      JOIN stock_transfer_lines l ON l.id=i.line_id WHERE l.transfer_id=?`, t.id);
+  update('stock_transfers', t.id, { status: open > 0.0001 ? 'partially_received' : 'received',
+    received_by: req.user.id, received_at: stamp });
+}
+
+/**
+ * Run one act on a transfer: the step asked for and, when the move is completed in one step, the steps after it.
+ * `act` is approve | emergency | issue | receive. Returns the audit name of what was done.
+ */
+function moveTransfer(req, id, act, body, { complete = false } = {}) {
+  const stamp = nowIso(), at = () => get('SELECT * FROM stock_transfers WHERE id=?', id);
+  if (act === 'approve') approveStep(req, at(), body, stamp);
+  if (act === 'emergency') emergencyStep(at(), body);
+  if (act === 'emergency' || act === 'issue' || (act === 'approve' && complete)) issueStep(req, at(), body, stamp);
+  // completing receives everything that was issued: the quantities of a part receipt belong to Receive alone
+  if (act === 'receive') receiveStep(req, at(), body, stamp);
+  else if (complete) receiveStep(req, at(), {}, stamp);
+  return complete ? { approve: 'approve_move', emergency: 'emergency_move', issue: 'issue_receive' }[act] : act === 'emergency' ? 'emergency_issue' : act;
+}
+
+/** The audit row and the realtime publish of an act on a transfer, with what it was before and what it is now. */
+function emitTransfer(req, id, action, before, { reason = '', inOneStep = false } = {}) {
+  const view = transferView(id);
+  emit(req, { topics, event: 'transfer.updated', data: view, action: `transfer.${action}`, entity: 'stock_transfers', entityId: id,
+    detail: { before, after: { status: view.status, lines: view.lines.map((l) => ({ id: l.id, approved: l.qty_approved,
+      issued: l.qty_issued, received: l.qty_received })) }, reason, ...(inOneStep ? { one_step: true } : {}) } });
+  return view;
+}
+
 inventory.post('/transfers', requirePerm('inventory.write'), h((req) => tx(() => {
   const b = req.body || {};
   const source = b.source || 'Central';
@@ -121,113 +241,75 @@ inventory.post('/transfers', requirePerm('inventory.write'), h((req) => tx(() =>
   const seen = new Set();
   for (const l of lines) {
     if (!get('SELECT id FROM medicines WHERE id=?', l.medicine_id) || !qtyOk(l.qty)) fail(400, 'transfer_line_invalid');
+    if (!whole(l.qty)) fail(400, 'whole_units_only');
     if (seen.has(l.medicine_id)) fail(400, 'duplicate_medicine_line');
     seen.add(l.medicine_id);
   }
+  // A save that is sent twice — the reply was lost and the button pressed again — is one transfer: the window sends a key of
+  // its own with every save, and a key that was kept answers with the transfer it made. Nothing moves a second time.
+  const key = b.request_key == null || b.request_key === '' ? null : String(b.request_key);
+  if (key !== null && !/^[a-zA-Z0-9_-]{16,100}$/.test(key)) fail(400, 'request_key_required');
+  const earlier = key && get("SELECT entity_id, user_id, detail FROM audit_log WHERE action='transfer.request' AND json_extract(detail,'$.request_key')=? ORDER BY id LIMIT 1", key);
+  if (earlier) {
+    const was = JSON.parse(earlier.detail || '{}').after || {};
+    if (earlier.user_id !== req.user.id || was.source !== source || was.destination !== b.destination || JSON.stringify(was.lines) !== JSON.stringify(lines)) fail(409, 'request_key_conflict');
+    return transferView(earlier.entity_id);
+  }
+  // "Transfer now": raised and moved in the same act — on the in-charge's own approval, or as an emergency move (a reason;
+  // the in-charge approves it afterwards). Nothing is kept when the move cannot be made: no request is left half done.
+  const now = oneStep() && ['approve', 'emergency'].includes(b.now) ? b.now : null;
+  if (now === 'approve' && !can(req.user, 'inventory.approve')) fail(403, 'forbidden', { need: 'inventory.approve' });
+  if (now === 'approve' && req.user.role !== 'admin' && setting('transfer_self_approve', '1') !== '1') fail(403, 'cannot_approve_own_request');
+  if (now === 'emergency' && !String(b.emergency_reason || '').trim()) fail(400, 'reason_required');
   const id = insert('stock_transfers', { transfer_no: nextNo('transfer'), source, destination: b.destination,
     requested_by: req.user.id, reason: b.reason, notes: b.notes });
   for (const l of lines) insert('stock_transfer_lines', { transfer_id: id, medicine_id: l.medicine_id, qty_requested: l.qty });
   const view = transferView(id);
-  emit(req, { topics, event: 'transfer.updated', data: view, action: 'transfer.request', entity: 'stock_transfers', entityId: id,
-    detail: { after: { transfer_no: view.transfer_no, source, destination: b.destination, lines } } });
-  return view;
+  const asked = { topics, event: 'transfer.updated', data: view, action: 'transfer.request', entity: 'stock_transfers', entityId: id,
+    detail: { after: { transfer_no: view.transfer_no, source, destination: b.destination, lines }, ...(key ? { request_key: key } : {}) } };
+  if (!now) { emit(req, asked); return view; }
+  const before = { status: view.status, lines: linesAsKept(transferLines(id)) };
+  const reason = now === 'emergency' ? String(b.emergency_reason).trim() : '';
+  const done = moveTransfer(req, id, now, { reason }, { complete: true });   // refused (not enough stock …): nothing is kept, nothing is told
+  emit(req, asked);
+  return emitTransfer(req, id, done, before, { reason, inOneStep: true });
 })));
 
 /**
  * One endpoint per transition so the UI can show exactly what is allowed:
- * approve → issue (FEFO from source) → receive (full or partial) → close.
+ * approve → issue (FEFO from source) → receive (full or partial) → close. With `complete` (and one-step transfers on)
+ * approve, emergency and issue go on to the end in the same act.
  */
 inventory.post('/transfers/:id/:action(approve|issue|receive|close|reject|cancel|emergency|ratify)', requireAuth, h((req) => tx(() => {
-  const id = +req.params.id, body = req.body || {};
-  let action = req.params.action;
-  // the in-charge / owner / manager approve without needing stock-edit rights; moving stock still needs them
+  const id = +req.params.id, body = req.body || {}, action = req.params.action;
+  // the in-charge / owner / manager approve without needing stock-edit rights; a step that only moves stock still needs them
   if (!['approve', 'reject', 'ratify'].includes(action) && !can(req.user, 'inventory.write')) fail(403, 'forbidden', { need: 'inventory.write' });
-  let t = get('SELECT * FROM stock_transfers WHERE id=?', id);
+  const t = get('SELECT * FROM stock_transfers WHERE id=?', id);
   if (!t) fail(404, 'transfer_not_found');
   // Approving belongs to the store in-charge. When nobody with that right is on duty, the move can be made
   // as an emergency (reason required) and the in-charge ratifies it afterwards.
   if (['approve', 'reject', 'ratify'].includes(action) && !can(req.user, 'inventory.approve')) fail(403, 'forbidden', { need: 'inventory.approve' });
-  if (action === 'emergency') {
-    if (t.status !== 'requested') fail(409, 'transfer_transition_invalid');
-    if (!String(body.reason || '').trim()) fail(400, 'reason_required');
-    run('UPDATE stock_transfer_lines SET qty_approved = qty_requested WHERE transfer_id=?', id);
-    update('stock_transfers', id, { status: 'approved', emergency: 1, notes: `EMERGENCY: ${String(body.reason).trim()}` });
-    t = get('SELECT * FROM stock_transfers WHERE id=?', id);
-    action = 'issue';
-  }
   if (action === 'ratify') {
     if (!t.emergency || t.ratified_by) fail(409, 'nothing_to_ratify');
+    // two people per transfer: whoever asked for the stock, or moved it as an emergency, does not also approve that move afterwards
+    if ([t.requested_by, t.issued_by].includes(req.user.id) && req.user.role !== 'admin' && setting('transfer_self_approve', '1') !== '1')
+      fail(403, 'cannot_approve_own_request', { detail: 'Whoever asked for the stock or moved it as an emergency does not also approve the move.' });
     update('stock_transfers', id, { ratified_by: req.user.id, ratified_at: nowIso() });
     const view = transferView(id);
     emit(req, { topics, event: 'transfer.updated', data: view, action: 'transfer.ratify', entity: 'stock_transfers', entityId: id,
       detail: { before: { ratified: false }, after: { ratified: true }, reason: body.reason } });
     return view;
   }
-  const lines = all('SELECT * FROM stock_transfer_lines WHERE transfer_id=?', id);
-  const stamp = nowIso();
-  const before = { status: t.status, lines: lines.map((l) => ({ id: l.id, requested: l.qty_requested, approved: l.qty_approved,
-    issued: l.qty_issued, received: l.qty_received })) };
+  const before = { status: t.status, lines: linesAsKept(transferLines(id)) };
   const reason = String(body.reason || '').trim();
+  const stamp = nowIso();
 
-  if (action === 'approve') {
-    if (t.status !== 'requested') fail(409, 'transfer_transition_invalid');
-    // two people per transfer: whoever asked for the stock does not also approve it (the owner / manager / another in-charge does)
-    if (t.requested_by === req.user.id && req.user.role !== 'admin' && setting('transfer_self_approve', '1') !== '1') fail(403, 'cannot_approve_own_request');
-    const given = new Map((body.lines || []).map((l) => [+l.id, Number(l.qty_approved)]));
-    for (const l of lines) {
-      const q = given.has(l.id) ? given.get(l.id) : l.qty_requested;
-      if (!Number.isFinite(q) || q < 0 || q > l.qty_requested) fail(400, 'approved_qty_invalid');
-      update('stock_transfer_lines', l.id, { qty_approved: q });
-    }
-    update('stock_transfers', id, { status: 'approved', approved_by: req.user.id, approved_at: stamp });
-  } else if (action === 'issue') {
-    if (t.status !== 'approved') fail(409, 'transfer_transition_invalid');
-    let issuedAny = false;
-    for (const l of lines) {
-      let need = l.qty_approved ?? l.qty_requested;
-      const batches = all(`SELECT * FROM medicine_batches WHERE medicine_id=? AND location=? AND qty>0
-                             AND expiry > date('now','localtime') ORDER BY expiry, id`, l.medicine_id, t.source);
-      for (const bt of batches) {
-        if (need <= 0) break;
-        const take = Math.min(need, bt.qty);
-        moveStock({ batch: bt, qty: -take, type: 'transfer_out', refType: 'transfer', refId: id, userId: req.user.id });
-        insert('stock_transfer_issues', { line_id: l.id, source_batch_id: bt.id, qty: take });
-        need -= take;
-      }
-      const issued = (l.qty_approved ?? l.qty_requested) - need;
-      if (need > 0 && !body.allow_short) {
-        const med = get('SELECT name FROM medicines WHERE id=?', l.medicine_id);
-        fail(409, 'insufficient_stock', { medicine: med?.name, short: need });
-      }
-      if (issued > 0) issuedAny = true;
-      update('stock_transfer_lines', l.id, { qty_issued: issued });
-    }
-    if (!issuedAny) fail(409, 'nothing_to_issue');
-    update('stock_transfers', id, { status: 'issued', issued_by: req.user.id, issued_at: stamp });
-  } else if (action === 'receive') {
-    if (!['issued', 'partially_received'].includes(t.status)) fail(409, 'transfer_transition_invalid');
-    const issues = all(`SELECT i.* FROM stock_transfer_issues i JOIN stock_transfer_lines l ON l.id=i.line_id
-                         WHERE l.transfer_id=? ORDER BY i.id`, id);
-    const given = body.issues ? new Map(body.issues.map((x) => [+x.id, Number(x.qty)])) : null;
-    let got = 0;
-    for (const is of issues) {
-      const open = is.qty - is.qty_received;
-      const q = given ? (given.get(is.id) ?? 0) : open;
-      if (!Number.isFinite(q) || q < 0 || q > open + 0.0001) fail(400, 'receipt_quantity_invalid');
-      if (!q) continue;
-      const src = get('SELECT * FROM medicine_batches WHERE id=?', is.source_batch_id);
-      const dest = batchAt(src, t.destination);
-      moveStock({ batch: dest, qty: q, type: 'transfer_in', refType: 'transfer', refId: id, userId: req.user.id });
-      update('stock_transfer_issues', is.id, { qty_received: is.qty_received + q, dest_batch_id: dest.id });
-      run('UPDATE stock_transfer_lines SET qty_received = qty_received + ? WHERE id=?', q, is.line_id);
-      got += q;
-    }
-    if (!got) fail(400, 'nothing_received');
-    const open = one(`SELECT coalesce(sum(i.qty - i.qty_received),0) FROM stock_transfer_issues i
-                        JOIN stock_transfer_lines l ON l.id=i.line_id WHERE l.transfer_id=?`, id);
-    update('stock_transfers', id, { status: open > 0.0001 ? 'partially_received' : 'received',
-      received_by: req.user.id, received_at: stamp });
-  } else if (action === 'close') {
+  if (['approve', 'emergency', 'issue', 'receive'].includes(action)) {
+    const complete = action !== 'receive' && !!body.complete && oneStep();
+    const done = moveTransfer(req, id, action, body, { complete });
+    return emitTransfer(req, id, done, before, { reason, inOneStep: complete });
+  }
+  if (action === 'close') {
     // Short receipt: what never arrived goes back to the source batch, with a reason.
     if (t.status !== 'partially_received') fail(409, 'transfer_transition_invalid');
     if (!reason) fail(400, 'reason_required');
@@ -245,11 +327,7 @@ inventory.post('/transfers/:id/:action(approve|issue|receive|close|reject|cancel
     update('stock_transfers', id, { status: action === 'reject' ? 'rejected' : 'cancelled', reason,
       closed_by: req.user.id, closed_at: stamp });
   }
-  const view = transferView(id);
-  emit(req, { topics, event: 'transfer.updated', data: view, action: `transfer.${req.params.action === 'emergency' ? 'emergency_issue' : action}`, entity: 'stock_transfers', entityId: id,
-    detail: { before, after: { status: view.status, lines: view.lines.map((l) => ({ id: l.id, approved: l.qty_approved,
-      issued: l.qty_issued, received: l.qty_received })) }, reason } });
-  return view;
+  return emitTransfer(req, id, action, before, { reason });
 })));
 
 /** Full movement history for any batch / medicine / location. */

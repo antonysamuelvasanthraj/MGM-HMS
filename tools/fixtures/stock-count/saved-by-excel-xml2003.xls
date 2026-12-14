@@ -1,0 +1,235 @@
+<?xml version="1.0"?>
+<?mso-application progid="Excel.Sheet"?>
+<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet"
+ xmlns:o="urn:schemas-microsoft-com:office:office"
+ xmlns:x="urn:schemas-microsoft-com:office:excel"
+ xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"
+ xmlns:html="http://www.w3.org/TR/REC-html40">
+ <DocumentProperties xmlns="urn:schemas-microsoft-com:office:office">
+  <Created>2026-12-14T11:46:15Z</Created>
+  <LastSaved>2026-12-14T11:46:15Z</LastSaved>
+  <Version>16.00</Version>
+ </DocumentProperties>
+ <OfficeDocumentSettings xmlns="urn:schemas-microsoft-com:office:office">
+  <AllowPNG/>
+  <RemovePersonalInformation/>
+ </OfficeDocumentSettings>
+ <ExcelWorkbook xmlns="urn:schemas-microsoft-com:office:excel">
+  <WindowHeight>11244</WindowHeight>
+  <WindowWidth>23040</WindowWidth>
+  <WindowTopX>32767</WindowTopX>
+  <WindowTopY>32767</WindowTopY>
+  <ProtectStructure>False</ProtectStructure>
+  <ProtectWindows>False</ProtectWindows>
+ </ExcelWorkbook>
+ <Styles>
+  <Style ss:ID="Default" ss:Name="Normal">
+   <Alignment ss:Vertical="Bottom"/>
+   <Borders/>
+   <Font ss:FontName="Calibri" ss:Size="11"/>
+   <Interior/>
+   <NumberFormat/>
+   <Protection/>
+  </Style>
+  <Style ss:ID="s16">
+   <Borders>
+    <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1"
+     ss:Color="#9E9E9E"/>
+    <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1"
+     ss:Color="#9E9E9E"/>
+    <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1"
+     ss:Color="#9E9E9E"/>
+    <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1"
+     ss:Color="#9E9E9E"/>
+   </Borders>
+   <Font ss:FontName="Calibri" ss:Size="11" ss:Bold="1"/>
+   <Interior ss:Color="#F1C6CC" ss:Pattern="Solid"/>
+  </Style>
+  <Style ss:ID="s17">
+   <Borders>
+    <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1"
+     ss:Color="#9E9E9E"/>
+    <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1"
+     ss:Color="#9E9E9E"/>
+    <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1"
+     ss:Color="#9E9E9E"/>
+    <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1"
+     ss:Color="#9E9E9E"/>
+   </Borders>
+   <Interior ss:Color="#FFF2B3" ss:Pattern="Solid"/>
+  </Style>
+  <Style ss:ID="s18">
+   <Borders>
+    <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1"
+     ss:Color="#9E9E9E"/>
+    <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1"
+     ss:Color="#9E9E9E"/>
+    <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1"
+     ss:Color="#9E9E9E"/>
+    <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1"
+     ss:Color="#9E9E9E"/>
+   </Borders>
+   <Font ss:FontName="Calibri" ss:Size="11" ss:Bold="1"/>
+   <Interior ss:Color="#FFF2B3" ss:Pattern="Solid"/>
+  </Style>
+  <Style ss:ID="s20">
+   <Font ss:FontName="Calibri" ss:Size="11" ss:Bold="1"/>
+  </Style>
+ </Styles>
+ <Worksheet ss:Name="Import Data">
+  <Table ss:ExpandedColumnCount="11" ss:ExpandedRowCount="6" x:FullColumns="1"
+   x:FullRows="1" ss:DefaultRowHeight="14.4">
+   <Column ss:AutoFitWidth="0" ss:Width="48.6"/>
+   <Column ss:AutoFitWidth="0" ss:Width="194.4"/>
+   <Column ss:AutoFitWidth="0" ss:Width="81"/>
+   <Column ss:AutoFitWidth="0" ss:Width="64.8"/>
+   <Column ss:AutoFitWidth="0" ss:Width="54"/>
+   <Column ss:AutoFitWidth="0" ss:Width="70.2"/>
+   <Column ss:AutoFitWidth="0" ss:Width="75.600000000000009"/>
+   <Column ss:AutoFitWidth="0" ss:Width="70.2"/>
+   <Column ss:AutoFitWidth="0" ss:Width="48.6"/>
+   <Column ss:AutoFitWidth="0" ss:Width="102.60000000000001"/>
+   <Column ss:AutoFitWidth="0" ss:Width="172.79999999999998"/>
+   <Row>
+    <Cell ss:MergeAcross="10" ss:StyleID="s20"><Data ss:Type="String">Stock count — fixture. Type the counted quantity in the shaded column Physical Stock; a line left empty is not touched.</Data></Cell>
+   </Row>
+   <Row>
+    <Cell ss:StyleID="s16"><Data ss:Type="String">Batch ID</Data></Cell>
+    <Cell ss:StyleID="s16"><Data ss:Type="String">Medicine Name</Data></Cell>
+    <Cell ss:StyleID="s16"><Data ss:Type="String">Batch Number</Data></Cell>
+    <Cell ss:StyleID="s16"><Data ss:Type="String">Expiry Date</Data></Cell>
+    <Cell ss:StyleID="s16"><Data ss:Type="String">Location</Data></Cell>
+    <Cell ss:StyleID="s16"><Data ss:Type="String">Current Stock</Data></Cell>
+    <Cell ss:StyleID="s18"><Data ss:Type="String">Physical Stock</Data></Cell>
+    <Cell ss:StyleID="s16"><Data ss:Type="String">Purchase Rate</Data></Cell>
+    <Cell ss:StyleID="s16"><Data ss:Type="String">MRP</Data></Cell>
+    <Cell ss:StyleID="s18"><Data ss:Type="String">Adjustment Reason</Data></Cell>
+    <Cell ss:StyleID="s18"><Data ss:Type="String">Remarks</Data></Cell>
+   </Row>
+   <Row>
+    <Cell><Data ss:Type="Number">101</Data></Cell>
+    <Cell><Data ss:Type="String">Fixture tablet A 500</Data></Cell>
+    <Cell><Data ss:Type="String">FX-A1</Data></Cell>
+    <Cell><Data ss:Type="String">2031-01-31</Data></Cell>
+    <Cell><Data ss:Type="String">OP</Data></Cell>
+    <Cell><Data ss:Type="Number">40</Data></Cell>
+    <Cell ss:StyleID="s17"><Data ss:Type="Number">38</Data></Cell>
+    <Cell><Data ss:Type="Number">2</Data></Cell>
+    <Cell><Data ss:Type="Number">2.8</Data></Cell>
+    <Cell ss:StyleID="s17"><Data ss:Type="String">Shortage</Data></Cell>
+    <Cell ss:StyleID="s17"><Data ss:Type="String">counted on shelf 2</Data></Cell>
+   </Row>
+   <Row>
+    <Cell><Data ss:Type="Number">102</Data></Cell>
+    <Cell><Data ss:Type="String">Fixture syrup B &lt;&amp;&gt; &quot;60 ml&quot;</Data></Cell>
+    <Cell><Data ss:Type="String">0012</Data></Cell>
+    <Cell><Data ss:Type="String">2031-02-28</Data></Cell>
+    <Cell><Data ss:Type="String">Central</Data></Cell>
+    <Cell><Data ss:Type="Number">133.5</Data></Cell>
+    <Cell ss:StyleID="s17"><Data ss:Type="Number">140</Data></Cell>
+    <Cell><Data ss:Type="Number">55</Data></Cell>
+    <Cell><Data ss:Type="Number">77</Data></Cell>
+    <Cell ss:StyleID="s17"><Data ss:Type="String">Excess</Data></Cell>
+    <Cell ss:StyleID="s17"/>
+   </Row>
+   <Row>
+    <Cell><Data ss:Type="Number">103</Data></Cell>
+    <Cell><Data ss:Type="String">Fixture injection C</Data></Cell>
+    <Cell><Data ss:Type="String">1E5</Data></Cell>
+    <Cell><Data ss:Type="String">2031-03-31</Data></Cell>
+    <Cell><Data ss:Type="String">IP</Data></Cell>
+    <Cell><Data ss:Type="Number">50</Data></Cell>
+    <Cell ss:StyleID="s17"><Data ss:Type="Number">47.5</Data></Cell>
+    <Cell><Data ss:Type="Number">5.5</Data></Cell>
+    <Cell><Data ss:Type="Number">7.7</Data></Cell>
+    <Cell ss:StyleID="s17"/>
+    <Cell ss:StyleID="s17"/>
+   </Row>
+   <Row>
+    <Cell><Data ss:Type="Number">104</Data></Cell>
+    <Cell><Data ss:Type="String">Fixture cream D</Data></Cell>
+    <Cell><Data ss:Type="String">FX-D4</Data></Cell>
+    <Cell><Data ss:Type="String">2031-04-30</Data></Cell>
+    <Cell><Data ss:Type="String">OP</Data></Cell>
+    <Cell><Data ss:Type="Number">12</Data></Cell>
+    <Cell ss:StyleID="s17"/>
+    <Cell><Data ss:Type="Number">9</Data></Cell>
+    <Cell><Data ss:Type="Number">12.6</Data></Cell>
+    <Cell ss:StyleID="s17"/>
+    <Cell ss:StyleID="s17"/>
+   </Row>
+  </Table>
+  <WorksheetOptions xmlns="urn:schemas-microsoft-com:office:excel">
+   <PageSetup>
+    <Header x:Margin="0.3"/>
+    <Footer x:Margin="0.3"/>
+    <PageMargins x:Bottom="0.75" x:Left="0.7" x:Right="0.7" x:Top="0.75"/>
+   </PageSetup>
+   <Selected/>
+   <FreezePanes/>
+   <FrozenNoSplit/>
+   <SplitHorizontal>2</SplitHorizontal>
+   <TopRowBottomPane>2</TopRowBottomPane>
+   <ActivePane>2</ActivePane>
+   <Panes>
+    <Pane>
+     <Number>3</Number>
+    </Pane>
+    <Pane>
+     <Number>2</Number>
+     <ActiveRow>0</ActiveRow>
+     <RangeSelection>R1C1:R1C11</RangeSelection>
+    </Pane>
+   </Panes>
+   <ProtectObjects>False</ProtectObjects>
+   <ProtectScenarios>False</ProtectScenarios>
+  </WorksheetOptions>
+  <DataValidation xmlns="urn:schemas-microsoft-com:office:excel">
+   <Range>R3C10:R6C10</Range>
+   <Type>List</Type>
+   <CellRangeList/>
+   <Value>&quot;Shortage,Excess,Damage,Expiry,Correction&quot;</Value>
+   <InputHide/>
+   <ErrorMessage>Choose from the list: Shortage, Excess, Damage, Expiry, Correction — or leave it empty.</ErrorMessage>
+   <ErrorTitle>Adjustment Reason</ErrorTitle>
+  </DataValidation>
+ </Worksheet>
+ <Worksheet ss:Name="How to fill">
+  <Table ss:ExpandedColumnCount="1" ss:ExpandedRowCount="3" x:FullColumns="1"
+   x:FullRows="1" ss:DefaultRowHeight="14.4">
+   <Column ss:AutoFitWidth="0" ss:Width="702"/>
+   <Row>
+    <Cell ss:StyleID="s16"><Data ss:Type="String">How to fill the count sheet</Data></Cell>
+   </Row>
+   <Row>
+    <Cell><Data ss:Type="String">1. Count the shelf.</Data></Cell>
+   </Row>
+   <Row>
+    <Cell><Data ss:Type="String">2. Type the count.</Data></Cell>
+   </Row>
+  </Table>
+  <WorksheetOptions xmlns="urn:schemas-microsoft-com:office:excel">
+   <PageSetup>
+    <Header x:Margin="0.3"/>
+    <Footer x:Margin="0.3"/>
+    <PageMargins x:Bottom="0.75" x:Left="0.7" x:Right="0.7" x:Top="0.75"/>
+   </PageSetup>
+   <FreezePanes/>
+   <FrozenNoSplit/>
+   <SplitHorizontal>1</SplitHorizontal>
+   <TopRowBottomPane>1</TopRowBottomPane>
+   <ActivePane>2</ActivePane>
+   <Panes>
+    <Pane>
+     <Number>3</Number>
+    </Pane>
+    <Pane>
+     <Number>2</Number>
+     <ActiveRow>0</ActiveRow>
+    </Pane>
+   </Panes>
+   <ProtectObjects>False</ProtectObjects>
+   <ProtectScenarios>False</ProtectScenarios>
+  </WorksheetOptions>
+ </Worksheet>
+</Workbook>
