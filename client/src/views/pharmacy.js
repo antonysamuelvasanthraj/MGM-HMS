@@ -196,11 +196,11 @@ function layout({workspace=false}={}) {
       <a href="/medicines" class="btn-secondary"><span class="material-symbols-outlined text-[18px]">pill</span> Medicine master</a>`,
     body: `
       ${kpiRow([], 4)}
-      <div class="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_340px] gap-3 items-start">
-        <div class="space-y-3 min-w-0 xl:col-start-1">
+      <div class="grid grid-cols-1 gap-3 items-start">
+        <div class="space-y-4">
           ${card({
             title: 'Create sales order', subtitle: 'Customer and doctor, then the medicines, then payment.',
-            body: `<div class="grid grid-cols-1 md:grid-cols-[300px_1fr] xl:grid-cols-1 2xl:grid-cols-[300px_1fr] gap-3"><div><label class="field-label">Customer * ${keyHint('F3')}</label><div class="flex flex-wrap items-center gap-x-2 gap-y-1"><div class="flex-1 min-w-[220px] max-w-md 2xl:max-w-none 2xl:basis-full" data-picker></div><button type="button" class="btn-ghost btn-xs" data-quick-reg><span class="material-symbols-outlined text-[15px]">person_add</span> New patient</button></div></div>
+            body: `<div class="grid grid-cols-1 md:grid-cols-[300px_1fr] gap-3"><div><label class="field-label">Customer * ${keyHint('F3')}</label><div data-picker></div><button type="button" class="btn-ghost btn-xs mt-1" data-quick-reg><span class="material-symbols-outlined text-[15px]">person_add</span> New patient</button></div>
               <div>
                 <label class="field-label">Order items — add medicine ${keyHint('F2')}</label>
                 <div class="flex gap-2 items-start">
@@ -221,17 +221,19 @@ function layout({workspace=false}={}) {
               <div><label class="field-label">Paper prescription by</label><select class="field" data-rx-doctor><option value="">— outside doctor / OTC —</option>${(state.meta?.doctors || []).filter((d) => d.role === 'doctor').map((d) => `<option value="${d.id}">${esc(d.name)}</option>`).join('')}</select></div>
               <div><label class="field-label">Prescription reference / outside doctor</label><input class="field" data-rx-note placeholder="e.g. Rx dated today, Dr. K. Rao"></div></div>` : ''}`,
           })}
-          <section class="card">
+          ${manualRx() ? '' : tableCard({
+            title: 'Prescriptions waiting', maxHeight: '38vh', id: 'rxq',
+            columns: [{ label: 'Patient' }, { label: 'Doctor' }, { label: 'Items' }, { label: 'Status' }, { label: 'Raised' }, { label: '', width: '120px' }],
+          }).replace('data-rows', 'data-rx')}
+        </div>
+
+        <section class="card">
             <header class="px-4 h-12 flex items-center justify-between border-b border-outline-variant">
               <h2 class="panel-title">Bill</h2>
               <div class="flex gap-1"><button class="btn-ghost btn-xs" data-held>Held bills</button><button class="btn-ghost btn-xs" data-hold>Hold ${keyHint('F8')}</button><button class="btn-ghost btn-xs" data-cancel-bill title="Discard this unsaved bill. Nothing is billed or stock-moved." ${cart.length||patient?"":"disabled"}>Cancel bill</button><button class="btn-ghost btn-xs" data-clear>New bill</button></div>
             </header>
             <div class="max-h-[46vh] overflow-y-auto" data-cart></div>
-          </section>
-        </div>
-
-        <aside class="card xl:sticky xl:top-[4.5rem] xl:col-start-2 xl:row-start-1 ${manualRx() ? '' : 'xl:row-span-2'}" aria-label="Bill total and payment">
-          <div class="p-4 space-y-2.5">
+          <div class="p-4 border-t border-outline-variant space-y-2.5">
             <div class="flex items-center justify-between text-body-lg">
               <span class="text-on-surface-variant">Sub-total</span><span class="font-data-mono" data-sub>₹0</span></div>
             <p class="text-body-sm text-on-surface-variant">Medicines are billed at the selling price. Pharmacy discounts are disabled.</p>
@@ -248,15 +250,11 @@ function layout({workspace=false}={}) {
             </div>
             <p class="text-body-sm text-info hidden" data-collection-note></p>
             ${cashGivenHTML()}
+            <div><label class="field-label">Pharmacy notes</label><textarea class="field" rows="2" data-pharmacy-notes placeholder="Instructions or issue notes — saved with the bill"></textarea></div>
             <button class="btn-primary w-full !h-11" data-dispense>
               <span class="material-symbols-outlined text-[18px]">medication</span> Dispense & bill ${keyHint('F9')}</button>
-            <div><label class="field-label">Pharmacy notes</label><textarea class="field" rows="2" data-pharmacy-notes placeholder="Instructions or issue notes — saved with the bill"></textarea></div>
           </div>
-        </aside>
-        ${manualRx() ? '' : `<div class="min-w-0 xl:col-start-1">${tableCard({
-          title: 'Prescriptions waiting', maxHeight: '38vh', id: 'rxq',
-          columns: [{ label: 'Patient' }, { label: 'Doctor' }, { label: 'Items' }, { label: 'Status' }, { label: 'Raised' }, { label: '', width: '120px' }],
-        }).replace('data-rows', 'data-rx')}</div>`}
+        </section>
       </div>`,
   });
 }

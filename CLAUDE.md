@@ -119,8 +119,9 @@ anyone (or anything) editing the code.
   moves stock as an emergency transfer with a reason, or asks. `tools/counter-hold-test.mjs` keeps it.
 - **The billing desks share their aids:** `client/src/desk-aids.js` — the keys (F2 search, F3 patient, F4 payment, F8 hold at the
   pharmacy, F9 save; `deskKeys()` acts only for the desk in front) and the "cash given / change to return" box (`wireCashGiven()`),
-  at the pharmacy counter, on the billing page (`newBill()`) and in the payment window. The total, the payment and the main button
-  sit in a panel beside the lines and stay in view. **A window's listeners hang on its own dialog, never on `#modal-root`** — that
+  at the pharmacy counter, on the billing page (`newBill()`) and in the payment window. The layout of both billing screens stays as it
+  was — total and payment under the lines (a side panel was tried and taken back on the owner's word, 14 Dec 2026).
+  **A window's listeners hang on its own dialog, never on `#modal-root`** — that
   node outlives the window, and a cancelled payment window once saved its payment from the next one.
 - **One approval completes a stock transfer** while `transfer_one_step` is on (the owner's word, 14 Dec 2026): a step asked with
   `complete` — approve, an emergency transfer with its reason, or issue — runs to received in one transaction (`moveTransfer()` in

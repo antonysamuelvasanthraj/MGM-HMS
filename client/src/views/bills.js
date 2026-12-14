@@ -577,7 +577,6 @@ export async function newBill(after, opd = false, {patientId=null,encounterId=nu
   modal({ inlineHost, onClose: () => offKeys?.(),
     title: opd ? 'OPD procedures & basic charges' : 'Services & payment', subtitle: 'Add consultation, procedures, lab tests, imaging or a package for the selected patient.', size: 'full',
     body: `<form data-nb class="space-y-3"><div data-billing-context></div>
-      <div class="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_400px] gap-4 items-start"><div class="space-y-3 min-w-0">
       <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
         <div class="md:col-span-2"><label class="field-label">Patient * ${keyHint('F3')}</label><div data-picker></div></div>
         <div><label class="field-label">Bill type</label><select class="field" name="bill_type">
@@ -605,12 +604,11 @@ export async function newBill(after, opd = false, {patientId=null,encounterId=nu
           <th style="width:110px">Rate</th><th style="width:130px"><span data-line-disc-head>Service discount (₹)</span> <label class="inline-flex items-center gap-1 normal-case font-medium cursor-pointer" title="Enter each line's discount as a percentage of that line"><input type="checkbox" data-line-pct> %</label></th><th style="width:110px" class="text-right">Amount</th>
           <th style="width:44px"></th></tr></thead><tbody data-lines></tbody></table>
       </div>
-      <div class="flex flex-wrap items-center justify-end gap-4">
+      <div class="flex items-center justify-end gap-4">
         <div><label class="field-label" data-overall-disc-label>Overall bill discount (₹)</label><div class="flex items-center gap-2"><input class="field field-sm" name="overall_discount" type="number" min="0" step="0.01" value="0"><label class="flex items-center gap-1 text-body-md font-medium whitespace-nowrap cursor-pointer" title="Enter the overall discount as a percentage of the bill"><input type="checkbox" data-overall-pct> %</label></div></div>
         <div><label class="field-label">Reason for discounts</label><input class="field field-sm" data-new-discount-reason placeholder="Required for service or overall discount"></div>
+        <span class="text-body-lg"><span data-total-label>Total</span> <strong class="font-headline-md text-primary" data-t>₹0.00</strong></span>
       </div>
-      </div><aside class="space-y-3 xl:sticky ${inlineHost ? 'xl:top-[4.5rem]' : 'xl:top-0'}" aria-label="Bill total and payment">
-      <div class="flex items-baseline justify-between gap-3 rounded-xl border border-outline-variant bg-white px-3 py-2"><span class="font-title-md text-title-md" data-total-label>Total</span><strong class="font-headline-lg text-headline-lg text-primary" data-t>₹0.00</strong></div>
       <input type="checkbox" name="collect" checked hidden aria-hidden="true" tabindex="-1">
       <p class="text-body-sm" data-pay-note>Enter payment received now. Any unpaid balance is recorded as credit.</p>
       <div class="space-y-3 p-3 bg-surface-container-low rounded-xl border border-outline-variant" data-pay>
@@ -629,7 +627,7 @@ export async function newBill(after, opd = false, {patientId=null,encounterId=nu
 
         <!-- Single Mode -->
         <div class="space-y-3" data-single-wrap>
-          <div class="grid grid-cols-1 md:grid-cols-3 xl:grid-cols-2 gap-3">
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
             <div>
               <label class="field-label">Mode</label>
               <select class="field" name="single_mode">
@@ -645,7 +643,7 @@ export async function newBill(after, opd = false, {patientId=null,encounterId=nu
               <label class="field-label">Paying Now (₹)</label>
               <input class="field font-semibold" type="number" step="0.01" name="single_amount" value="0">
             </div>
-            <div class="xl:col-span-2">
+            <div>
               <label class="field-label">Reference / Txn ID</label>
               <input class="field" name="single_ref" placeholder="Optional for Cash">
             </div>
@@ -712,7 +710,6 @@ export async function newBill(after, opd = false, {patientId=null,encounterId=nu
           </div>
         </div>
       </div>
-      </aside></div>
     </form>`,
     footer: `<span class="mr-auto text-body-sm text-on-surface-variant">${keyHint('F2')} service ${keyHint('F3')} patient ${keyHint('F4')} payment ${keyHint('F9')} save</span><button class="btn-secondary" data-close>Cancel</button><button class="btn-primary" data-save>Create bill</button>`,
     onMount(modalRoot, close) {
@@ -1076,7 +1073,7 @@ export async function newBill(after, opd = false, {patientId=null,encounterId=nu
       const splitLinesHost = root.querySelector('[data-split-lines]');
       const addSplitRow = (mode = 'cash', amount = 0) => {
         const div = document.createElement('div');
-        div.className = 'grid grid-cols-1 md:grid-cols-[140px_1fr_1fr_36px] xl:grid-cols-[130px_minmax(0,1fr)_36px] gap-2 items-center bg-surface p-2 rounded-lg border border-outline-variant';
+        div.className = 'grid grid-cols-1 md:grid-cols-[140px_1fr_1fr_36px] gap-2 items-center bg-surface p-2 rounded-lg border border-outline-variant';
         div.setAttribute('data-split-row', '');
         div.innerHTML = `
           <select class="field field-sm" data-split-mode>
@@ -1089,7 +1086,7 @@ export async function newBill(after, opd = false, {patientId=null,encounterId=nu
             <option value="due" ${mode === 'due' ? 'selected' : ''}>Approved Due</option>
           </select>
           <input class="field field-sm font-semibold" type="number" step="0.01" data-split-amt value="${amount}" placeholder="Amount ₹">
-          <input class="field field-sm xl:order-last xl:col-span-3" data-split-ref placeholder="${mode === 'due' ? 'Due reason / note' : 'Reference / Txn ID'}">
+          <input class="field field-sm" data-split-ref placeholder="${mode === 'due' ? 'Due reason / note' : 'Reference / Txn ID'}">
           <button type="button" class="btn-ghost btn-xs text-danger" data-split-rm><span class="material-symbols-outlined text-[17px]">close</span></button>
         `;
         splitLinesHost.append(div);
